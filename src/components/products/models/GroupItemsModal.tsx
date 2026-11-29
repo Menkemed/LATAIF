@@ -86,7 +86,7 @@ export function GroupItemsModal({ open, onClose, initialSelection, targetKey, on
   const title = target ? `Add items to model${summary ? ` — ${summary.name}` : ''}` : 'Group items into a model';
   return (
     <Modal open={open} onClose={onClose} title={title} width={760}>
-      <div data-group-items-modal style={{ display: 'flex', flexDirection: 'column', gap: 14, maxHeight: '68vh', overflowY: 'auto', paddingRight: 4 }}>
+      <div data-group-items-modal style={{ display: 'flex', flexDirection: 'column', gap: 14, maxHeight: 'calc(100vh - 210px)', overflowY: 'auto', paddingRight: 4 }}>
         <div style={{ display: 'flex', gap: 6 }}>
           {(['select', 'preview'] as const).map((s, i) => (
             <span key={s} style={{ fontSize: 12, padding: '4px 10px', borderRadius: 999, border: `1px solid ${step === s ? '#715DE3' : '#D5D9DE'}`, color: step === s ? '#5B3DCC' : '#6B7280', background: step === s ? 'rgba(113,93,227,0.09)' : '#FFFFFF' }}>
@@ -103,7 +103,7 @@ export function GroupItemsModal({ open, onClose, initialSelection, targetKey, on
             </div>
             <input className="w-full" placeholder="Search by brand, name, SKU…" value={q} onChange={(e) => setQ(e.target.value)} data-group-search
               style={{ padding: '8px 12px', border: '1px solid #D5D9DE', borderRadius: 8, fontSize: 13 }} />
-            <div data-group-list style={{ border: '1px solid #E5E9EE', borderRadius: 10, maxHeight: '42vh', minHeight: 120, overflowY: 'auto', flexShrink: 0 }}>
+            <div data-group-list style={{ border: '1px solid #E5E9EE', borderRadius: 10, flex: '1 1 auto', minHeight: 140, overflowY: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
                 <thead><tr style={{ position: 'sticky', top: 0, zIndex: 1, background: '#FAFBFC', color: '#6B7280', fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '.05em' }}>
                   <th style={{ padding: 8 }} /><th style={{ padding: 8, textAlign: 'left' }}>SKU</th><th style={{ padding: 8, textAlign: 'left' }}>Item</th>
@@ -158,7 +158,7 @@ export function GroupItemsModal({ open, onClose, initialSelection, targetKey, on
             <div style={{ fontSize: 12, padding: '8px 12px', borderLeft: '3px solid #7EAA6E', background: 'rgba(126,170,110,0.13)', borderRadius: '0 8px 8px 0' }}>
               Only the model assignment is saved ({sel.length} new {sel.length === 1 ? 'entry' : 'entries'}), plus the audit log. No item, price, stock lot, photo, invoice or booking is changed.
             </div>
-            <div data-group-list style={{ border: '1px solid #E5E9EE', borderRadius: 10, maxHeight: '42vh', minHeight: 120, overflowY: 'auto', flexShrink: 0 }}>
+            <div data-group-list style={{ border: '1px solid #E5E9EE', borderRadius: 10, flex: '1 1 auto', minHeight: 140, overflowY: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
                 <tbody>
                   {resulting.map((p) => (
