@@ -26,7 +26,7 @@ import { StaffSelect } from '@/components/employees/StaffSelect';
 import { useProductStore } from '@/stores/productStore';
 import { useRepairStore } from '@/stores/repairStore';
 import type { PaymentMethod, InvoiceLine, Product } from '@/core/models/types';
-import { lineUsesFrozenProduct, linesForPrint, productDescriptionText } from '@/core/invoices/line-print-product';
+import { extraDescription, lineUsesFrozenProduct, linesForPrint } from '@/core/invoices/line-print-product';
 import { buildInvoiceA5Data, printInvoiceA5 } from '@/core/pdf/invoice-a5';
 import { invoicePrintFor, type InvoicePrintExtras } from '@/core/data/page-reads';
 import { fetchFromPrimary, readsFromPrimary } from '@/core/data/primary-source';
@@ -644,8 +644,7 @@ export function InvoiceDetail() {
   /** v0.8.114 — die Description des Artikels voll (nicht doppelt zur Zeilenbeschreibung). */
   function lineProductDescription(l: InvoiceLine): string {
     if (l.bulkWeightMg) return '';
-    const d = productDescriptionText(lineProductOf(l)?.attributes);
-    return d && d !== (l.description || '').trim() ? d : '';
+    return extraDescription(lineProductOf(l)?.attributes, lineName(l), l.description);
   }
 
   function renderField(label: string, value: React.ReactNode) {

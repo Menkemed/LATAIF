@@ -51,6 +51,19 @@ export function linesForPrint<L extends PrintLineRef>(
   return lines.map((l) => (lineUsesFrozenProduct(l, invoice, allInvoices, returnedQtyOf(l.id)) ? l : { ...l, productSnapshot: null }));
 }
 
+/**
+ * Die Description, die zusätzlich unter dem Namen steht — leer, wenn sie schon im Namen steckt (Artikel ohne
+ * Marke/Modell tragen sie im Anzeigenamen) oder gleich der Zeilenbeschreibung ist.
+ */
+export function extraDescription(attributes: unknown, title: string, lineDescription?: string | null): string {
+  const d = productDescriptionText(attributes);
+  if (!d) return '';
+  const w = (s: string): string => ' ' + s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+  if (w(title).includes(w(d))) return '';
+  if (w(String(lineDescription ?? '')) === w(d)) return '';
+  return d;
+}
+
 /** Die Description des Artikels als ein Text (Leerraum zusammengefasst), sonst ''. */
 export function productDescriptionText(attributes: unknown): string {
   let a: unknown = attributes;

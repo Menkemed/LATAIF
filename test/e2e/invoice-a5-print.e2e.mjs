@@ -275,7 +275,7 @@ function seed() {
         status: verkauft ? 'EXHAUSTED' : 'ACTIVE', acquired_at: now, created_at: now });
     };
     const uhr = { reference_number: '126300', serial_number: 'M0W65666', case_diameter_mm: 41, dial: 'Green Mint', bezel: 'Smooth', material: 'Two-Tone Steel/Gold', karat_color: '18K Yellow' };
-    produkt('a5-w', 'cat-watch', 'Rolex', 'Datejust 41', uhr, true);
+    produkt('a5-w', 'cat-watch', 'Rolex', 'Datejust 41', { ...uhr, description: 'Full set with box and papers, warranty card dated 2021, bracelet unsized' }, true);
     produkt('a5-g', 'cat-gold-jewelry', '', '', { item_type: 'Ring', description: 'DOUBLE RING', karat: '18K White', weight: 2.92, diamond_weight: 0.14 }, true, 700);
     for (let i = 1; i <= 14; i++) produkt('a5-l' + i, 'cat-watch', 'Omega', 'Constellation ' + i, { ...uhr, serial_number: 'L' + (1000 + i) }, true, 500 + i);
     produkt('a5-sp', 'cat-watch', 'Tudor', 'Black Bay 58', { reference_number: 'M79030N', dial: 'Black', material: 'Steel' }, false, 4200);
@@ -385,6 +385,9 @@ try {
     ok(/18K Yellow Gold/.test(P.final) && /Double Ring · 18K White Gold · 2\.92 g|<span class="nw">18K White Gold<\/span>/.test(P.partial),
       'PRIMARY Gold-Anzeige „18K … Gold" in Angaben und Namen');
     ok(/data:image\/png;base64,/.test(P.final), 'PRIMARY Emblem und Schriftzüge sind eingebettet');
+    // v0.8.114 — die Description steht voll in eigener Zeile; ohne Marke/Modell (Double Ring) steckt sie im Namen, nicht doppelt.
+    ok(P.final.includes('<div class="d-note">Full set with box and papers, warranty card dated 2021, bracelet unsized</div>') && !/class="d-note">DOUBLE RING/i.test(P.partial),
+      'PRIMARY v0.8.114 Description voll unter dem Namen, nie doppelt zum Namen');
   }
   {
     const d = await druckeUeber(primary, INV.final, 'Print');

@@ -58,6 +58,11 @@ ok(lineUsesFrozenProduct(line, inv, [frueher, inv], 0) === false, '1 ein FRÜHER
     customer: null, products: [{ ...aktuell, attributes: { karat: '18K Yellow' } }], paymentMethods: [] } as never).lines[0];
   ok(ohne.note === undefined && !invoiceA5Html({ ...druck([]), lines: [ohne] } as never).includes('class="d-note"'), '2 ohne Description keine leere Zeile');
 }
+{
+  const ohneMarke = buildInvoiceA5Data({ company: { nameEn: 'X' } as never, invoice: { number: 'S', status: 'FINAL', grossAmount: 1, paidAmount: 1, lines: [{ ...line, productId: 'g', productSnapshot: null }] as never },
+    customer: null, products: [{ id: 'g', brand: '', name: '', categoryId: 'cat-gold-jewelry', attributes: { item_type: 'Ring', description: 'DOUBLE RING', karat: '18K White' } }], paymentMethods: [] } as never).lines[0];
+  ok(!ohneMarke.note && /Double Ring/i.test(ohneMarke.description), `3 ohne Marke/Modell steht die Description schon im Namen → nicht doppelt (${ohneMarke.description} / ${ohneMarke.note})`);
+}
 ok(productDescriptionText('{"description":"  Onyx \\n 5 motifs "}') === 'Onyx 5 motifs' && productDescriptionText(null) === '', '3 Description auch aus JSON-Text, Leerraum zusammengefasst');
 
 // 4 Ansicht und Bon nutzen dieselbe Regel und zeigen die Description voll

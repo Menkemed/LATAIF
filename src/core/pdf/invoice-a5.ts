@@ -14,7 +14,7 @@
 // bei 10 % steht der Nettopreis, die Steuer und der Bruttobetrag.
 // ════════════════════════════════════════════════════════════════════════════
 import { formatGrams, karatText, productDisplayName } from '../products/display-name.ts';
-import { productDescriptionText } from '../invoices/line-print-product.ts';
+import { extraDescription } from '../invoices/line-print-product.ts';
 import { caratThousandths, fmtCarat, stonesSummary } from '../products/stones.ts';
 
 // ── Firma ──────────────────────────────────────────────────────────────────────────────────────
@@ -228,8 +228,7 @@ export function buildInvoiceA5Data(input: InvoiceA5Input): InvoiceA5Data {
     const details = lineDetails(p);
     if (text(l.description) && text(l.description) !== title) details.unshift(text(l.description));
     // v0.8.114 — die Description des Artikels steht voll unter dem Namen (nicht doppelt zur Zeilenbeschreibung).
-    const beschreibung = p ? productDescriptionText(p.attributes) : '';
-    const note = beschreibung && beschreibung !== text(l.description) && beschreibung !== title ? beschreibung : undefined;
+    const note = (p ? extraDescription(p.attributes, title, l.description) : '') || undefined;
     return { description: title, sku: text(p?.sku), note, details, qty, rate: r3((amount - vatAmount) / qty), vatPct: zeigtSteuer ? Number(l.vatRate) || 10 : 0, vatAmount, amount };
   });
   const grandTotal = r3(Number(invoice.grossAmount) || lines.reduce((s, l) => s + l.amount, 0));
