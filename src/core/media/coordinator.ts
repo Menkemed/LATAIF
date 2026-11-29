@@ -1349,9 +1349,29 @@ export class MediaDbCoordinator {
       // 5) The resulting gallery must satisfy the full contract.
       assertGalleryWellFormed(this.activeGalleryLinks(scope));
 
+      // AI-OPT 1b — Beschreibung/Embedding/Schlüssel eines Artikels gehören zum INHALT seines Hauptfotos. Sie werden
+      // nur verworfen, wenn sich dieser Inhalt ändert (anderes Hauptfoto, Hauptfoto entfernt); ein weiteres Foto
+      // hinzufügen, entfernen oder umsortieren hinter dem Hauptfoto lässt sie stehen — auch auf dem Handy-Weg.
+      let hauptfotoGeaendert = false;
+      if (plan.entityType === 'product') {
+        const vorher = current.find((r) => Number(r.is_primary) === 1);
+        const vorherHash = vorher ? String(vorher.stored_blob_hash ?? '') : '';
+        const kopf = plan.target[0];
+        const nachherHash = !kopf ? ''
+          : kopf.source === 'keep' ? String(curByMedia.get(kopf.mediaId)?.stored_blob_hash ?? '')
+          : String(kopf.storedHash ?? '');
+        hauptfotoGeaendert = vorherHash !== nachherHash || vorherHash === '';
+      }
+
       // 6) Product half (3B2C2): fields + exactly one changelog + one audit,
       //    in THIS same transaction as the link mutation.
-      if (plan.productEdit) this.applyProductEditInTx(plan, plan.productEdit, now);
+      if (plan.productEdit) {
+        const pe = plan.entityType === 'product' ? { ...plan.productEdit, invalidateImageDerived: hauptfotoGeaendert } : plan.productEdit;
+        this.applyProductEditInTx(plan, pe, now);
+      } else if (hauptfotoGeaendert && allRows(this.db, 'PRAGMA table_info(products)', {}).some((c) => String(c.name) === 'image_embedding')) {
+        // Reine Galerie-Änderung mit neuem Hauptfoto (z. B. vom Handy): die alten KI-Daten passen nicht mehr.
+        this.db.run('UPDATE products SET image_hash = NULL, image_description = NULL, image_embedding = NULL WHERE id = ?', [plan.entityId] as unknown[]);
+      }
 
       // 7) Freeze the job as applied (result_json keeps the plan; state=ready
       //    makes a re-run a pure no-op).

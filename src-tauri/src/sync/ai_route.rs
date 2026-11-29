@@ -465,6 +465,9 @@ async fn call_model(
         return Err(AiError::UpstreamFailed);
     }
     let body: serde_json::Value = res.json().await.map_err(|_| AiError::MalformedResponse)?;
+    // AI-OPT 1d — count the call (aggregate only; best-effort, never blocks the answer).
+    let (tin, tout) = super::ai_usage::tokens_of(&body);
+    let _ = super::ai_usage::record(app_data_dir, "identify_remote", DEFAULT_MODEL, tin, tout, false);
     parse_completion(&body)
 }
 

@@ -10,6 +10,37 @@ import { productDisplayName } from '../products/display-name.ts';
 import { stonesSummary } from '../products/stones.ts';
 
 const STORAGE_KEY = 'lataif_openai_key';
+
+// ── AI-OPT 1c/1d — feste Modelle der Fotoerkennung und lokales Zählwerk ──
+/** Modell der Fotobeschreibung (Duplikat-Erkennung) und des Text-Embeddings. Ändert sich eines, ändert sich der Wiederverwendungs-Schlüssel. */
+export const PHOTO_DESCRIBE_MODEL = 'gpt-4o-mini';
+export const PHOTO_EMBED_MODEL = 'text-embedding-3-small';
+export const PAIRWISE_MODEL = 'gpt-4o-mini';
+/** Der Auftrag der Fotobeschreibung. Ändert er sich, ändert sich `PHOTO_PROMPT_VERSION` — alte Ergebnisse werden dann nie übernommen. */
+export const PHOTO_DESCRIBE_PROMPT = 'You describe luxury items (watches, jewelry, accessories) for visual duplicate detection. Output ONE compact paragraph (60-120 words) covering: type of item, brand if visible, dial/face color and layout, case/material color and finish, bezel/bracelet/strap details, dial markers/numbers/sub-dials, distinctive features (chronograph, GMT, date window position, complications), engravings or text visible, condition signals (scratches, wear). NO speculation about value or owner. NO meta-commentary like "this image shows".';
+export const PHOTO_DESCRIBE_USER = 'Describe this item for visual duplicate detection.';
+export const PHOTO_DESCRIBE_PARAMS = { max_tokens: 220, temperature: 0.1 } as const;
+/** Kurzer, stabiler Fingerabdruck (FNV-1a) aus Auftrag und Parametern. */
+function fnv1a(text: string): string { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); }
+export const PHOTO_PROMPT_VERSION = fnv1a([PHOTO_DESCRIBE_PROMPT, PHOTO_DESCRIBE_USER, PHOTO_DESCRIBE_PARAMS.max_tokens, PHOTO_DESCRIBE_PARAMS.temperature].join('|'));
+
+/**
+ * Eine KI-Anfrage im lokalen Zählwerk vermerken (Monatssumme je Funktion und Modell, `ai-usage.json` im Datenordner).
+ * Nur in der App; nie blockierend, nie mit Inhalten. `reused` = eine Anfrage, die durch Wiederverwendung NICHT nötig war.
+ */
+export function recordAiUsage(feature: string, model: string, data?: { usage?: { prompt_tokens?: number; completion_tokens?: number } } | null, reused = false): void {
+  try {
+    const w = (typeof window !== 'undefined' ? window : undefined) as unknown as { __TAURI_INTERNALS__?: { invoke?: (cmd: string, args: unknown) => Promise<unknown> } } | undefined;
+    const inv = w?.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv !== 'function') return;
+    const u = data?.usage ?? {};
+    void inv('ai_usage_record', {
+      feature, model, reused,
+      inputTokens: Math.max(0, Math.round(Number(u.prompt_tokens) || 0)),
+      outputTokens: Math.max(0, Math.round(Number(u.completion_tokens) || 0)),
+    }).catch(() => { /* Zählwerk ist nur Statistik */ });
+  } catch { /* nie eine KI-Anfrage scheitern lassen */ }
+}
 const MODEL_KEY = 'lataif_openai_model';
 
 // Security-Hardening (Plan §QA #11):
@@ -124,7 +155,7 @@ export function isAiConfigured(): boolean {
 
 // ── OpenAI API Call ──
 
-async function callOpenAI(messages: { role: string; content: any }[], maxTokens = 1000, temperature = 0.3): Promise<string> {
+async function callOpenAI(messages: { role: string; content: any }[], maxTokens = 1000, temperature = 0.3, feature = 'text'): Promise<string> {
   const key = getApiKey();
   if (!key) throw new Error('No API key configured');
 
@@ -151,6 +182,7 @@ async function callOpenAI(messages: { role: string; content: any }[], maxTokens 
   }
 
   const data = await res.json();
+  recordAiUsage(feature, getModel(), data);
   return data.choices[0]?.message?.content || '';
 }
 
@@ -205,6 +237,7 @@ export async function callOpenAIWithTools(
   }
 
   const data = await res.json();
+  recordAiUsage('assistant', getModel(), data);
   return data.choices[0]?.message || { role: 'assistant', content: '' };
 }
 
@@ -280,7 +313,7 @@ Set to "" or 0 if truly unknown. Never guess serial numbers.`,
         { type: 'image_url', image_url: { url: imageBase64 } },
       ],
     },
-  ], 500);
+  ], 500, 0.3, 'recognize');
 
   try {
     const cleaned = response.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
@@ -377,6 +410,7 @@ export async function identifyProduct(params: {
     ],
     AI_MODEL_PARAMS.maxTokens,
     AI_MODEL_PARAMS.temperature,
+    'identify',
   );
 
   try {
@@ -440,7 +474,7 @@ Do not use markdown. Plain text only.`,
       role: 'user',
       content: `Write an offer message for ${params.customerName}:\n${itemList}\nTotal: ${params.total} BHD`,
     },
-  ], 300);
+  ], 300, 0.3, 'offer_text');
 
   return response;
 }
@@ -474,7 +508,7 @@ All prices in BHD. Consider brand prestige, condition, market demand.`,
       role: 'user',
       content: `Brand: ${params.brand}\nModel: ${params.name}\nCondition: ${params.condition}\nPurchase Price: ${params.purchasePrice} BHD\n${attrs ? `Details: ${attrs}` : ''}`,
     },
-  ], 300);
+  ], 300, 0.3, 'price_suggest');
 
   try {
     const cleaned = response.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
@@ -570,7 +604,7 @@ Plain-Text mit Markdown-Headlines (## ...). Keine Bullet-Listen für Fließtext.
       role: 'user',
       content: `Daten für ${ctx.period.label}:\n\n${data}\n\nSchreib den Review.`,
     },
-  ], 1500, 0.4);
+  ], 1500, 0.4, 'report_summary');
 
   return response;
 }
@@ -618,7 +652,7 @@ Bei nichts Auffälligem: []`,
       role: 'user',
       content: `Daten (${ctx.period.label}):\n${data}\n\nFinde die Auffälligkeiten.`,
     },
-  ], 1200, 0.3);
+  ], 1200, 0.3, 'insight_alerts');
 
   try {
     const cleaned = response.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
@@ -656,7 +690,7 @@ No markdown, no emojis, plain professional text.`,
       role: 'user',
       content: `${typePrompts[params.type]}\nCustomer: ${params.customerName}\n${params.details || ''}`,
     },
-  ], 200);
+  ], 200, 0.3, 'message');
 
   return response;
 }
@@ -680,27 +714,28 @@ export async function describeProductImage(imageBase64: string): Promise<string>
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
     body: JSON.stringify({
-      model: 'gpt-4o-mini',
+      model: PHOTO_DESCRIBE_MODEL,
       messages: [
         {
           role: 'system',
-          content: 'You describe luxury items (watches, jewelry, accessories) for visual duplicate detection. Output ONE compact paragraph (60-120 words) covering: type of item, brand if visible, dial/face color and layout, case/material color and finish, bezel/bracelet/strap details, dial markers/numbers/sub-dials, distinctive features (chronograph, GMT, date window position, complications), engravings or text visible, condition signals (scratches, wear). NO speculation about value or owner. NO meta-commentary like "this image shows".',
+          content: PHOTO_DESCRIBE_PROMPT,
         },
         {
           role: 'user',
           content: [
-            { type: 'text', text: 'Describe this item for visual duplicate detection.' },
+            { type: 'text', text: PHOTO_DESCRIBE_USER },
             { type: 'image_url', image_url: { url: imageBase64.startsWith('data:') ? imageBase64 : `data:image/jpeg;base64,${imageBase64}` } },
           ],
         },
       ],
-      max_tokens: 220,
-      temperature: 0.1,
+      max_tokens: PHOTO_DESCRIBE_PARAMS.max_tokens,
+      temperature: PHOTO_DESCRIBE_PARAMS.temperature,
       store: false,
     }),
   });
   if (!res.ok) throw new Error(`describeProductImage failed: ${res.status} ${await res.text()}`);
   const data = await res.json();
+  recordAiUsage('photo_description', PHOTO_DESCRIBE_MODEL, data);
   return (data.choices[0]?.message?.content || '').trim();
 }
 
@@ -713,13 +748,14 @@ export async function embedText(text: string): Promise<number[]> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
     body: JSON.stringify({
-      model: 'text-embedding-3-small',
+      model: PHOTO_EMBED_MODEL,
       input: text.slice(0, 8000),
       encoding_format: 'float',
     }),
   });
   if (!res.ok) throw new Error(`embedText failed: ${res.status} ${await res.text()}`);
   const data = await res.json();
+  recordAiUsage('photo_embedding', PHOTO_EMBED_MODEL, data);
   const vec: number[] | undefined = data.data?.[0]?.embedding;
   if (!Array.isArray(vec) || vec.length === 0) throw new Error('embedText: no embedding in response');
   return vec;
@@ -769,7 +805,7 @@ export async function pairwiseVisualMatch(
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
     body: JSON.stringify({
-      model: 'gpt-4o-mini',
+      model: PAIRWISE_MODEL,
       messages: [
         {
           role: 'system',
@@ -792,6 +828,7 @@ export async function pairwiseVisualMatch(
   });
   if (!res.ok) throw new Error(`pairwiseVisualMatch failed: ${res.status} ${await res.text()}`);
   const data = await res.json();
+  recordAiUsage('duplicate_pairwise', PAIRWISE_MODEL, data);
   const content = data.choices?.[0]?.message?.content || '{}';
   try {
     const parsed = JSON.parse(content);

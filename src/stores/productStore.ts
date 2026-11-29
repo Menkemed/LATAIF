@@ -20,7 +20,8 @@ import { trackInsert, trackUpdate, trackDelete } from '@/core/sync/track';
 // pHash entfernt 2026-05-18 — Duplicate-Detection laeuft jetzt nur ueber
 // AI-Embedding + Text-Felder (SKU/Serial/Reference). image-hash.ts wird nicht
 // mehr importiert.
-import { computeImageEmbedding, cosineSimilarity, EMBEDDING_SAME_THRESHOLD, EMBEDDING_SIMILAR_THRESHOLD, isAiConfigured } from '@/core/ai/ai-service';
+import { cosineSimilarity, EMBEDDING_SAME_THRESHOLD, EMBEDDING_SIMILAR_THRESHOLD, isAiConfigured } from '@/core/ai/ai-service';
+import { embedPhoto } from '@/core/ai/photo-ai';
 import { durableCheckpoint } from '@/core/db/database';
 import { createProductWithDurableMedia, sameImageIntent, shouldStartEmbedding, type ProductCreateResult, type MediaSource } from '@/core/media/product-media-create';
 import { createRequestId, canonicalRequestHash, decodeDataUrl, ProductMediaCutoverService, type DecodedLegacyImage } from '@/core/media/product-media-cutover';
@@ -132,11 +133,12 @@ export function releaseEmbeddingCompute(productId: string): void {
  * gespeichert haben; dann bleibt dessen Wert und es entsteht kein zweiter Eintrag). Changelog und Audit tragen
  * dabei keinen Vektor (SYNC-SLIM). true = gespeichert.
  */
-export function persistProductEmbedding(productId: string, description: string, embedding: number[]): boolean {
+export function persistProductEmbedding(productId: string, description: string, embedding: number[], aiKey?: string): boolean {
   if (!Array.isArray(embedding) || embedding.length === 0) return false;
   if (!productEmbeddingMissing(productId)) return false;
-  getDatabase().run('UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?',
-    [description, JSON.stringify(embedding), productId]);
+  // AI-OPT 1c — der Schlüssel (Fotoinhalt + Modell + Auftrag) reist mit; ohne ihn bleibt das Feld leer (nie wiederverwendet).
+  getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?',
+    [aiKey ?? null, description, JSON.stringify(embedding), productId]);
   saveDatabase();
   trackUpdate('products', productId, { imageDescription: description, imageEmbedding: embedding });
   return true;
@@ -354,6 +356,35 @@ export async function reconcileMediaEmbeddings(): Promise<void> {
  * in-flight set). This is the honest bound — at-most-once per product; no
  * stronger exactly-once claim across a mid-compute crash.
  */
+/**
+ * AI-OPT 2 — das Hauptfoto eines Artikels aus dem Bildspeicher als Data-URL (für KI-Vergleiche, die zwei Fotos
+ * brauchen). Ohne Foto im Bildspeicher: das erste Altbild aus `products.images`, sonst null. Nur lesen.
+ */
+export async function loadPrimaryPhotoDataUrl(productId: string, scope?: { tenantId: string; branchId: string; role?: string }): Promise<string | null> {
+  let sc = scope;
+  if (!sc) { try { const { currentMediaScope } = await import('@/core/storage/legacy-media-wiring'); sc = currentMediaScope(); } catch { sc = undefined; } }
+  if (sc) {
+    const rows = query(
+      `SELECT g.stored_blob_hash AS hash, g.extension AS ext, g.mime_type AS mime
+         FROM media_links l
+         JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id AND o.deleted_at IS NULL
+         JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id AND b.blob_status = 'present'
+         JOIN media_blob_generations g ON g.tenant_id = b.tenant_id AND g.blob_id = b.blob_id AND g.generation_no = b.current_generation_no
+        WHERE l.tenant_id = ? AND l.branch_id = ? AND l.entity_type = 'product' AND l.entity_id = ?
+          AND l.media_role = ? AND l.is_primary = 1 AND l.deleted_at IS NULL LIMIT 1`,
+      [sc.tenantId, sc.branchId, productId, sc.role ?? 'stock_image'],
+    );
+    if (rows.length > 0) {
+      const read = await new TauriMediaGateway().readVerifiedMedia({ tenantScope: sc.tenantId, hash: String(rows[0].hash), extension: String(rows[0].ext) });
+      let bin = '';
+      for (let i = 0; i < read.bytes.length; i++) bin += String.fromCharCode(read.bytes[i]);
+      return `data:${String(rows[0].mime)};base64,${btoa(bin)}`;
+    }
+  }
+  const alt = query('SELECT images FROM products WHERE id = ?', [productId]);
+  try { const imgs = JSON.parse(String(alt[0]?.images ?? '[]')) as string[]; return imgs[0] || null; } catch { return null; }
+}
+
 async function embedRecoveredProduct(scope: CompletedProductScope): Promise<void> {
   try {
     if (!isAiConfigured()) return;
@@ -380,8 +411,9 @@ async function embedRecoveredProduct(scope: CompletedProductScope): Promise<void
       let bin = '';
       for (let i = 0; i < read.bytes.length; i++) bin += String.fromCharCode(read.bytes[i]);
       const dataUrl = `data:${mime};base64,${btoa(bin)}`;
-      const { description, embedding } = await computeImageEmbedding(dataUrl);
-      getDatabase().run('UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?', [description, JSON.stringify(embedding), pid]);
+      const r = await embedPhoto(dataUrl, { productId: pid });
+      const { description, embedding } = r;
+      getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?', [r.aiKey, description, JSON.stringify(embedding), pid]);
       saveDatabase();
       trackUpdate('products', pid, { imageDescription: description, imageEmbedding: embedding });
       useProductStore.getState().loadProducts();
@@ -807,9 +839,9 @@ function backfillEmbeddings(products: Product[]): void {
     // (Einstellungs-Knopf, Anlegen, Wiederherstellen) ihn inzwischen gerechnet oder rechnet ihn gerade, kein KI-Aufruf.
     if (!productEmbeddingMissing(p.id) || !claimEmbeddingCompute(p.id)) { setTimeout(processNext, 0); return; }
     try {
-      const { description, embedding } = await computeImageEmbedding(p.images[0]);
+      const { description, embedding, aiKey } = await embedPhoto(p.images[0], { productId: p.id });
       try {
-        if (persistProductEmbedding(p.id, description, embedding)) {
+        if (persistProductEmbedding(p.id, description, embedding, aiKey)) {
           p.imageDescription = description;
           p.imageEmbedding = embedding;
         }
@@ -988,10 +1020,10 @@ export const useProductStore = create<ProductStore>((set, get) => ({
     const embedFrom = (data as NewItemSpec).photoEmbedFrom;
     if (photoMediaIds.length > 0 && embedFrom && isAiConfigured()) {
       // Das Embedding wie bisher aus dem ersten Foto — die Vorlage reist nur flüchtig mit, gespeichert wird sie nie.
-      computeImageEmbedding(embedFrom)
-        .then(({ description, embedding }) => {
+      embedPhoto(embedFrom, { productId: id })
+        .then(({ description, embedding, aiKey }) => {
           try {
-            getDatabase().run('UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?', [description, JSON.stringify(embedding), id]);
+            getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?', [aiKey, description, JSON.stringify(embedding), id]);
             saveDatabase();
             trackUpdate('products', id, { imageDescription: description, imageEmbedding: embedding });
             get().loadProducts();
@@ -1006,12 +1038,12 @@ export const useProductStore = create<ProductStore>((set, get) => ({
       scheduleNewItemMediaCutover(id);
       const imgUrl = product.images[0];
       if (isAiConfigured()) {
-        computeImageEmbedding(imgUrl)
-          .then(({ description, embedding }) => {
+        embedPhoto(imgUrl, { productId: id })
+          .then(({ description, embedding, aiKey }) => {
             try {
               getDatabase().run(
-                'UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?',
-                [description, JSON.stringify(embedding), id],
+                'UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?',
+                [aiKey, description, JSON.stringify(embedding), id],
               );
               saveDatabase();
               trackUpdate('products', id, { imageDescription: description, imageEmbedding: embedding });
@@ -1196,12 +1228,12 @@ export const useProductStore = create<ProductStore>((set, get) => ({
           inFlight: embeddingInFlight.has(pid),
         })) return;
         embeddingInFlight.add(pid);
-        computeImageEmbedding(imgUrl)
-          .then(({ description, embedding }) => {
+        embedPhoto(imgUrl, { productId: pid })
+          .then(({ description, embedding, aiKey }) => {
             try {
               getDatabase().run(
-                'UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?',
-                [description, JSON.stringify(embedding), pid],
+                'UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?',
+                [aiKey, description, JSON.stringify(embedding), pid],
               );
               saveDatabase();
               trackUpdate('products', pid, { imageDescription: description, imageEmbedding: embedding });

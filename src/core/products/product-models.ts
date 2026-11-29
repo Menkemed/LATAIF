@@ -555,8 +555,13 @@ export function mergeModelPhotosInHouse(input: MergePhotosInput, ctx: ProductMod
     const sameOrder = s.previous.length === s.next.length && s.previous.every((m, i) => m === s.next[i]);
     if (sameOrder) { out.push({ productId: s.productId, previousMediaIds: s.previous, mediaIds: s.next, updatedAt: String(query('SELECT updated_at FROM products WHERE id = ?', [s.productId])[0]?.updated_at ?? '') }); continue; }
     links.setGallery(ownerFor(s.productId, ctx.branchId), s.next, { bumpOwner: false });
-    db.run(`UPDATE products SET updated_at = ?, image_hash = NULL, image_description = NULL, image_embedding = NULL WHERE id = ?`,
-      [ctx.now, s.productId]);
+    // AI-OPT 1b — KI-Daten nur verwerfen, wenn das Hauptfoto ein anderes wird.
+    if (s.previous[0] !== s.next[0]) {
+      db.run(`UPDATE products SET updated_at = ?, image_hash = NULL, image_description = NULL, image_embedding = NULL WHERE id = ?`,
+        [ctx.now, s.productId]);
+    } else {
+      db.run('UPDATE products SET updated_at = ? WHERE id = ?', [ctx.now, s.productId]);
+    }
     trackChange('products', s.productId, 'update', { updated_at: ctx.now });
     logAuditOrThrow({
       module: 'Product', entityType: 'products', entityId: s.productId, action: 'UPDATE', field: 'gallery',

@@ -18,7 +18,8 @@ import { StatusDot } from '@/components/ui/StatusDot';
 import { Bhd } from '@/components/ui/Bhd';
 import { Package, ArrowRight, Plus } from 'lucide-react';
 import { getRecentCorrectionsAsPrompt, useProductStore } from '@/stores/productStore';
-import { computeImageEmbedding, cosineSimilarity, isAiConfigured, pairwiseVisualMatch, type AiCategoryId } from '@/core/ai/ai-service';
+import { cosineSimilarity, isAiConfigured, pairwiseVisualMatch, type AiCategoryId } from '@/core/ai/ai-service';
+import { embedPhoto } from '@/core/ai/photo-ai';
 import { identifyProductFromResolvedInput } from '@/core/ai/identify-adapter';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { trackUpdate } from '@/core/sync/track';
@@ -243,7 +244,7 @@ export function SyncDuplicateGuard() {
           if (incoming.imageEmbedding && incoming.imageEmbedding.length > 0) continue;
           if (!incoming.images || incoming.images.length === 0) continue;
           try {
-            const { description, embedding } = await computeImageEmbedding(incoming.images[0]);
+            const { description, embedding } = await embedPhoto(incoming.images[0], { productId: incoming.id });
             getDatabase().run(
               'UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?',
               [description, JSON.stringify(embedding), id],

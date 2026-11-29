@@ -113,7 +113,13 @@ registerCommand(OP_STORE_PRODUCTS_GET, {
     } catch (e) {
       console.warn('[store.products.get] card thumbnails unavailable:', e);
     }
-    return { data: { ...store.loadProductsFor(ctx), ...store.loadCategoriesFor(ctx), ...thumbs } };
+    // AI-OPT 1a — die KI-Vektoren (≈ 29 KB je Artikel) reisen NICHT mit: Der PC2 braucht sie für die Liste nicht,
+    // Duplikat- und Fotovergleich laufen am Primary (der Primary prüft Kommissionen vom PC2 selbst). Feld ist optional,
+    // ein PC2 v0.8.101 kommt ohne es aus (er verliert nur den lokalen Foto-Hinweis, den ohne Kandidaten-Embedding
+    // ohnehin nichts auslöst).
+    const liste = store.loadProductsFor(ctx);
+    const products = liste.products.map((p) => { const { imageEmbedding: _v, ...rest } = p; void _v; return rest; });
+    return { data: { ...liste, products, ...store.loadCategoriesFor(ctx), ...thumbs } };
   },
 });
 

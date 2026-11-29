@@ -139,8 +139,65 @@ async function main(): Promise<void> {
     const env = await planEdit(orch, scopeFor('p1'), 'ap1', [A], (b) => [keep(b[0].mediaId), add(A)], prodEdit([], [], true));
     await orch.applyEditDurably(env);
     ok(gal(db, 'p1').length === 2, 'append: gallery has 2');
-    ok(col(db, 'p1', 'image_embedding') === null, 'append: derived image_embedding invalidated to NULL');
+    ok(col(db, 'p1', 'image_embedding') !== null, 'append (AI-OPT 1b): Hauptfoto unverändert → image_embedding bleibt (keine neue KI-Anfrage)');
     ok(cnt(db, `SELECT COUNT(*) FROM sync_changelog WHERE record_id='p1'`) === 1 && cnt(db, `SELECT COUNT(*) FROM audit_log WHERE entity_id='p1'`) === 1, 'append: one changelog + one audit');
+  }
+
+  // ── §2b AI-OPT 1b — KI-Daten folgen nur dem Hauptfoto-INHALT ─────────────
+  {
+    const setze = (db: any) => db.run(`UPDATE products SET image_hash='ai1|k', image_description='d', image_embedding='[0.1]' WHERE id='p1'`);
+    const abgeleitet = (db: any) => [col(db, 'p1', 'image_hash'), col(db, 'p1', 'image_description'), col(db, 'p1', 'image_embedding')];
+    // (a) zweites Foto entfernen, Hauptfoto bleibt → KI-Daten bleiben
+    {
+      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
+      await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 3); setze(db);
+      await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-rm', [], (b) => [keep(b[0].mediaId), keep(b[2].mediaId)], prodEdit([], [], true)));
+      ok(JSON.stringify(abgeleitet(db)) === JSON.stringify(['ai1|k', 'd', '[0.1]']), `1b weiteres Foto entfernt, Hauptfoto gleich → Schlüssel/Beschreibung/Embedding bleiben (${JSON.stringify(abgeleitet(db))})`);
+    }
+    // (b) hintere Fotos umsortiert → bleiben
+    {
+      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
+      await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 3); setze(db);
+      await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-so', [], (b) => [keep(b[0].mediaId), keep(b[2].mediaId), keep(b[1].mediaId)], prodEdit([], [], true)));
+      ok(col(db, 'p1', 'image_embedding') === '[0.1]', '1b hintere Fotos umsortiert → Embedding bleibt');
+    }
+    // (c) anderes Hauptfoto (Reihenfolge) → verworfen
+    {
+      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
+      await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2); setze(db);
+      await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-sw', [], (b) => [keep(b[1].mediaId), keep(b[0].mediaId)], prodEdit([], [], true)));
+      ok(JSON.stringify(abgeleitet(db)) === JSON.stringify([null, null, null]), '1b anderes Hauptfoto → Schlüssel, Beschreibung, Embedding verworfen');
+    }
+    // (d) neues Foto VORN → verworfen
+    {
+      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
+      await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1); setze(db);
+      const N = newImg('p1', 'N');
+      await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-nv', [N], (b) => [add(N), keep(b[0].mediaId)], prodEdit([], [], false)));
+      ok(col(db, 'p1', 'image_embedding') === null, '1b neues Hauptfoto → verworfen, auch wenn der Aufrufer „nicht verwerfen" meinte');
+    }
+    // (e) reine Galerie-Änderung OHNE Feldänderung (Handy-Weg) mit neuem Hauptfoto → verworfen, ohne Changelog
+    {
+      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
+      await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2); setze(db);
+      const vorCl = cnt(db, `SELECT COUNT(*) FROM sync_changelog WHERE record_id='p1'`);
+      await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-mob', [], (b) => [keep(b[1].mediaId)]));
+      ok(col(db, 'p1', 'image_embedding') === null && cnt(db, `SELECT COUNT(*) FROM sync_changelog WHERE record_id='p1'`) === vorCl,
+        '1b Galerie-Änderung ohne Feldänderung, Hauptfoto entfernt → verworfen, kein zusätzlicher Changelog-Eintrag');
+    }
+    // (f) reine Galerie-Änderung, Hauptfoto bleibt → bleibt
+    {
+      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
+      await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2); setze(db);
+      await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-mob2', [], (b) => [keep(b[0].mediaId)]));
+      ok(col(db, 'p1', 'image_embedding') === '[0.1]', '1b Galerie-Änderung ohne Feldänderung, Hauptfoto bleibt → Embedding bleibt');
+    }
   }
 
   // ── §3 delete only ─────────────────────────────────────────────────────

@@ -22,9 +22,9 @@ export interface EmbeddingBackfillDeps {
   stillMissing(productId: string): boolean;
   claim(productId: string): boolean;
   release(productId: string): void;
-  compute(image: string): Promise<{ description: string; embedding: number[] }>;
+  compute(image: string): Promise<{ description: string; embedding: number[]; aiKey?: string }>;
   /** true = gespeichert; false = inzwischen schon vorhanden (nichts geschrieben). */
-  persist(productId: string, description: string, embedding: number[]): boolean;
+  persist(productId: string, description: string, embedding: number[], aiKey?: string): boolean;
   shouldStop?(): boolean;
   onProgress?(p: EmbeddingBackfillProgress): void;
 }
@@ -51,8 +51,8 @@ export async function runEmbeddingBackfill(items: readonly EmbeddingBackfillItem
     }
     try {
       r.computed++;
-      const { description, embedding } = await deps.compute(item.image);
-      if (deps.persist(item.id, description, embedding)) r.saved++;
+      const { description, embedding, aiKey } = await deps.compute(item.image);
+      if (deps.persist(item.id, description, embedding, aiKey)) r.saved++;
       else r.skipped++;
     } catch (err) {
       r.errors++;

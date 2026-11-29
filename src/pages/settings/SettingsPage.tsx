@@ -24,13 +24,15 @@ import { AccountingOpeningDatePanel } from '@/components/finance/AccountingOpeni
 import type { Product } from '@/core/models/types';
 import { getDatabase, saveDatabase, resetDatabase, flushDatabase } from '@/core/db/database';
 import { query, currentBranchId } from '@/core/db/helpers';
-import { useProductStore, productEmbeddingMissing, claimEmbeddingCompute, releaseEmbeddingCompute, persistProductEmbedding } from '@/stores/productStore';
+import { useProductStore, productEmbeddingMissing, claimEmbeddingCompute, releaseEmbeddingCompute, persistProductEmbedding, loadPrimaryPhotoDataUrl } from '@/stores/productStore';
 import { runEmbeddingBackfill } from '@/core/ai/embedding-backfill';
 import { runSafePurge, countPurge, PURGE_PLANS, runGuardedReset, isFactoryResetBlocked, FACTORY_RESET_BLOCKED_MESSAGE, type PurgeDb } from '@/core/settings/safe-purge';
 import { createPreDestructiveBackup } from '@/core/settings/pre-destructive-backup';
 import { trackDelete } from '@/core/sync/track';
 import { beginLedgerTransaction, commitLedgerTransaction, rollbackLedgerTransaction } from '@/core/ledger/posting';
-import { computeImageEmbedding, cosineSimilarity, pairwiseVisualMatch, isAiConfigured } from '@/core/ai/ai-service';
+import { cosineSimilarity, pairwiseVisualMatch, isAiConfigured } from '@/core/ai/ai-service';
+import { embedPhoto } from '@/core/ai/photo-ai';
+import { AiUsagePanel } from '@/components/ai/AiUsagePanel';
 import { useAuthStore } from '@/stores/authStore';
 import { usePermission } from '@/hooks/usePermission';
 import { COUNTRIES, type CountryCode } from '@/core/contacts/country-codes';
@@ -1843,6 +1845,9 @@ function AiTab() {
         </div>
       </Card>
 
+      {/* AI-OPT 1d — lokales Zählwerk */}
+      <AiUsagePanel />
+
       {/* What AI does */}
       <div style={{ marginTop: 16 }}>
         <Card>
@@ -2394,7 +2399,7 @@ function StatusCell({ label, value, sub, tone }: {
 }
 
 function DuplicatesTab() {
-  const { products, deleteProduct, mergeIntoExistingOnPrimary, getLinkedRecordCounts, loadProducts } = useProductStore();
+  const { products, productModels, deleteProduct, mergeIntoExistingOnPrimary, getLinkedRecordCounts, loadProducts } = useProductStore();
   const navigate = useNavigate();
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<{ stage: string; current: number; total: number } | null>(null);
@@ -2414,9 +2419,11 @@ function DuplicatesTab() {
   const embeddingStatus = useMemo(() => {
     let withEmb = 0, withImgNoEmb = 0, noImg = 0;
     for (const p of products) {
-      if (!p.images || p.images.length === 0) { noImg++; continue; }
-      if (p.imageEmbedding && p.imageEmbedding.length > 0) withEmb++;
-      else withImgNoEmb++;
+      // AI-OPT 2 — ein Embedding zählt immer (das Foto liegt meist im Bildspeicher, `images` ist dort leer).
+      // „Backfill“ betrifft nur Altbilder; Artikel mit Bildspeicher-Foto rechnet der Start-Abgleich nach.
+      if (p.imageEmbedding && p.imageEmbedding.length > 0) { withEmb++; continue; }
+      if (p.images && p.images.length > 0) withImgNoEmb++;
+      else noImg++;
     }
     return { withEmb, withImgNoEmb, noImg, total: products.length };
   }, [products]);
@@ -2442,7 +2449,9 @@ function DuplicatesTab() {
 
     try {
       // ── Stage 1: lokaler Embedding-Pre-Filter ────────────────────────────
-      const withEmbedding = products.filter(p => p.imageEmbedding && p.imageEmbedding.length > 0 && p.images && p.images.length > 0);
+      // AI-OPT 2 — die Fotos liegen im Bildspeicher (`products.images` ist dort leer): jeder Artikel mit Embedding
+      // zählt; das Foto für den KI-Vergleich kommt unten aus dem Bildspeicher (Altbild als Rückfall).
+      const withEmbedding = products.filter(p => p.imageEmbedding && p.imageEmbedding.length > 0);
       if (withEmbedding.length < 2) {
         setActionMsg({
           text: withEmbedding.length === 0
@@ -2465,6 +2474,12 @@ function DuplicatesTab() {
           // Watches, Jewelry mit Jewelry. Spart LLM-Calls fuer offensichtlich
           // verschiedene Items.
           if (a.categoryId !== b.categoryId) continue;
+          // Owner-Regeln (v0.8.113): Stücke eines Modells (oft mit gemeinsamem Foto) und Stücke mit verschiedenen
+          // Seriennummern sind zwei Stücke — kein Kandidat, kein KI-Vergleich.
+          if (productModels[a.id] && productModels[a.id] === productModels[b.id]) continue;
+          const serA = String((a.attributes as Record<string, unknown> | undefined)?.serial_number ?? '').trim().toUpperCase();
+          const serB = String((b.attributes as Record<string, unknown> | undefined)?.serial_number ?? '').trim().toUpperCase();
+          if (serA && serB && serA !== serB) continue;
           const cos = cosineSimilarity(a.imageEmbedding!, b.imageEmbedding!);
           if (cos >= STAGE1_THRESHOLD) {
             candidatePairs.push({ a, b, cosine: cos });
@@ -2500,13 +2515,18 @@ function DuplicatesTab() {
       const CONCURRENCY = 4;
       let nextIdx = 0;
       let doneCount = 0;
+      // Je Artikel das Hauptfoto EINMAL laden (auch wenn er in mehreren Paaren steht).
+      const fotoCache = new Map<string, Promise<string | null>>();
+      const fotoVon = (id: string) => { let f = fotoCache.get(id); if (!f) { f = loadPrimaryPhotoDataUrl(id).catch(() => null); fotoCache.set(id, f); } return f; };
       async function worker() {
         while (true) {
           const idx = nextIdx++;
           if (idx >= candidatePairs.length) break;
           const pair = candidatePairs[idx];
           try {
-            const result = await pairwiseVisualMatch(pair.a.images[0], pair.b.images[0]);
+            const [fa, fb] = await Promise.all([fotoVon(pair.a.id), fotoVon(pair.b.id)]);
+            if (!fa || !fb) { doneCount++; setScanProgress({ stage: 'AI Vision Check', current: doneCount, total: candidatePairs.length }); continue; }
+            const result = await pairwiseVisualMatch(fa, fb);
             if (result.isMatch) {
               confirmed.push({
                 a: pair.a.id,
@@ -2637,7 +2657,7 @@ function DuplicatesTab() {
         stillMissing: productEmbeddingMissing,
         claim: claimEmbeddingCompute,
         release: releaseEmbeddingCompute,
-        compute: computeImageEmbedding,
+        compute: (img: string) => embedPhoto(img),
         persist: persistProductEmbedding,
         shouldStop: () => backfillStopRef.current,
         onProgress: (p) => { if (!backfillStopRef.current) setBackfillProgress({ current: p.current, total: p.total, errors: p.errors }); },

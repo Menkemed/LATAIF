@@ -323,6 +323,19 @@ fn get_runtime_paths(
 /// POST-PARITY R7C — der Ordner der offenen Speichervorgänge von PC2. Er gehört diesem RECHNER, nicht
 /// dem Datenordner, und muss auch dort antworten, wo es keinen Geschäftsbestand gibt: PC2 legt
 /// `AppHandleState` gar nicht an (`get_runtime_paths` scheitert dort mit „state not managed").
+/// AI-OPT 1d — eine KI-Anfrage des Renderers im lokalen Zählwerk vermerken (nur Monatssumme, keine Inhalte).
+#[tauri::command]
+fn ai_usage_record(app: tauri::AppHandle, feature: String, model: String, input_tokens: u64, output_tokens: u64, reused: bool) -> Result<(), String> {
+    let dir = data_root_of(&app)?;
+    sync::ai_usage::record(&dir, &feature, &model, input_tokens, output_tokens, reused)
+}
+
+/// AI-OPT 1d — das Zählwerk lesen (klein: je Monat und Funktion/Modell eine Summe).
+#[tauri::command]
+fn ai_usage_get(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    Ok(sync::ai_usage::read(&data_root_of(&app)?))
+}
+
 /// Derselbe Ort wie seit R7C: `<AppLocalData>/pending-saves` — nur hier aufgelöst statt im Renderer.
 #[tauri::command]
 fn get_pending_saves_root(app: tauri::AppHandle) -> Result<String, String> {
@@ -3603,6 +3616,9 @@ pub fn run() {
             get_runtime_paths,
             // R7C — der Ordner der offenen PC2-Speichervorgänge (auch ohne Geschäftsbestand).
             get_pending_saves_root,
+            // AI-OPT 1d — lokales KI-Zählwerk.
+            ai_usage_record,
+            ai_usage_get,
             // DATA-ROOT-I1 / B2 — move the data root (preflight → schedule → boot-time move).
             preflight_data_root_move,
             schedule_data_root_move,

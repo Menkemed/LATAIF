@@ -56,6 +56,7 @@ pub mod ai_identify;
 /// OpenAI key on THIS machine, never returns or logs it, and filters the answer down to the shared
 /// allow-list so no price or quantity can reach the mobile form.
 pub mod ai_route;
+pub mod ai_usage;
 pub mod auth;
 /// M6-B2C — authority certificates and host transfer. INACTIVE: no route consults them.
 pub mod authority;
