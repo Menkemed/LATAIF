@@ -2581,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "lataif"
-version = "0.8.114"
+version = "0.8.115"
 dependencies = [
  "aes-gcm",
  "argon2",

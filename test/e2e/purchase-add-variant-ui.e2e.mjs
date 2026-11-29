@@ -127,6 +127,7 @@ const HAKEN = `
     const of = window.fetch;
     window.fetch = async (...a) => {
       let url = ''; try { url = String(a[0] && a[0].url ? a[0].url : a[0]); } catch (e) { url = ''; }
+      try { const ob = JSON.parse((a[1] && a[1].body) || '{}'); if (ob && ob.op && window.__ops) window.__ops.push(ob.op); } catch (e) { /* kein JSON */ }
       if (/\\/api\\/command$/.test(url)) { try { const b = JSON.parse((a[1] && a[1].body) || '{}'); window.__cmds.push({ op: b.op }); } catch (e) { /* egal */ } }
       return of(...a);
     };
@@ -565,6 +566,31 @@ try {
     const kaufMedium = dbQ(BIZ_DB, "SELECT media_id AS m FROM media_links WHERE entity_type = 'product' AND entity_id = ? AND deleted_at IS NULL ORDER BY sort_order LIMIT 1", [einkaufsArtikel?.id])[0]?.m;
     ok(!!neuMedium && neuMedium === kaufMedium && eigene === 0,
       `6c SOFORT nach dem Einkauf: das Einkaufsfoto als Bild der Variante übernommen — dasselbe Medium (${neuMedium === kaufMedium}), kein eigenes neues Medium (${eigene})`);
+
+    // 6d Purchase Edit — Hover-Karte am Artikelnamen (PC2 und Primary): echte Maus, Foto + Angaben, im Fenster,
+    //    beim Wegfahren weg; Mausbewegung auf dem Namen fragt nichts nach (höchstens EIN Lesezugriff je Karte), schreibt nie.
+    for (const [c, wer] of [[client, 'PC2'], [primary, 'PRIMARY']]) {
+      await gehFrisch(c, `/purchases/${pid}/edit`);
+      await warteBis(c, q('[data-purchase-edit-line] [data-product-title-hover]'), 45000);
+      await c.ev('window.__ops = []; return 1;');
+      const schreib = async () => (await befehle(c)).filter((x) => !/\.get$|^page\.|^store\./.test(x.op || '')).length; const cmdVor = await schreib();
+      const b = await c.ev(`const e=document.querySelector('[data-purchase-edit-line] [data-product-title-hover]'); e.scrollIntoView({block:'center'}); const r=e.getBoundingClientRect(); return {x:r.x+Math.min(20,r.width/2),y:r.y+r.height/2};`);
+      await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: b.x, y: b.y });
+      const da = await warteBis(c, q('[data-product-title-hover-card] [data-hover-cost]'), 10000);
+      await sleep(1200);
+      for (let i = 1; i <= 5; i++) { await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: b.x + i * 2, y: b.y }); await sleep(120); }
+      await sleep(800);
+      const k = JSON.parse(await c.ev(`const k=document.querySelector('[data-product-title-hover-card]'); if(!k) return '{}'; const r=k.getBoundingClientRect(); const img=k.querySelector('img');
+        return JSON.stringify({ foto: !!(img && img.complete && img.naturalWidth > 0), text: k.innerText.replace(/\\s+/g,' ').slice(0,200), imFenster: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+          nahMaus: Math.abs(r.left - ${b.x} - 28) < 60 || r.right <= innerWidth });`) || '{}');
+      const ops = JSON.parse(await c.ev('return JSON.stringify(window.__ops || []);'));
+      await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 });
+      const weg = await warteBis(c, `!document.querySelector('[data-product-title-hover-card]')`, 3000);
+      ok(da && k.foto && /BHD|Cost/i.test(k.text) && k.imFenster && k.nahMaus && weg,
+        `6d ${wer} Purchase Edit: Hover-Karte am Namen mit Foto und Angaben, im Fenster neben der Maus, beim Wegfahren weg (${JSON.stringify({ da, ...k, weg })})`);
+      ok(ops.filter((o) => o !== 'product.lots.get').length === 0 && ops.filter((o) => o === 'product.lots.get').length <= 1 && (await schreib()) === cmdVor,
+        `6d ${wer} Hover: keine unnötigen Anfragen — höchstens ein Einstand-Lesezugriff, kein Schreibauftrag (${JSON.stringify(ops)})`);
+    }
   }
 
   // ── 7 Kombinierte Suche „Cartier Love WG" und Detailzeile in Purchase Detail ──
