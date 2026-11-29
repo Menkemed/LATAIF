@@ -37,6 +37,7 @@ import { viaWrites } from '@/core/payables/payables-save';
 import { latestBusinessDate } from '@/core/utils/business-date';
 import { productDisplayName, productDisplayLines } from '@/core/products/display-name';
 import { PurchaseLineDetail } from '@/components/purchases/PurchaseLineDetail';
+import { ProductTitleHover } from '@/components/products/ProductTitleHover';
 import { makeVariantDraft, variantInitial, variantIntentFor, VariantLineInfo, VariantPickerModal, type VariantDraft } from '@/components/purchases/VariantLine';
 import type { Product, PurchaseIdentityReference } from '@/core/models/types';
 import { loadPurchaseIdentityPhoto, revokeIdentityPhoto, type IdentityPhotoView } from '@/core/identity/identity-photo-view';
@@ -412,7 +413,7 @@ export function PurchaseEdit() {
                 <div key={l.id} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr auto', gap: 14, alignItems: 'start', paddingBottom: 12, borderBottom: '1px solid rgba(229,225,214,0.5)', opacity: weg ? 0.55 : 1 }}
                   data-purchase-edit-line={l.id} data-purchase-edit-removed={weg ? 'true' : undefined}>
                   <div>
-                    <div style={{ fontSize: 13, color: '#0F0F10', textDecoration: weg ? 'line-through' : 'none' }}>{l.productId ? labelFor(products, l.productId) : (l.description || '—')}</div>
+                    <div style={{ fontSize: 13, color: '#0F0F10', textDecoration: weg ? 'line-through' : 'none' }}>{l.productId ? <ProductTitleHover product={products.find((x) => x.id === l.productId)} categories={categories}>{labelFor(products, l.productId)}</ProductTitleHover> : (l.description || '—')}</div>
                     <PurchaseLineDetail product={l.productId ? products.find((x) => x.id === l.productId) : undefined} categories={categories} dataKey={l.id} />
                     <div style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>
                       {l.taxScheme === 'VAT_10' ? 'VAT 10% included' : 'No input VAT'}
