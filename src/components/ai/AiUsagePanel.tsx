@@ -19,7 +19,9 @@ export function AiUsagePanel() {
         <div style={{ padding: 8 }}>
           <h4 style={{ fontSize: 14, fontWeight: 500, color: '#0F0F10', marginBottom: 4 }}>AI usage on this computer</h4>
           <p style={{ fontSize: 12, color: '#6B7280', marginBottom: 12 }}>
-            Counted locally per month — no photos, texts or item data are stored. Cost is an estimate from list prices (USD).
+            Counted locally per month — no photos, texts or item data are stored.
+            <b data-ai-usage-estimate> Costs are estimates</b> from list prices (USD), not your invoice.
+            <b data-ai-usage-failed> Failed requests are not counted yet.</b>
           </p>
           {fehler && <p style={{ fontSize: 12, color: '#9B2C2C' }}>The usage could not be read.</p>}
           {!fehler && months.length === 0 && <p style={{ fontSize: 12, color: '#6B7280' }} data-ai-usage-empty>No AI requests counted yet.</p>}

@@ -24,8 +24,8 @@ import { AccountingOpeningDatePanel } from '@/components/finance/AccountingOpeni
 import type { Product } from '@/core/models/types';
 import { getDatabase, saveDatabase, resetDatabase, flushDatabase } from '@/core/db/database';
 import { query, currentBranchId } from '@/core/db/helpers';
-import { useProductStore, productEmbeddingMissing, claimEmbeddingCompute, releaseEmbeddingCompute, persistProductEmbedding, loadPrimaryPhotoDataUrl } from '@/stores/productStore';
-import { runEmbeddingBackfill } from '@/core/ai/embedding-backfill';
+import { useProductStore, productEmbeddingMissing, claimEmbeddingCompute, releaseEmbeddingCompute, persistProductEmbedding, loadPrimaryPhotoDataUrl, productIdsWithStorePhoto } from '@/stores/productStore';
+import { runEmbeddingBackfill, NO_PHOTO } from '@/core/ai/embedding-backfill';
 import { runSafePurge, countPurge, PURGE_PLANS, runGuardedReset, isFactoryResetBlocked, FACTORY_RESET_BLOCKED_MESSAGE, type PurgeDb } from '@/core/settings/safe-purge';
 import { createPreDestructiveBackup } from '@/core/settings/pre-destructive-backup';
 import { trackDelete } from '@/core/sync/track';
@@ -2416,17 +2416,21 @@ function DuplicatesTab() {
 
   // Status: wie viele Produkte haben AI-Embedding, wie viele nicht, wie viele
   // gar kein Foto. Damit der User sieht was Stage-1 ueberhaupt vergleichen kann.
+  // v0.8.116 — welche Artikel ein Hauptfoto im Bildspeicher haben (nur am Primary lesbar; sonst leer).
+  const casFotoIds = useMemo(() => {
+    return productIdsWithStorePhoto();
+  }, [products]);
   const embeddingStatus = useMemo(() => {
     let withEmb = 0, withImgNoEmb = 0, noImg = 0;
     for (const p of products) {
       // AI-OPT 2 — ein Embedding zählt immer (das Foto liegt meist im Bildspeicher, `images` ist dort leer).
       // „Backfill“ betrifft nur Altbilder; Artikel mit Bildspeicher-Foto rechnet der Start-Abgleich nach.
       if (p.imageEmbedding && p.imageEmbedding.length > 0) { withEmb++; continue; }
-      if (p.images && p.images.length > 0) withImgNoEmb++;
+      if ((p.images && p.images.length > 0) || casFotoIds.has(p.id)) withImgNoEmb++;
       else noImg++;
     }
     return { withEmb, withImgNoEmb, noImg, total: products.length };
-  }, [products]);
+  }, [products, casFotoIds]);
 
   const apiKeyOk = isAiConfigured();
 
@@ -2638,7 +2642,8 @@ function DuplicatesTab() {
       setActionMsg({ text: 'API-Key fehlt — bitte in Settings → AI Setup eintragen.', ok: false });
       return;
     }
-    const todo = products.filter(p => p.images && p.images.length > 0 && (!p.imageEmbedding || p.imageEmbedding.length === 0));
+    // v0.8.116 — Altbild ODER Hauptfoto im Bildspeicher, und KEIN gültiges Embedding (fehlend, leer, unlesbar). Gültige bleiben unberührt.
+    const todo = products.filter(p => ((p.images && p.images.length > 0) || casFotoIds.has(p.id)) && (!p.imageEmbedding || p.imageEmbedding.length === 0));
     if (todo.length === 0) {
       setActionMsg({ text: 'Nichts zu tun — alle Produkte mit Foto haben bereits ein Embedding.', ok: true });
       return;
@@ -2653,11 +2658,15 @@ function DuplicatesTab() {
     // anderswo gerechnete Embeddings; Kontingent-/Schlüsselfehler brechen ab; Verlassen der Seite hält an.
     let r: Awaited<ReturnType<typeof runEmbeddingBackfill>>;
     try {
-      r = await runEmbeddingBackfill(todo.map(p => ({ id: p.id, image: p.images[0] })), {
+      r = await runEmbeddingBackfill(todo.map(p => ({ id: p.id, image: (p.images && p.images[0]) || '' })), {
         stillMissing: productEmbeddingMissing,
         claim: claimEmbeddingCompute,
         release: releaseEmbeddingCompute,
-        compute: (img: string) => embedPhoto(img),
+        compute: async (img: string, id: string) => {
+          const foto = img || await loadPrimaryPhotoDataUrl(id);
+          if (!foto) throw new Error(NO_PHOTO);
+          return embedPhoto(foto, { productId: id });
+        },
         persist: persistProductEmbedding,
         shouldStop: () => backfillStopRef.current,
         onProgress: (p) => { if (!backfillStopRef.current) setBackfillProgress({ current: p.current, total: p.total, errors: p.errors }); },
@@ -2669,7 +2678,7 @@ function DuplicatesTab() {
     loadProducts();
     setActionMsg({
       text: `Backfill ${r.outcome === 'blocked' ? 'abgebrochen (KI-Kontingent/Schlüssel)' : 'fertig'} — ${r.saved} gespeichert, `
-        + `${r.skipped} übersprungen (schon vorhanden)${r.errors > 0 ? `, ${r.errors} Fehler` : ''}.`,
+        + `${r.skipped} übersprungen (schon vorhanden oder ohne Foto)${r.errors > 0 ? `, ${r.errors} Fehler` : ''}.`,
       ok: r.errors === 0 && r.outcome === 'done',
     });
   }

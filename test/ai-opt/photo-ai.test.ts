@@ -153,6 +153,34 @@ const speichere = (id: string, r: { aiKey: string; description: string; embeddin
   ok(/hauptfotoGeaendert = vorherHash !== nachherHash/.test(co), '8 Bildweg: Verwerfen nur bei geändertem Hauptfoto-Inhalt');
 }
 
+// 9 v0.8.116 — Backfill: nur fehlende/ungültige Embeddings; Bildspeicher-Foto über die Artikel-Id; ohne Foto übersprungen
+{
+  const PS = await import('../../src/stores/productStore.ts');
+  const BF = await import('../../src/core/ai/embedding-backfill.ts');
+  ok(PS.embeddingTextValid('[0.1,0.2]') && !PS.embeddingTextValid(null) && !PS.embeddingTextValid('') && !PS.embeddingTextValid('[]') && !PS.embeddingTextValid('{kaputt') && !PS.embeddingTextValid('{"a":1}'),
+    '9 gültig = lesbare, nicht-leere Liste; fehlend, leer, unlesbar = ungültig');
+  db.run("INSERT INTO products (id, image_embedding) VALUES ('b-gut', '[0.5,0.5]'), ('b-kaputt', '[0.1,'), ('b-leer', NULL), ('b-ohnefoto', NULL)");
+  ok(!PS.productEmbeddingMissing('b-gut') && PS.productEmbeddingMissing('b-kaputt') && PS.productEmbeddingMissing('b-leer'), '9 gültiges Embedding gilt als vorhanden, unlesbares als fehlend');
+  const geladen: string[] = []; const gerechnet: string[] = [];
+  const r = await BF.runEmbeddingBackfill(
+    [{ id: 'b-gut', image: '' }, { id: 'b-kaputt', image: '' }, { id: 'b-leer', image: foto('alt') }, { id: 'b-ohnefoto', image: '' }],
+    {
+      stillMissing: PS.productEmbeddingMissing, claim: () => true, release: () => {},
+      compute: async (img: string, id: string) => {
+        const f = img || (id === 'b-ohnefoto' ? null : (geladen.push(id), foto('cas-' + id)));
+        if (!f) throw new Error(BF.NO_PHOTO);
+        gerechnet.push(id);
+        return { description: 'd-' + id, embedding: [1, 2, 3], aiKey: 'ai1|x|y|z|' + id };
+      },
+      persist: (id: string, d: string, e: number[], k?: string) => { db.run('UPDATE products SET image_description = ?, image_embedding = ?, image_hash = ? WHERE id = ?', [d, JSON.stringify(e), k ?? null, id]); return true; },
+    },
+  );
+  const gut = db.exec("SELECT image_embedding FROM products WHERE id='b-gut'")[0].values[0][0];
+  ok(gut === '[0.5,0.5]' && !gerechnet.includes('b-gut'), '9 gültiges Embedding bleibt unverändert, kein KI-Aufruf');
+  ok(geladen.join() === 'b-kaputt' && gerechnet.join() === 'b-kaputt,b-leer', `9 Bildspeicher-Foto über die Id geladen, Altbild direkt (${geladen.join()} / ${gerechnet.join()})`);
+  ok(r.saved === 2 && r.skipped === 2 && r.errors === 0 && r.computed === 2 && r.outcome === 'done', `9 ohne Foto: übersprungen, kein Fehler (${JSON.stringify(r)})`);
+}
+
 console.log(`\nai-opt photo-ai: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  - ' + f); process.exit(1); }
 console.log('AI_OPT_PHOTO_AI_PROVED');

@@ -456,6 +456,29 @@ try {
     ok(await warteBis(client, `document.body.innerText.includes('Happy 7')`, 30000), 'A3 PC2 öffnet einen Artikel wie bisher');
   }
 
+  const neuesStueck = async (name, size, datei = PHOTO) => {
+    const t = [];
+    await gehFrisch(primary, '/collection');
+    t.push(await mausText(primary, 'New Item'));
+    t.push((await warteBis(primary, q('#new-field-categoryId'), 20000)) ? 'OK' : 'KEINE-MASKE');
+    t.push(await mausAuf(primary, chipIn('#new-field-categoryId', 'Branded Gold Jewelry'), 'Kategorie')); await sleep(500);
+    t.push(await mausAuf(primary, chipIn('#new-field-attr_item_type', 'Bracelet'), 'Item type'));
+    t.push(await tippeIn(primary, `return document.querySelector('#new-field-attr_size input');`, size, 'Size'));
+    t.push(await mausAuf(primary, chipIn('#new-field-attr_karat', '18K Rose'), 'Karat'));
+    t.push(await setFile(primary, datei));
+    t.push(await tippeIn(primary, `return document.querySelector('#new-field-brand input');`, 'Bulgari', 'Brand'));
+    t.push(await tippeIn(primary, `return document.querySelector('#new-field-name input');`, name, 'Name'));
+    await sleep(900);
+    const anyway = "[...document.querySelectorAll('button')].some(x=>/create anyway/i.test(x.textContent||''))";
+    if (!(await primary.ev(`return ${anyway};`))) t.push(await maus(primary, '[data-create-product]'));
+    await sleep(1200);
+    if (await primary.ev(`return ${anyway};`)) t.push(await mausAuf(primary, "return [...document.querySelectorAll('button')].filter(x=>/create anyway/i.test(x.textContent||'')).pop();", 'Create anyway'));
+    t.push((await warteBis(primary, "!document.querySelector('#new-field-categoryId')", 40000)) ? 'OK' : 'MASKE-BLIEB-OFFEN');
+    await spuelen(primary).catch(() => null);
+    return alleOk(t);
+  };
+  const ki = (id) => dbQ(BIZ_DB, 'SELECT image_hash AS h, image_description AS d, image_embedding AS e FROM products WHERE id = ?', [id])[0] || {};
+  const idVon = (name) => dbQ(BIZ_DB, 'SELECT id FROM products WHERE name = ?', [name])[0]?.id;
   // ── B 2: Duplikat-Scan in den Einstellungen erfasst Bildspeicher-Artikel (vorher: alle als „ohne Foto" gezählt) ──
   const scanne = async () => {
     await gehFrisch(primary, '/settings?tab=duplicates');
@@ -479,39 +502,45 @@ try {
       `B1 Scan zählt die Bildspeicher-Artikel: Stufe 1 läuft, ohne Schlüssel klare Meldung, keine KI-Anfrage (${msg})`);
   }
 
-  // ── Schlüssel-Platzhalter am Primary (kein echter Schlüssel; jede KI-Anfrage geht an den Stub/die Attrappe) ──
+  // ── Z: Artikel mit Bildspeicher-Foto, angelegt OHNE Schlüssel → kein Embedding (der Backfill-Fall) ──
+  const PHOTO_Z = join(RUN, 'pv-photo-z.png');
+  writePhoto(PHOTO_Z, 60);
+  const zr = await neuesStueck('Serpenti Zeta', '18', PHOTO_Z);
+  const Z = idVon('Serpenti Zeta');
+  await spuelen(primary).catch(() => null);
+  ok(zr === 'OK' && !!Z && !ki(Z).e && !!dbQ(BIZ_DB, "SELECT 1 AS x FROM media_links WHERE entity_type = 'product' AND entity_id = ? AND deleted_at IS NULL", [Z])[0],
+    `F0 Artikel mit Bildspeicher-Foto ohne Embedding angelegt (ohne Schlüssel keine KI) (${zr})`);
+
+  // ── Schlüssel-Platzhalter: über Einstellungen → AI gespeichert wie vom Owner (kein echter Schlüssel; Stub/Attrappe) ──
   writeFakeKey();
-  await primary.ev(`localStorage.setItem('lataif_openai_key', 'sk-e2e-placeholder-not-a-real-key'); location.reload(); return 1;`).catch(() => null);
-  await sleep(4000);
-  primary.close(); primary = await attachOnly(APP_CDP);
-  await waitFor(primary, SHELL, 90000);
-  await hakenLegen(primary);
+  await gehFrisch(primary, '/settings?tab=ai');
+  await warteBis(primary, q('input[type="password"]'), 20000);
+  const sk = [await tippe(primary, 'input[type="password"]', 'sk-e2e-placeholder-not-a-real-key')];
+  sk.push(await mausText(primary, 'Save'));
+  await sleep(1500);
+  ok(alleOk(sk) === 'OK' && (await KI()).length === 0, `SETUP Schlüssel gespeichert — Speichern allein fragt die KI nicht (${alleOk(sk)})`);
   ok(Array.isArray(await KI()), 'SETUP KI-Stub aktiv vor jeder KI-Anfrage');
 
-  // ── C 1c/1d: zwei Artikel mit DEMSELBEN Foto — nur der erste fragt die KI ──
-  const neuesStueck = async (name, size) => {
-    const t = [];
-    await gehFrisch(primary, '/collection');
-    t.push(await mausText(primary, 'New Item'));
-    t.push((await warteBis(primary, q('#new-field-categoryId'), 20000)) ? 'OK' : 'KEINE-MASKE');
-    t.push(await mausAuf(primary, chipIn('#new-field-categoryId', 'Branded Gold Jewelry'), 'Kategorie')); await sleep(500);
-    t.push(await mausAuf(primary, chipIn('#new-field-attr_item_type', 'Bracelet'), 'Item type'));
-    t.push(await tippeIn(primary, `return document.querySelector('#new-field-attr_size input');`, size, 'Size'));
-    t.push(await mausAuf(primary, chipIn('#new-field-attr_karat', '18K Rose'), 'Karat'));
-    t.push(await setFile(primary, PHOTO));
-    t.push(await tippeIn(primary, `return document.querySelector('#new-field-brand input');`, 'Bulgari', 'Brand'));
-    t.push(await tippeIn(primary, `return document.querySelector('#new-field-name input');`, name, 'Name'));
-    await sleep(900);
-    const anyway = "[...document.querySelectorAll('button')].some(x=>/create anyway/i.test(x.textContent||''))";
-    if (!(await primary.ev(`return ${anyway};`))) t.push(await maus(primary, '[data-create-product]'));
-    await sleep(1200);
-    if (await primary.ev(`return ${anyway};`)) t.push(await mausAuf(primary, "return [...document.querySelectorAll('button')].filter(x=>/create anyway/i.test(x.textContent||'')).pop();", 'Create anyway'));
-    t.push((await warteBis(primary, "!document.querySelector('#new-field-categoryId')", 40000)) ? 'OK' : 'MASKE-BLIEB-OFFEN');
+  // ── F 1: Backfill erfasst Bildspeicher-Fotos; gültige Embeddings bleiben unberührt ──
+  {
+    const bestandVor = S(dbQ(BIZ_DB, "SELECT id, image_hash, image_description, image_embedding FROM products WHERE id LIKE 'ai-%' ORDER BY id"));
+    await gehFrisch(primary, '/settings?tab=duplicates');
+    const knopf = "[...document.querySelectorAll('button')].find((b) => (b.textContent || '').trim().startsWith('Backfill Embeddings'))";
+    const zahl = await warteBis(primary, `(${knopf}) && (${knopf}).textContent.includes('(1)') && !(${knopf}).disabled`, 20000);
+    const vor = (await KI()).length;
+    const r = zahl ? await mausAuf(primary, `return ${knopf};`, 'Backfill') : 'KNOPF-OHNE-ZAHL';
+    const fertig = await warteBis(primary, "/Backfill (fertig|abgebrochen)/.test(document.body.innerText)", 40000);
     await spuelen(primary).catch(() => null);
-    return alleOk(t);
-  };
-  const ki = (id) => dbQ(BIZ_DB, 'SELECT image_hash AS h, image_description AS d, image_embedding AS e FROM products WHERE id = ?', [id])[0] || {};
-  const idVon = (name) => dbQ(BIZ_DB, 'SELECT id FROM products WHERE name = ?', [name])[0]?.id;
+    const neu = (await KI()).slice(vor);
+    const text = (await primary.ev('return document.body.innerText;')).match(/Backfill (fertig|abgebrochen)[^\n]*/)?.[0] || '';
+    ok(r === 'OK' && fertig && /1 gespeichert/.test(text) && neu.filter((x) => x.art === 'beschreibung').length === 1 && neu.filter((x) => x.art === 'embedding').length === 1,
+      `F1 Backfill: genau der Artikel mit Bildspeicher-Foto ohne Embedding — 2 KI-Anfragen (${r}; ${text}; ${S(neu.map((x) => x.art))})`);
+    ok(!!ki(Z).e && /^ai1\|/.test(String(ki(Z).h)), 'F2 Embedding und Schlüssel des Artikels gespeichert');
+    ok(S(dbQ(BIZ_DB, "SELECT id, image_hash, image_description, image_embedding FROM products WHERE id LIKE 'ai-%' ORDER BY id")) === bestandVor, 'F3 die 20 vorhandenen Embeddings unverändert (kein Schlüssel nachgetragen, nichts neu berechnet)');
+  }
+
+
+  // ── C 1c/1d: zwei Artikel mit DEMSELBEN Foto — nur der erste fragt die KI ──
   writePhoto(PHOTO, 140);
   let X, Y;
   {
@@ -541,8 +570,9 @@ try {
     const z = await zaehlwerk();
     const d = eintrag(z, 'photo_description|gpt-4o-mini'); const e = eintrag(z, 'photo_embedding|text-embedding-3-small');
     MESSWERTE.push({ zaehlwerk: z?.months?.[monat] });
-    ok(d.calls === 1 && d.reused === 1 && e.calls === 1 && e.reused === 1 && d.input_tokens === 800 && d.output_tokens === 120 && e.input_tokens === 90,
-      `C5 Zählwerk: je 1 Anfrage, je 1 gespart, Tokens aus der Antwort (${S({ d, e })})`);
+    // 2 Anfragen je Art: Backfill (Z) + erster Artikel (X); 1 gespart: zweiter Artikel mit demselben Foto (Y)
+    ok(d.calls === 2 && d.reused === 1 && e.calls === 2 && e.reused === 1 && d.input_tokens === 1600 && d.output_tokens === 240 && e.input_tokens === 180,
+      `C5 Zählwerk: je 2 Anfragen (Backfill + neuer Artikel), je 1 gespart, Tokens aus der Antwort (${S({ d, e })})`);
     const datei = join(APP_DATA_DIR, 'ai-usage.json');
     const groesse = existsSync(datei) ? statSync(datei).size : -1;
     ok(groesse > 0 && groesse < 4096, `C6 Zählwerk ist eine kleine Datei im Datenordner (${groesse} Byte), kein Datenbank-Eintrag`);
@@ -562,6 +592,47 @@ try {
     ok(/Serpenti Alpha/.test(s.text || '') && /Serpenti Beta/.test(s.text || ''), 'D2 die bestätigte Gruppe wird angezeigt (zur Entscheidung, nichts automatisch)');
     await spuelen(primary).catch(() => null);
     ok(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM products')[0]?.n === vorArtikel, 'D3 keine automatische Löschung oder Zusammenführung');
+  }
+
+  // ── G 1b: weiteres Foto an X (Hauptfoto bleibt) — keine KI-Anfrage, KI-Daten unverändert ──
+  {
+    const vorKi = S(ki(X));
+    const PHOTO_2 = join(RUN, 'pv-photo-2.png');
+    writePhoto(PHOTO_2, 200);
+    await gehFrisch(primary, '/collection/' + X + '?edit=1');
+    await warteBis(primary, q('[data-save-product]'), 30000);
+    const vor = (await KI()).length;
+    const g = [await setFile(primary, PHOTO_2)];
+    g.push(await maus(primary, '[data-save-product]'));
+    const zwei = await warteAuf(() => { spuelen(primary).catch(() => null); return dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM media_links WHERE entity_type = 'product' AND entity_id = ? AND deleted_at IS NULL", [X])[0]?.n === 2; }, 40000);
+    await sleep(4000);
+    const neu = (await KI()).slice(vor);
+    ok(alleOk(g) === 'OK' && zwei && neu.length === 0 && S(ki(X)) === vorKi, `G1 weiteres Foto hinzugefügt: Galerie 2 Fotos, keine KI-Anfrage, Schlüssel/Beschreibung/Embedding unverändert (${alleOk(g)}; ${neu.length})`);
+  }
+  // ── H Neustart der App-Seite: keine KI-Anfrage, wenn nichts fehlt ──
+  {
+    await primary.ev('location.reload(); return 1;').catch(() => null);
+    await sleep(3500);
+    primary.close(); primary = await attachOnly(APP_CDP);
+    await waitFor(primary, SHELL, 90000);
+    await hakenLegen(primary);
+    await sleep(6000);
+    const nachStart = await KI();
+    ok(nachStart.length === 0, `H1 nach dem Neuladen keine KI-Anfrage (alle Embeddings gültig) (${S(nachStart.map((x) => x.art))})`);
+  }
+  // ── I Suchlogik: Primary und PC2 finden dasselbe ──
+  {
+    const suche = async (c) => {
+      await gehFrisch(c, '/collection');
+      const feld = await c.ev("const i=[...document.querySelectorAll('input')].find(x=>/search/i.test(x.placeholder||'')); if(!i) return ''; i.setAttribute('data-e2e-suche','1'); return 'OK';");
+      if (feld !== 'OK') return 'KEIN-SUCHFELD';
+      await tippe(c, '[data-e2e-suche]', 'Happy 1');
+      await sleep(1500);
+      const t = await c.ev('return document.body.innerText;');
+      return [...new Set(t.match(/Happy 1[0-9]?(?![0-9])/g) || [])].sort().join(',');
+    };
+    const p = await suche(primary); const k = await suche(client);
+    ok(p && p === k && p.split(',').length >= 2, `I1 Textsuche „Happy 1": Primary und PC2 gleiche Treffer (${p} | ${k})`);
   }
 
   // ── E PC2 „AI Identify" läuft über den Primary und wird dort gezählt ──

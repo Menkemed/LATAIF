@@ -22,7 +22,8 @@ export interface EmbeddingBackfillDeps {
   stillMissing(productId: string): boolean;
   claim(productId: string): boolean;
   release(productId: string): void;
-  compute(image: string): Promise<{ description: string; embedding: number[]; aiKey?: string }>;
+  /** `image` darf leer sein (Foto im Bildspeicher): dann lädt der Aufrufer es über `productId`. Ohne Foto: Fehler `NO_PHOTO`. */
+  compute(image: string, productId: string): Promise<{ description: string; embedding: number[]; aiKey?: string }>;
   /** true = gespeichert; false = inzwischen schon vorhanden (nichts geschrieben). */
   persist(productId: string, description: string, embedding: number[], aiKey?: string): boolean;
   shouldStop?(): boolean;
@@ -38,6 +39,8 @@ export interface EmbeddingBackfillResult extends EmbeddingBackfillProgress {
 }
 
 const BLOCKING = /quota|429|401|403/i;
+/** Fehlertext, mit dem `compute` „kein Foto vorhanden" meldet. */
+export const NO_PHOTO = 'NO_PHOTO';
 
 export async function runEmbeddingBackfill(items: readonly EmbeddingBackfillItem[], deps: EmbeddingBackfillDeps): Promise<EmbeddingBackfillResult> {
   const r: EmbeddingBackfillResult = { current: 0, total: items.length, saved: 0, skipped: 0, errors: 0, computed: 0, outcome: 'done' };
@@ -51,12 +54,14 @@ export async function runEmbeddingBackfill(items: readonly EmbeddingBackfillItem
     }
     try {
       r.computed++;
-      const { description, embedding, aiKey } = await deps.compute(item.image);
+      const { description, embedding, aiKey } = await deps.compute(item.image, item.id);
       if (deps.persist(item.id, description, embedding, aiKey)) r.saved++;
       else r.skipped++;
     } catch (err) {
-      r.errors++;
       const msg = err instanceof Error ? err.message : String(err);
+      // Kein Foto (weder Altbild noch Bildspeicher): nichts zu berechnen — übersprungen, kein Fehler, kein KI-Aufruf.
+      if (msg === NO_PHOTO) { r.computed--; r.skipped++; deps.onProgress?.({ ...r }); continue; }
+      r.errors++;
       if (BLOCKING.test(msg)) { r.outcome = 'blocked'; deps.release(item.id); deps.onProgress?.({ ...r }); break; }
     } finally {
       deps.release(item.id);

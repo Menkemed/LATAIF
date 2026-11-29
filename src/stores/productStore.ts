@@ -114,8 +114,27 @@ const embeddingInFlight = new Set<string>();
 export function productEmbeddingMissing(productId: string): boolean {
   const r = query('SELECT image_embedding FROM products WHERE id = ?', [productId])[0];
   if (!r) return false;                                   // Artikel weg → nichts zu tun
-  const v = r.image_embedding;
-  return v == null || String(v).length === 0 || String(v) === '[]';
+  return !embeddingTextValid(r.image_embedding);
+}
+
+/**
+ * v0.8.116 — ein gespeichertes Embedding ist gültig, wenn es sich als nicht-leere Zahlenliste lesen lässt — dieselbe
+ * Regel wie beim Laden der Artikel (`imageEmbedding`). Fehlend, leer oder unlesbar = neu berechnen; ein gültiges
+ * wird nie angefasst.
+ */
+/** v0.8.116 — die Artikel mit einem Hauptfoto im Bildspeicher (nur am Primary; der PC2 hat keine Datenbank → leer). */
+export function productIdsWithStorePhoto(): Set<string> {
+  if (readsFromPrimary()) return new Set<string>();
+  try {
+    return new Set(query("SELECT DISTINCT entity_id AS id FROM media_links WHERE entity_type = 'product' AND is_primary = 1 AND deleted_at IS NULL").map((r) => String(r.id)));
+  } catch { return new Set<string>(); }
+}
+
+export function embeddingTextValid(v: unknown): boolean {
+  if (v == null) return false;
+  const s = String(v);
+  if (s.length === 0 || s === '[]') return false;
+  try { const a = JSON.parse(s); return Array.isArray(a) && a.length > 0; } catch { return false; }
 }
 
 /** In dieser Sitzung genau EIN Rechenweg je Artikel (dieselbe Menge wie Anlegen/Wiederherstellen). */
