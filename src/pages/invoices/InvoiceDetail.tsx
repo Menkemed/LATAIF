@@ -25,7 +25,8 @@ import { useEmployeeStore } from '@/stores/employeeStore';
 import { StaffSelect } from '@/components/employees/StaffSelect';
 import { useProductStore } from '@/stores/productStore';
 import { useRepairStore } from '@/stores/repairStore';
-import type { PaymentMethod } from '@/core/models/types';
+import type { PaymentMethod, InvoiceLine, Product } from '@/core/models/types';
+import { lineUsesFrozenProduct, linesForPrint, productDescriptionText } from '@/core/invoices/line-print-product';
 import { buildInvoiceA5Data, printInvoiceA5 } from '@/core/pdf/invoice-a5';
 import { invoicePrintFor, type InvoicePrintExtras } from '@/core/data/page-reads';
 import { fetchFromPrimary, readsFromPrimary } from '@/core/data/primary-source';
@@ -568,7 +569,9 @@ export function InvoiceDetail() {
       company: extras.company,
       invoice: {
         number: formatInvoiceDisplayShort(invoice), status: invoice.status, issuedAt: belegDatum.date, createdAt: invoice.createdAt,
-        grossAmount: invoice.grossAmount, paidAmount: invoice.paidAmount, lines: invoice.lines,
+        grossAmount: invoice.grossAmount, paidAmount: invoice.paidAmount,
+        // v0.8.114 — aktueller Stand des Artikels; eingefroren nur nach Rückgabe oder späterem Neuverkauf.
+        lines: linesForPrint(invoice, invoice.lines, invoices, getReturnedQtyForLine),
       },
       customer,
       products,
@@ -622,14 +625,27 @@ export function InvoiceDetail() {
   }
 
   /** BULK METAL V1 — eine Bulk-Zeile heißt wie ihre Beschreibung (der Systemartikel ist nicht in der Liste). */
-  function lineName(l: { productId: string; description?: string; bulkWeightMg?: number | null }): string {
-    return l.bulkWeightMg ? (l.description || 'Bulk metal') : getProductName(l.productId);
+  function lineName(l: InvoiceLine): string {
+    if (l.bulkWeightMg) return l.description || 'Bulk metal';
+    const p = lineProductOf(l);
+    return p ? productDisplayName(p) : l.productId;
   }
 
-  function getProductName(productId: string): string {
-    const p = products.find(pr => pr.id === productId);
-    if (!p) return productId;
-    return productDisplayName(p);
+  /** v0.8.114 — der Stand des Artikels, den diese Zeile zeigt: der aktuelle; der eingefrorene nur, wenn der
+   *  Artikel aus dieser Zeile zurückgegeben oder danach über eine andere Rechnung neu verkauft wurde. */
+  function lineProductOf(l: InvoiceLine): Product | undefined {
+    const cur = products.find(p => p.id === l.productId);
+    if (!invoice || !l.productSnapshot || !lineUsesFrozenProduct(l, invoice, invoices, getReturnedQtyForLine(l.id))) return cur;
+    const snap = l.productSnapshot;
+    return { ...(cur ?? {}), id: l.productId, brand: snap.brand ?? '', name: snap.name ?? '', sku: snap.sku ?? undefined,
+      categoryId: snap.categoryId ?? cur?.categoryId ?? '', condition: snap.condition ?? undefined, attributes: snap.attributes ?? {} } as Product;
+  }
+
+  /** v0.8.114 — die Description des Artikels voll (nicht doppelt zur Zeilenbeschreibung). */
+  function lineProductDescription(l: InvoiceLine): string {
+    if (l.bulkWeightMg) return '';
+    const d = productDescriptionText(lineProductOf(l)?.attributes);
+    return d && d !== (l.description || '').trim() ? d : '';
   }
 
   function renderField(label: string, value: React.ReactNode) {
@@ -1026,7 +1042,8 @@ export function InvoiceDetail() {
                 const lineQty = Math.max(1, line.quantity || 1);
                 const fullyReturned = returnedQty >= lineQty;
                 const partiallyReturned = returnedQty > 0 && returnedQty < lineQty;
-                const lineProduct = products.find(p => p.id === line.productId);
+                const lineProduct = lineProductOf(line);
+                const lineDesc = lineProductDescription(line);
                 const lineSpecs = getProductSpecs(lineProduct, categories);
                 return (
                 <div key={line.id} style={{
@@ -1046,7 +1063,7 @@ export function InvoiceDetail() {
                             border: '1px solid rgba(170,149,110,0.3)',
                           }}>{line.quantity}×</span>
                         )}
-                        {line.bulkWeightMg ? (line.description || 'Bulk metal') : getProductName(line.productId)}
+                        {lineName(line)}
                       </span>
                       {/* BULK METAL V1 — nur intern: Gewicht, Lot, COGS (nie auf dem Beleg). */}
                       {line.bulkWeightMg ? (
@@ -1068,6 +1085,7 @@ export function InvoiceDetail() {
                         </span>
                       )}
                       {line.description && !line.bulkWeightMg && <span style={{ fontSize: 12, color: '#6B7280', display: 'block', marginTop: 2 }}>{line.description}</span>}
+                      {lineDesc && <span data-invoice-line-description style={{ fontSize: 12, color: '#374151', display: 'block', marginTop: 2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{lineDesc}</span>}
                       {/* Produkt-Specs (Brand/Model/SKU/Color/Karat/Size/...) — dass der
                           User sofort sieht WAS verkauft wurde, nicht nur den Namen. */}
                       {lineSpecs.length > 0 && (
@@ -1592,8 +1610,10 @@ export function InvoiceDetail() {
         <div className="receipt-lines">
           {invoice.lines.map(line => {
             // Plan §Print — Specs als 2-Spalten-Mini-Grid (kompakt + ästhetisch).
-            const product = products.find(p => p.id === line.productId);
+            const product = lineProductOf(line);
             const specs = getProductSpecs(product, categories);
+            const receiptDesc = lineProductDescription(line);
+            const DescLine = receiptDesc ? <div style={{ fontSize: '9px', color: '#333', marginTop: 2, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{receiptDesc}</div> : null;
             const SpecsGrid = specs.length > 0 ? (
               <div style={{
                 display: 'grid',
@@ -1618,6 +1638,7 @@ export function InvoiceDetail() {
                     <span className="receipt-line-name">{lineName(line)}</span>
                     <span><Bhd v={line.lineTotal}/> BHD</span>
                   </div>
+                  {DescLine}
                   {SpecsGrid}
                 </div>
               );
@@ -1625,9 +1646,10 @@ export function InvoiceDetail() {
             return (
               <div key={line.id} className="receipt-line" style={{ flexDirection: 'column' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span className="receipt-line-name">{getProductName(line.productId)}</span>
+                  <span className="receipt-line-name">{lineName(line)}</span>
                   <span><Bhd v={line.lineTotal}/> BHD</span>
                 </div>
+                {DescLine}
                 {SpecsGrid}
                 <div style={{ fontSize: '9px', color: '#888', display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
                   <span>Net: <Bhd v={line.unitPrice}/></span>

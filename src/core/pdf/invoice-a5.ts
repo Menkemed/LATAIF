@@ -14,6 +14,7 @@
 // bei 10 % steht der Nettopreis, die Steuer und der Bruttobetrag.
 // ════════════════════════════════════════════════════════════════════════════
 import { formatGrams, karatText, productDisplayName } from '../products/display-name.ts';
+import { productDescriptionText } from '../invoices/line-print-product.ts';
 import { caratThousandths, fmtCarat, stonesSummary } from '../products/stones.ts';
 
 // ── Firma ──────────────────────────────────────────────────────────────────────────────────────
@@ -118,7 +119,7 @@ export function paymentModeText(methods: readonly string[], paid: number, balanc
 }
 
 // ── Daten des Belegs ───────────────────────────────────────────────────────────────────────────
-export interface InvoiceA5Line { description: string; sku: string; details: string[]; qty: number; rate: number; vatPct: number; vatAmount: number; amount: number }
+export interface InvoiceA5Line { description: string; sku: string; /** v0.8.114 — die Description des Artikels, voll (eigene Zeile, bricht um). */ note?: string; details: string[]; qty: number; rate: number; vatPct: number; vatAmount: number; amount: number }
 /** Die Bilder des Kopfes (Adressen oder Daten-URLs): Emblem in der Mitte, Schriftzug links Englisch, rechts Arabisch. */
 export interface InvoiceA5Logos { emblem?: string; nameEn?: string; nameAr?: string }
 
@@ -226,7 +227,10 @@ export function buildInvoiceA5Data(input: InvoiceA5Input): InvoiceA5Data {
     const title = productDisplayName(p) || text(l.description) || '—';
     const details = lineDetails(p);
     if (text(l.description) && text(l.description) !== title) details.unshift(text(l.description));
-    return { description: title, sku: text(p?.sku), details, qty, rate: r3((amount - vatAmount) / qty), vatPct: zeigtSteuer ? Number(l.vatRate) || 10 : 0, vatAmount, amount };
+    // v0.8.114 — die Description des Artikels steht voll unter dem Namen (nicht doppelt zur Zeilenbeschreibung).
+    const beschreibung = p ? productDescriptionText(p.attributes) : '';
+    const note = beschreibung && beschreibung !== text(l.description) && beschreibung !== title ? beschreibung : undefined;
+    return { description: title, sku: text(p?.sku), note, details, qty, rate: r3((amount - vatAmount) / qty), vatPct: zeigtSteuer ? Number(l.vatRate) || 10 : 0, vatAmount, amount };
   });
   const grandTotal = r3(Number(invoice.grossAmount) || lines.reduce((s, l) => s + l.amount, 0));
   const vatTotal = r3(lines.reduce((s, l) => s + l.vatAmount, 0));
@@ -318,7 +322,7 @@ export function invoiceA5Html(d: InvoiceA5Data): string {
   const c = d.company;
   const rows = d.lines.map((l, i) => `<tr>
       <td class="c-no">${i + 1}</td>
-      <td class="c-desc"><div class="d-title"><span>${titelHtml(l.description)}</span>${l.sku ? `<span class="d-sku">SKU: ${esc(l.sku)}</span>` : ''}</div>${l.details.length ? `<div class="d-sub">${l.details.map((x) => `<span class="d-it">${esc(x)}</span>`).join('&nbsp;<span class="dot">·</span> ')}</div>` : ''}</td>
+      <td class="c-desc"><div class="d-title"><span>${titelHtml(l.description)}</span>${l.sku ? `<span class="d-sku">SKU: ${esc(l.sku)}</span>` : ''}</div>${l.note ? `<div class="d-note">${esc(l.note)}</div>` : ''}${l.details.length ? `<div class="d-sub">${l.details.map((x) => `<span class="d-it">${esc(x)}</span>`).join('&nbsp;<span class="dot">·</span> ')}</div>` : ''}</td>
       <td class="c-qty">${l.qty} pcs</td>
       <td class="num">${bhd(l.rate)}</td>
       <td class="c-vat">${l.vatPct} %</td>
@@ -384,6 +388,7 @@ export function invoiceA5Html(d: InvoiceA5Data): string {
   .d-sub { font-style: italic; font-size: 6pt; color: #444; margin-top: 0.2mm; line-height: 1.22; }
   /* Eine Angabe bricht nie in sich um („Case Diameter: 36 mm" bleibt beisammen) — nur zwischen den Angaben. */
   .d-sub .d-it, .d-title .nw { white-space: nowrap; }
+  .d-note { font-size: 6.4pt; color: #222; margin-top: 0.3mm; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
   .d-sub .dot { padding: 0 0.3mm; font-style: normal; }
   .sum { display: grid; grid-template-columns: 1fr 58mm; column-gap: 4mm; align-items: center; margin-top: 2mm; break-inside: avoid; }
   .words b { font-weight: 700; margin-right: 1mm; }
