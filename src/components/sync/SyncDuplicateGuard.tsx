@@ -20,6 +20,7 @@ import { Package, ArrowRight, Plus } from 'lucide-react';
 import { getRecentCorrectionsAsPrompt, useProductStore } from '@/stores/productStore';
 import { cosineSimilarity, isAiConfigured, pairwiseVisualMatch, type AiCategoryId } from '@/core/ai/ai-service';
 import { embedPhoto } from '@/core/ai/photo-ai';
+import { encodeEmbedding } from '@/core/ai/embedding-codec';
 import { identifyProductFromResolvedInput } from '@/core/ai/identify-adapter';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { trackUpdate } from '@/core/sync/track';
@@ -247,7 +248,7 @@ export function SyncDuplicateGuard() {
             const { description, embedding } = await embedPhoto(incoming.images[0], { productId: incoming.id });
             getDatabase().run(
               'UPDATE products SET image_description = ?, image_embedding = ? WHERE id = ?',
-              [description, JSON.stringify(embedding), id],
+              [description, encodeEmbedding(embedding), id],
             );
             saveDatabase();
             trackUpdate('products', id, { imageDescription: description, imageEmbedding: embedding });

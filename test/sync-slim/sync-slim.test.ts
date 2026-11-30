@@ -67,6 +67,10 @@ const { resetTransactionHealthForTest } = await import('../../src/core/db/transa
 const { installWriteGuard } = await import('../../src/core/db/write-guard.ts');
 const { SKU_SEQUENCES_DDL } = await import('../../src/core/products/sku-sequence.ts');
 const posting = await import('../../src/core/ledger/posting.ts');
+// AI-OPT Phase 2 — gespeichert wird Float16 (BLOB); verglichen wird der gespeicherte Vektor.
+const CODEC = await import('../../src/core/ai/embedding-codec.ts');
+const alsF16 = (v: number[]) => JSON.stringify(CODEC.decodeEmbedding(CODEC.encodeEmbedding(v)));
+const gespeicherterVektor = (raw: string) => JSON.stringify(CODEC.decodeEmbedding(raw.startsWith('F16:') ? new Uint8Array(Buffer.from(raw.slice(4), 'base64')) : raw));
 const { A1_UPGRADE_SQL } = await import('../../src/core/db/a1-upgrade.ts');
 const { applyMediaSchema } = await import('../../src/core/db/media-schema.ts');
 const { useInvoiceStore } = await import('../../src/stores/invoiceStore.ts');
@@ -146,7 +150,8 @@ const letzter = (db: Db, id: string) => {
   const r = db.exec("SELECT id, action, data FROM sync_changelog WHERE table_name = 'products' AND record_id = ? ORDER BY id DESC LIMIT 1", [id])[0]?.values?.[0];
   return r ? { id: Number(r[0]), action: String(r[1]), data: String(r[2]), obj: JSON.parse(String(r[2])) as Record<string, unknown> } : null;
 };
-const embOf = (db: Db, id: string): string => s(db, 'SELECT image_embedding FROM products WHERE id = ?', [id]);
+// AI-OPT Phase 2 — der Rohwert (Float16-BLOB oder Text), nicht als String erzwungen.
+const embOf = (db: Db, id: string): string => { const r = one(db, 'SELECT image_embedding FROM products WHERE id = ?', [id]); return r instanceof Uint8Array ? 'F16:' + Buffer.from(r).toString('base64') : String(r ?? ''); };
 const zaehle = (db: Db) => ({ cl: n(db, 'SELECT COUNT(*) FROM sync_changelog'), au: n(db, 'SELECT COUNT(*) FROM audit_log') });
 function imHaus<T>(fn: () => T): T {
   posting.beginLedgerTransaction();
@@ -223,7 +228,7 @@ const embAVorher = embOf(db, 'pA'), embBVorher = embOf(db, 'pB');
   const e2 = letzter(db, 'pB')!;
   ok(!('image_embedding' in e1.obj) && !('image_embedding' in e2.obj), 'S2 …beide Einträge ohne Vektor (auch der mit leerem Embedding)');
   for (const x of [e1, e2]) applySyncChange(db as never, { table_name: 'products', record_id: 'pB', action: x.action, data: x.data });
-  ok(embOf(db, 'pB') === JSON.stringify(V3), 'S2 Echo in Reihenfolge: das neue Embedding bleibt (kein Zurücksetzen auf NULL)');
+  ok(embOf(db, 'pB').startsWith('F16:') && gespeicherterVektor(embOf(db, 'pB')) === alsF16(V3), 'S2 Echo in Reihenfolge: das neue Embedding bleibt (kein Zurücksetzen auf NULL)');
   // Der Vertrag selbst bleibt: das Feld ist weiter ERLAUBT (alte Einträge tragen es), nichts ist Pflicht.
   const pc = SCHEMA.tables?.products ?? SCHEMA.products;
   ok(pc.allowed_fields.includes('image_embedding') && pc.required_fields.length === 0, 'S2 Sync-Vertrag unverändert (image_embedding erlaubt, nichts Pflicht)');
@@ -287,7 +292,7 @@ const embAVorher = embOf(db, 'pA'), embBVorher = embOf(db, 'pB');
   ok(r1.saved === 1 && r1.computed === 1 && aufrufe.length === 1 && r1.skipped === 2 && r1.outcome === 'done',
     `S6 Backfill: nur pL1 gerechnet und gespeichert; pA (vorhanden) und pL2 (belegt) ohne KI-Aufruf übersprungen (${JSON.stringify(r1)})`);
   const gespeichert = embOf(db, 'pL1');
-  ok(gespeichert === JSON.stringify(vektor(101)) && s(db, "SELECT image_description FROM products WHERE id = 'pL1'") === 'desc 1',
+  ok(gespeichert.startsWith('F16:') && gespeicherterVektor(gespeichert) === alsF16(vektor(101)) && s(db, "SELECT image_description FROM products WHERE id = 'pL1'") === 'desc 1',
     'S6 …Embedding und Beschreibung dauerhaft im Artikel');
   reload();
   ok(useProductStore.getState().products.find((p) => p.id === 'pL1')?.imageEmbedding?.length === 1536, 'S6 …nach dem Neuladen im Store (Bildsuche)');

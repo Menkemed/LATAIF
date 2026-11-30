@@ -90,7 +90,9 @@ const speichere = (id: string, r: { aiKey: string; description: string; embeddin
   calls.length = 0; usage.length = 0;
   const r = await PA.embedPhoto(foto('A'), { productId: 'p2' });
   const p1 = db.exec("SELECT image_description, image_embedding FROM products WHERE id='p1'")[0].values[0];
-  ok(r.reused && calls.length === 0 && r.description === p1[0] && JSON.stringify(r.embedding) === p1[1], '3 gleiches Foto: übernommen, keine KI-Anfrage');
+  // AI-OPT Phase 2 — gespeichert wird das Float16-BLOB; übernommen wird exakt der gespeicherte Vektor.
+  const { decodeEmbedding, isF16Blob } = await import('../../src/core/ai/embedding-codec.ts');
+  ok(isF16Blob(p1[1]) && r.reused && calls.length === 0 && r.description === p1[0] && JSON.stringify(r.embedding) === JSON.stringify(decodeEmbedding(p1[1])), '3 gleiches Foto: übernommen (aus dem Float16-BLOB), keine KI-Anfrage');
   ok(usage.length === 2 && usage.every((u) => u.reused === true), '3 Zählwerk: zwei gesparte Anfragen');
   speichere('p2', r);
 }

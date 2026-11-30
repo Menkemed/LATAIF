@@ -15,6 +15,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { computeImageEmbedding, PHOTO_DESCRIBE_MODEL, PHOTO_EMBED_MODEL, PHOTO_PROMPT_VERSION, recordAiUsage } from './ai-service';
 import { query } from '@/core/db/helpers';
+import { decodeEmbedding, encodeEmbedding } from './embedding-codec';
 
 export const PHOTO_AI_PREFIX = 'ai1';
 
@@ -49,11 +50,9 @@ export function reusablePhotoAi(aiKey: string, excludeProductId?: string): { des
     [aiKey, excludeProductId ?? ''],
   );
   if (rows.length === 0) return null;
-  try {
-    const embedding = JSON.parse(String(rows[0].e)) as number[];
-    if (!Array.isArray(embedding) || embedding.length === 0) return null;
-    return { description: String(rows[0].d), embedding };
-  } catch { return null; }
+  // Beide Speicherformate (Float16-BLOB, JSON-Text); beschädigt → nicht wiederverwenden.
+  const embedding = decodeEmbedding(rows[0].e);
+  return embedding ? { description: String(rows[0].d), embedding } : null;
 }
 
 const laufend = new Map<string, Promise<{ description: string; embedding: number[] }>>();
@@ -91,6 +90,6 @@ export async function embedPhoto(dataUrl: string, opts: { productId?: string } =
 export function photoAiUpdate(r: PhotoAi): { sql: string; params: unknown[] } {
   return {
     sql: 'image_hash = ?, image_description = ?, image_embedding = ?',
-    params: [r.aiKey, r.description, JSON.stringify(r.embedding)],
+    params: [r.aiKey, r.description, encodeEmbedding(r.embedding)],
   };
 }

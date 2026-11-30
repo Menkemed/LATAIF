@@ -95,6 +95,8 @@ export function isInlineDataUrl(v: unknown): boolean {
 // New writes only; existing rows are never rewritten.
 
 /** Marker so a reader (and a test) can recognise a substituted embedding unambiguously. */
+import { decodeEmbedding } from '../ai/embedding-codec.ts';
+
 export const AUDIT_EMBEDDING_MARKER = '__audit_embedding__';
 
 export interface AuditEmbeddingDescriptor {
@@ -114,6 +116,8 @@ export function isEmbeddingField(name: string | null | undefined): boolean {
 
 /** The numeric vector inside `v` (array, or the column's JSON text), else null. */
 function embeddingVector(v: unknown): number[] | null {
+  // AI-OPT Phase 2 — auch das Float16-BLOB (ein Vektor, nie als Bytes ins Audit).
+  if (v instanceof Uint8Array || ArrayBuffer.isView(v) || v instanceof ArrayBuffer) return decodeEmbedding(v);
   let arr: unknown = v;
   if (typeof v === 'string') {
     if (!v.startsWith('[')) return null;

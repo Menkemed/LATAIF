@@ -17,6 +17,8 @@ import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { deflateSync } from 'node:zlib';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+// AI-OPT Phase 2 — der Bestand liegt gemischt vor: gerade Nummern als Float16-BLOB, ungerade als JSON-Text.
+import { encodeEmbedding, isF16Blob, decodeEmbedding } from '../../src/core/ai/embedding-codec.ts';
 
 const IDENT = 'com.lataif.app.e2e';
 const CLIENT_IDENT = 'com.lataif.app.e2e.client';
@@ -222,7 +224,7 @@ function seed() {
       insert(db, 'products', { id: 'ai-' + n, branch_id, category_id: CAT, brand: 'Chopard', name: 'Happy ' + i, sku: 'CHO-AI-' + n, condition: 'New', scope_of_delivery: '["Box"]',
         purchase_price: 1000 + i, purchase_currency: 'BHD', planned_sale_price: 1500 + i, stock_status: 'in_stock', tax_scheme: 'MARGIN', days_in_stock: 0, quantity: 1, images: '[]',
         attributes: JSON.stringify({ item_type: 'Bracelet', karat: '18K Yellow', ...(i === 5 ? { serial_number: 'S-5' } : i === 6 ? { serial_number: 'S-6' } : {}) }),
-        image_description: 'seed ' + saat, image_embedding: JSON.stringify(vek(saat)), source_type: 'OWN', created_at: now, updated_at: now });
+        image_description: 'seed ' + saat, image_embedding: i % 2 === 0 ? encodeEmbedding(vek(saat)) : JSON.stringify(vek(saat)), source_type: 'OWN', created_at: now, updated_at: now });
     }
     insert(db, 'product_models', { product_id: 'ai-03', model_key: 'mdl-ai-34', branch_id, created_at: now });
     insert(db, 'product_models', { product_id: 'ai-04', model_key: 'mdl-ai-34', branch_id, created_at: now });
@@ -440,6 +442,7 @@ try {
   const monat = new Date().toISOString().slice(0, 7);
   const eintrag = (z, k) => z?.months?.[monat]?.[k] || {};
   ok(dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM products WHERE id LIKE 'ai-%' AND image_embedding IS NOT NULL")[0]?.n === 20, 'SETUP 20 Artikel mit gespeichertem Embedding (Bildspeicher-Bestand ohne Altbild)');
+  ok(dbQ(BIZ_DB, "SELECT image_embedding AS e FROM products WHERE id LIKE 'ai-%'").filter((r) => isF16Blob(r.e)).length === 10, 'SETUP Bestand gemischt: 10 × Float16-BLOB, 10 × JSON-Text');
 
   // ── A 1a: Artikelliste an den PC2 — Größe und Inhalt messen ──
   {
@@ -553,6 +556,8 @@ try {
       `C1 neuer Artikel mit Foto: Beschreibung + Embedding gespeichert, Schlüssel = Fotoinhalt + Modelle + Prompt-Version (${r}; ${String(ki(X).h).slice(0, 48)}…)`);
     ok(neu.filter((x) => x.path === '/v1/chat/completions' && x.art === 'beschreibung').length === 1 && neu.filter((x) => x.path === '/v1/embeddings').length === 1,
       `C2 genau zwei KI-Anfragen für das neue Foto (${S(neu.map((x) => x.art))})`);
+    const e = ki(X).e;
+    ok(isF16Blob(e) && e.length === 4 + 1536 * 2 && decodeEmbedding(e)?.length === 1536, `C2b neues Embedding als Float16-BLOB gespeichert (${e?.length} Byte statt ≈ 29 KB JSON)`);
   }
   {
     const vor = (await KI()).length;
@@ -562,7 +567,7 @@ try {
     await sleep(1500);
     const neu = (await KI()).slice(vor);
     MESSWERTE.push({ zweitesGleichesFoto: neu.map((x) => x.art) });
-    ok(r === 'OK' && fertig && ki(Y).h === ki(X).h && ki(Y).e === ki(X).e && ki(Y).d === ki(X).d,
+    ok(r === 'OK' && fertig && ki(Y).h === ki(X).h && S(ki(Y).e) === S(ki(X).e) && ki(Y).d === ki(X).d,
       `C3 zweiter Artikel mit DEMSELBEN Foto: Beschreibung und Embedding übernommen (gleicher Schlüssel) (${r})`);
     ok(neu.filter((x) => x.art === 'beschreibung' || x.art === 'embedding').length === 0, `C4 dabei KEINE KI-Anfrage (${S(neu.map((x) => x.art))})`);
   }

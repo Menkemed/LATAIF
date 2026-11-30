@@ -22,6 +22,7 @@ import { trackInsert, trackUpdate, trackDelete } from '@/core/sync/track';
 // mehr importiert.
 import { cosineSimilarity, EMBEDDING_SAME_THRESHOLD, EMBEDDING_SIMILAR_THRESHOLD, isAiConfigured } from '@/core/ai/ai-service';
 import { embedPhoto } from '@/core/ai/photo-ai';
+import { decodeEmbedding, embeddingStoredValid, encodeEmbedding } from '@/core/ai/embedding-codec';
 import { durableCheckpoint } from '@/core/db/database';
 import { createProductWithDurableMedia, sameImageIntent, shouldStartEmbedding, type ProductCreateResult, type MediaSource } from '@/core/media/product-media-create';
 import { createRequestId, canonicalRequestHash, decodeDataUrl, ProductMediaCutoverService, type DecodedLegacyImage } from '@/core/media/product-media-cutover';
@@ -131,10 +132,8 @@ export function productIdsWithStorePhoto(): Set<string> {
 }
 
 export function embeddingTextValid(v: unknown): boolean {
-  if (v == null) return false;
-  const s = String(v);
-  if (s.length === 0 || s === '[]') return false;
-  try { const a = JSON.parse(s); return Array.isArray(a) && a.length > 0; } catch { return false; }
+  // AI-OPT Phase 2 — dieselbe Regel für beide Speicherformate (Float16-BLOB, JSON-Text): `embedding-codec`.
+  return embeddingStoredValid(v);
 }
 
 /** In dieser Sitzung genau EIN Rechenweg je Artikel (dieselbe Menge wie Anlegen/Wiederherstellen). */
@@ -157,7 +156,7 @@ export function persistProductEmbedding(productId: string, description: string, 
   if (!productEmbeddingMissing(productId)) return false;
   // AI-OPT 1c — der Schlüssel (Fotoinhalt + Modell + Auftrag) reist mit; ohne ihn bleibt das Feld leer (nie wiederverwendet).
   getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?',
-    [aiKey ?? null, description, JSON.stringify(embedding), productId]);
+    [aiKey ?? null, description, encodeEmbedding(embedding), productId]);
   saveDatabase();
   trackUpdate('products', productId, { imageDescription: description, imageEmbedding: embedding });
   return true;
@@ -410,7 +409,7 @@ async function embedRecoveredProduct(scope: CompletedProductScope): Promise<void
     const pid = scope.productId;
     const already = query('SELECT image_embedding FROM products WHERE id = ?', [pid]);
     const embVal = already.length > 0 ? already[0].image_embedding : null;
-    if (!shouldStartEmbedding({ configured: true, hasImage: true, alreadyComputed: embVal != null && String(embVal).length > 0, inFlight: embeddingInFlight.has(pid) })) return;
+    if (!shouldStartEmbedding({ configured: true, hasImage: true, alreadyComputed: embeddingStoredValid(embVal), inFlight: embeddingInFlight.has(pid) })) return;
     // Resolve the primary rendition (hash + mime + extension) from the DB.
     const rows = query(
       `SELECT g.stored_blob_hash AS hash, g.extension AS ext, g.mime_type AS mime
@@ -432,7 +431,7 @@ async function embedRecoveredProduct(scope: CompletedProductScope): Promise<void
       const dataUrl = `data:${mime};base64,${btoa(bin)}`;
       const r = await embedPhoto(dataUrl, { productId: pid });
       const { description, embedding } = r;
-      getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?', [r.aiKey, description, JSON.stringify(embedding), pid]);
+      getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?', [r.aiKey, description, encodeEmbedding(embedding), pid]);
       saveDatabase();
       trackUpdate('products', pid, { imageDescription: description, imageEmbedding: embedding });
       useProductStore.getState().loadProducts();
@@ -810,14 +809,8 @@ function rowToProduct(row: Record<string, unknown>): Product {
     images: JSON.parse((row.images as string) || '[]'),
     imageHash: (row.image_hash as string) || undefined,
     imageDescription: (row.image_description as string) || undefined,
-    imageEmbedding: (() => {
-      const raw = row.image_embedding as string | null | undefined;
-      if (!raw) return undefined;
-      try {
-        const v = JSON.parse(raw);
-        return Array.isArray(v) && v.length > 0 ? v as number[] : undefined;
-      } catch { return undefined; }
-    })(),
+    // AI-OPT Phase 2 — Float16-BLOB oder (Bestand) JSON-Text; fehlend/beschädigt → undefined.
+    imageEmbedding: decodeEmbedding(row.image_embedding) ?? undefined,
     aiIdentifiedSnapshot: (row.ai_identified_snapshot as string) || undefined,
     aiCorrections: (row.ai_corrections as string) || undefined,
     aiConfirmedAt: (row.ai_confirmed_at as string) || undefined,
@@ -1042,7 +1035,7 @@ export const useProductStore = create<ProductStore>((set, get) => ({
       embedPhoto(embedFrom, { productId: id })
         .then(({ description, embedding, aiKey }) => {
           try {
-            getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?', [aiKey, description, JSON.stringify(embedding), id]);
+            getDatabase().run('UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?', [aiKey, description, encodeEmbedding(embedding), id]);
             saveDatabase();
             trackUpdate('products', id, { imageDescription: description, imageEmbedding: embedding });
             get().loadProducts();
@@ -1062,7 +1055,7 @@ export const useProductStore = create<ProductStore>((set, get) => ({
             try {
               getDatabase().run(
                 'UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?',
-                [aiKey, description, JSON.stringify(embedding), id],
+                [aiKey, description, encodeEmbedding(embedding), id],
               );
               saveDatabase();
               trackUpdate('products', id, { imageDescription: description, imageEmbedding: embedding });
@@ -1243,7 +1236,7 @@ export const useProductStore = create<ProductStore>((set, get) => ({
         if (!shouldStartEmbedding({
           configured: isAiConfigured(),
           hasImage: true,
-          alreadyComputed: embVal != null && String(embVal).length > 0,
+          alreadyComputed: embeddingStoredValid(embVal),
           inFlight: embeddingInFlight.has(pid),
         })) return;
         embeddingInFlight.add(pid);
@@ -1252,7 +1245,7 @@ export const useProductStore = create<ProductStore>((set, get) => ({
             try {
               getDatabase().run(
                 'UPDATE products SET image_hash = ?, image_description = ?, image_embedding = ? WHERE id = ?',
-                [aiKey, description, JSON.stringify(embedding), pid],
+                [aiKey, description, encodeEmbedding(embedding), pid],
               );
               saveDatabase();
               trackUpdate('products', pid, { imageDescription: description, imageEmbedding: embedding });
