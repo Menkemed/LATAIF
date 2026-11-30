@@ -11,33 +11,30 @@
 export const F16_MAGIC = [0x45, 0x31, 0x36, 0x01] as const; // 'E','1','6', Version 1
 const HEADER = F16_MAGIC.length;
 
-const f32 = new Float32Array(1);
-const u32 = new Uint32Array(f32.buffer);
+/** Ganzzahlig runden, bei exakt ,5 zur geraden Zahl (x ist hier stets exakt darstellbar). */
+function rundeGerade(x: number): number {
+  const f = Math.floor(x);
+  const d = x - f;
+  return d > 0.5 || (d === 0.5 && f % 2 === 1) ? f + 1 : f;
+}
 
-/** float → Float16-Bits, mit Rundung zur nächsten (bei Gleichstand gerade). */
+/**
+ * Double → Float16-Bits, IEEE „nearest even" DIREKT aus dem Double (keine Zwischenrundung über Float32).
+ * Skalieren mit Zweierpotenzen ist im Double exakt, daher ist die eine Rundung exakt die der eingebauten Routine.
+ */
 export function toHalf(value: number): number {
-  f32[0] = value;
-  const x = u32[0];
-  const sign = (x >>> 16) & 0x8000;
-  const exp = (x >>> 23) & 0xff;
-  let mant = x & 0x7fffff;
-  if (exp === 0xff) return sign | 0x7c00 | (mant ? 0x200 : 0); // Inf/NaN (kommt hier nie vor: vorher abgewiesen)
-  let e = exp - 127 + 15;
-  if (e >= 0x1f) return sign | 0x7c00;                        // zu groß → Unendlich (wird beim Kodieren abgewiesen)
-  if (e <= 0) {                                               // subnormal
-    if (e < -10) return sign;
-    mant |= 0x800000;
-    const shift = 14 - e;
-    let half = mant >>> shift;
-    const rest = mant & ((1 << shift) - 1);
-    const mitte = 1 << (shift - 1);
-    if (rest > mitte || (rest === mitte && (half & 1))) half++;
-    return sign | half;
-  }
-  let half = (e << 10) | (mant >>> 13);
-  const rest = mant & 0x1fff;
-  if (rest > 0x1000 || (rest === 0x1000 && (half & 1))) half++;   // Übertrag in den Exponenten ist korrekt
-  return sign | half;
+  if (Number.isNaN(value)) return 0x7e00;
+  const sign = value < 0 || Object.is(value, -0) ? 0x8000 : 0;
+  const a = Math.abs(value);
+  if (a === Infinity) return sign | 0x7c00;
+  if (a === 0) return sign;
+  if (a < 2 ** -14) return sign | rundeGerade(a * 2 ** 24);          // subnormal (1024 = kleinste Normale, passt in die Bits)
+  let e = Math.floor(Math.log2(a));
+  if (2 ** e > a) e--; else if (2 ** (e + 1) <= a) e++;             // log2 gegen Rundungsfehler absichern
+  let m = rundeGerade(a * 2 ** (10 - e));                            // 1024…2048
+  if (m === 2048) { m = 1024; e++; }
+  if (e > 15) return sign | 0x7c00;                                  // > 65504 → Unendlich (beim Kodieren abgewiesen)
+  return sign | ((e + 15) << 10) | (m - 1024);
 }
 
 /** Float16-Bits → float. */

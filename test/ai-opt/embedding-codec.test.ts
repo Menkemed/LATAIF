@@ -25,9 +25,21 @@ const S = (v: unknown) => JSON.stringify(v);
   let ab = 0;
   for (let h = 0; h < 65536; h++) { if (((h >>> 10) & 31) === 31) continue; dv.setUint16(0, h, true); const a = dv.getFloat16(0, true), b = C.fromHalf(h); if (a !== b && !(a === 0 && b === 0)) ab++; }
   ok(ab === 0, `1 fromHalf = getFloat16 für alle 63.488 endlichen Halbwerte (${ab} Abweichungen)`);
-  let hin = 0;
-  for (let i = 0; i < 100000; i++) { const v = (Math.random() - 0.5) * 0.2; dv.setFloat16(0, v, true); if (dv.getUint16(0, true) !== C.toHalf(v)) hin++; }
-  ok(hin <= 20, `1 toHalf (Reserve ohne eingebaute Routine) weicht höchstens in seltenen Gleichständen ab (${hin}/100.000)`);
+  // Reserve-Rundung (WebView ohne eingebaute Routine) = eingebaute, auch in jedem Gleichstand und an den Grenzen
+  let hin = 0, n = 0;
+  const pruefe = (v: number) => { n++; dv.setFloat16(0, v, true); if (dv.getUint16(0, true) !== C.toHalf(v)) hin++; };
+  for (let i = 0; i < 200000; i++) pruefe((Math.random() - 0.5) * [2e-8, 1e-5, 1e-3, 0.1, 2, 500, 60000][i % 7]);
+  for (let h = 0; h < 0x7bff; h++) { const lo = C.fromHalf(h), hi = C.fromHalf(h + 1), mid = (lo + hi) / 2; pruefe(mid); pruefe(-mid); pruefe(lo); pruefe(mid * (1 + Number.EPSILON)); pruefe(mid * (1 - Number.EPSILON)); }
+  for (const v of [0, -0, 5.96e-8, 2.98e-8, 2 ** -25, 2 ** -24, 6.103515625e-5, 65504, 65519.99, 1e-300, -65504]) pruefe(v);
+  ok(hin === 0, `1 toHalf (Reserve) = eingebaute Rundung für ${n} Werte inkl. aller Gleichstände zwischen zwei Halbwerten (${hin} Abweichungen)`);
+  // Kodieren mit der Reserve (eingebaute Routine ausgeblendet) ergibt dieselben Bytes
+  const v = Array.from({ length: 1536 }, () => (Math.random() - 0.5) * 0.1);
+  const mitNativ = C.encodeEmbedding(v);
+  const orig = DataView.prototype.setFloat16;
+  (DataView.prototype as unknown as { setFloat16?: unknown }).setFloat16 = undefined;
+  let ohneNativ: Uint8Array;
+  try { ohneNativ = C.encodeEmbedding(v); } finally { DataView.prototype.setFloat16 = orig; }
+  ok(Buffer.compare(Buffer.from(mitNativ), Buffer.from(ohneNativ!)) === 0, '1 Kodieren ohne eingebaute Routine: byte-gleich');
 }
 // 2 Hin und zurück; Format; Größe
 {
@@ -91,7 +103,17 @@ const S = (v: unknown) => JSON.stringify(v);
   ok(a.code === 1 && a.j.zurueckgerollt === true && sha() === vorAbbruch, '5 Abbruch nach 10 Zeilen: ROLLBACK, Datei byte-gleich');
   const ohne = tool(['umstellen', '--db', db]);
   ok(ohne.code === 1 && /--bestaetigen/.test(ohne.j.abbruch), '5 ohne Bestätigung: nichts');
+  // Harter Prozessabbruch an jeder Stelle vor dem Tausch: die Datenbankdatei bleibt byte-gleich
+  const { existsSync: da } = await import('node:fs');
+  for (const stufe of ['umgestellt', 'geprueft', 'gesichert']) {
+    const x = tool(['umstellen', '--db', db, '--bestaetigen', 'scratchpad-test.db'], { LATAIF_F16_ABSTURZ: stufe });
+    ok(x.code === 9 && sha() === vorAbbruch, `5 Absturz „${stufe}": Prozess weg, Datenbankdatei byte-gleich mit vorher`);
+  }
+  ok(da(db + '.f16-arbeit'), '5 nach einem Absturz liegt höchstens eine Arbeitskopie daneben (die Datenbank bleibt die alte)');
   const u = tool(['umstellen', '--db', db, '--bestaetigen', 'scratchpad-test.db', '--verdichten']);
+  ok(u.code === 0 && !da(db + '.f16-arbeit') && da(join(W, String(u.j.sicherungDesOriginals))) && u.j.sha256Original === vorAbbruch
+    && createHash('sha256').update(readFileSync(join(W, String(u.j.sicherungDesOriginals)))).digest('hex') === vorAbbruch && u.j.andereDatenGleich === true && u.j.vektorenGleich === true,
+    '5 nächster Lauf: Arbeitsrest verworfen, Original byte-gleich daneben gesichert, andere Daten und Vektoren geprüft gleich, atomar getauscht');
   ok(u.code === 0 && u.j.geaendert === 30 && u.j.maxAbweichung === 0 && u.j.integritaet === 'ok' && u.j.nachher.f16 === 31 && u.j.nachher.invalid === 1 && u.j.nachher.missing === 1,
     `5 umstellen: 30 umgestellt (Abweichung 0), beschädigt/fehlend unberührt, Integrität ok (${S({ g: u.j.geaendert, max: u.j.maxAbweichung })})`);
   const r = new DatabaseSync(db, { readOnly: true });
