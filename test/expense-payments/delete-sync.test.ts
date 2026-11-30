@@ -157,6 +157,40 @@ const einspielen = (ziel: Db, h: ReturnType<typeof historie>) => { for (const c 
     '4 Produktion und Partner-Beteiligung meldeten schon vorher jede Zahlung (unverändert)');
 }
 
+// ── 5 Auftrag löschen: EINE Transaktion — scheitert eine Abgleich-Meldung, bleibt ALLES wie vorher ──
+{
+  const { useOrderStore } = await import('../../src/stores/orderStore.ts');
+  const A = freshDb();
+  const einfuegen = (t: string, v: Record<string, unknown>) => {
+    const info = A.exec(`PRAGMA table_info(${t})`)[0].values.map((x) => ({ name: String(x[1]), type: String(x[2] ?? ''), notnull: Number(x[3]) === 1, dflt: x[4], pk: Number(x[5]) > 0 }));
+    const d: Record<string, unknown> = { ...v };
+    for (const c of info) if (c.notnull && c.dflt === null && !c.pk && d[c.name] === undefined) d[c.name] = /INT|REAL|NUM/i.test(c.type) ? 0 : (/_at$|date/i.test(c.name) ? NOW : '');
+    const k = Object.keys(d).filter((x) => info.some((c) => c.name === x));
+    A.run(`INSERT INTO ${t} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`, k.map((x) => d[x]));
+  };
+  const e = useExpenseStore.getState().createExpense({ category: 'Inventory', amount: 300, payNow: false, expenseDate: '2026-11-10', description: 'Order cost', relatedModule: 'order', relatedEntityId: 'ord-1' } as never);
+  einfuegen('orders', { id: 'ord-1', branch_id: 'branch-main', order_number: 'ORD-T-1', status: 'ORDERED', created_at: NOW, updated_at: NOW });
+  einfuegen('order_lines', { id: 'ol-1', order_id: 'ord-1', expense_id: e.id, created_at: NOW, updated_at: NOW });
+  const stand = () => JSON.stringify({
+    o: n(A, "SELECT COUNT(*) FROM orders WHERE id='ord-1'"), l: n(A, "SELECT COUNT(*) FROM order_lines WHERE order_id='ord-1'"),
+    e: rows(A, 'SELECT status FROM expenses WHERE id = ?', [e.id]), p: n(A, 'SELECT COUNT(*) FROM expense_payments WHERE expense_id = ?', [e.id]), b: n(A, 'SELECT COUNT(*) FROM ledger_entries'),
+    s: rows(A, "SELECT account, ROUND(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),3) v FROM ledger_entries GROUP BY account ORDER BY account"),
+    c: n(A, 'SELECT COUNT(*) FROM sync_changelog'),
+  });
+  const vor = stand();
+  const gesamtVor = saldo(A);
+  A.run('ALTER TABLE sync_changelog RENAME TO sync_changelog_weg');
+  let fehler = '';
+  try { useOrderStore.getState().deleteOrder('ord-1'); } catch (err) { fehler = String((err as Error).message); }
+  A.run('ALTER TABLE sync_changelog_weg RENAME TO sync_changelog');
+  ok(!!fehler && !/cannot be deleted/.test(fehler) && stand() === vor, `5 Auftrag löschen, Meldung scheitert → Fehler statt stillem Weitermachen; Auftrag, Position, Ausgabe (Status), Buchungen, Salden und Protokoll unverändert (${fehler.slice(0, 60)})`);
+  ok(saldo(A) === gesamtVor && n(A, "SELECT COUNT(*) FROM ledger_entries WHERE reverses_entry_id IS NOT NULL") === 0, '5 keine Gegenbuchung ohne Löschung');
+  useOrderStore.getState().deleteOrder('ord-1');
+  const quellen = rows(A, "SELECT account, ROUND(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),3) v FROM ledger_entries WHERE source_id = ? GROUP BY account", [e.id]);
+  ok(n(A, "SELECT COUNT(*) FROM orders WHERE id='ord-1'") === 0 && n(A, 'SELECT COUNT(*) FROM expenses WHERE id = ?', [e.id]) === 0 && quellen.every((q) => Number(q.v) === 0) && n(A, 'SELECT COUNT(*) FROM expense_payments WHERE expense_id = ?', [e.id]) === 0 && saldo(A) === gesamtVor,
+    `5 zweiter Versuch: Auftrag und Ausgabe weg, Gegenbuchung genau einmal (je Konto netto 0) (${JSON.stringify(quellen)})`);
+}
+
 console.log(`\nexpense-payment delete-sync: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  - ' + f); process.exit(1); }
 console.log('EXPENSE_PAYMENT_DELETE_SYNC_PROVED');

@@ -29,7 +29,11 @@ import {
   postOrderCancellationChoice,
   hasLedgerEntries,
   hasReversalFor,
+  beginLedgerTransaction,
+  commitLedgerTransaction,
+  rollbackLedgerTransaction,
 } from '@/core/ledger/posting';
+import { watchSyncTracks } from '@/core/sync/sync-service';
 // Slice 4a — gemeinsamer Order-Ueberzahlungs-Teardown (assert-unused → reverse ORDER_OVERPAY
 // → clawback). Runtime-Funktionsimport; der orderPaymentStore↔orderStore-Zyklus ist sicher
 // (beide Bindings werden nur in Actions zur Laufzeit aufgerufen, nicht bei Modul-Init).
@@ -87,11 +91,11 @@ function cancelOrderLineExpense(expenseId: string): void {
   };
   db.run(`UPDATE expenses SET status = 'CANCELLED' WHERE id = ?`, [expenseId]);
   trackUpdate('expenses', expenseId, { status: 'CANCELLED' });
-  safePost(`postExpenseCancelled(${expenseId}) [order-line]`, () => {
+  { // v0.8.118 — Gegenbuchung nie still verschlucken: ein Fehler bricht den ganzen Vorgang ab (Rückrollen beim Aufrufer)
     if (!hasLedgerEntries('EXPENSE', expenseId)) return;
     if (hasReversalFor('EXPENSE', expenseId)) return;
     postExpenseCancelled(expForReverse);
-  });
+  }
 }
 
 /**
@@ -1531,6 +1535,11 @@ export const useOrderStore = create<OrderStore>((set, get) => ({
     const blocked = orderDeleteBlocker(id);
     if (blocked) throw blocked;
     const db = getDatabase();
+    // v0.8.118 — EINE Transaktion: Gegenbuchungen, Löschen und Abgleich-Meldungen gehören zusammen. Jeder Fehler
+    // (auch eine nicht geschriebene Meldung) rollt ALLES zurück — keine Gegenbuchung ohne Löschung, kein halber Auftrag.
+    const pruefeMeldungen = watchSyncTracks('delete order');
+    beginLedgerTransaction();
+    try {
     // Slice 4a — VOR dem Order-Payment-Reverse die Ueberzahlungs-Gutschrift abbauen: BLOCK falls
     // schon eingeloest; sonst Reklass-Bein (ORDER_OVERPAY) reversen + Domain-Row weg (kein Orphan-
     // CUSTOMER_CREDIT nach dem Order-Loeschen).
@@ -1541,11 +1550,7 @@ export const useOrderStore = create<OrderStore>((set, get) => ({
     const payRows = query('SELECT id FROM order_payments WHERE order_id = ?', [id]);
     for (const r of payRows) {
       const opId = r.id as string;
-      safePost(`postOrderPaymentReversed(${opId}) [delete-order]`, () => {
-        if (!hasLedgerEntries('ORDER_PAYMENT', opId)) return;
-        if (hasReversalFor('ORDER_PAYMENT', opId)) return;
-        postOrderPaymentReversed(opId);
-      });
+      if (hasLedgerEntries('ORDER_PAYMENT', opId) && !hasReversalFor('ORDER_PAYMENT', opId)) postOrderPaymentReversed(opId);
     }
     // v0.7.26 — Order-Karten-Gebuehren reversen (Bank zurueck), sonst bliebe der
     // CardFee-Bank-Abgang nach dem Order-Loeschen stehen.
@@ -1559,14 +1564,10 @@ export const useOrderStore = create<OrderStore>((set, get) => ({
     );
     for (const er of expRows) {
       const expId = er.expense_id as string;
-      try {
-        cancelOrderLineExpense(expId);
-        deleteExpensePaymentsTracked(expId); // v0.8.118 — jede Zahlung dem Abgleich melden
-        db.run(`DELETE FROM expenses WHERE id = ?`, [expId]);
-        trackDelete('expenses', expId);
-      } catch (err) {
-        console.error(`[order] order-line expense cleanup failed (${expId}):`, err);
-      }
+      cancelOrderLineExpense(expId);
+      deleteExpensePaymentsTracked(expId); // v0.8.118 — jede Zahlung dem Abgleich melden
+      db.run(`DELETE FROM expenses WHERE id = ?`, [expId]);
+      trackDelete('expenses', expId);
     }
     // v0.6.0 — Order-verknuepfte Gold-Verbindlichkeiten stornieren (Gramm-Schuld,
     // kein Ledger-Effekt). Nur OPEN — bereits beglichene bleiben unberuehrt.
@@ -1600,6 +1601,12 @@ export const useOrderStore = create<OrderStore>((set, get) => ({
     trackDelete('orders', id);
     for (const plId of plUnlinkedIds) trackChange('purchase_lines', plId, 'update', {});
     for (const pId of purUnlinkedIds) trackChange('purchases', pId, 'update', {});
+    pruefeMeldungen();
+    commitLedgerTransaction();
+    } catch (e) {
+      rollbackLedgerTransaction();
+      throw e;
+    }
     get().loadOrders();
   },
 }));

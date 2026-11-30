@@ -635,7 +635,7 @@ function deps(db: Db, opts: { failSave?: boolean } = {}) {
 
   // Wer heute schon eine aeussere Klammer setzt — die sind sofort C3B-tauglich.
   const outerToday = ['invoiceStore', 'purchaseStore', 'salesReturnStore', 'expenseStore',
-    'orderPaymentStore', 'supplierStore'];
+    'orderPaymentStore', 'supplierStore', 'orderStore'];
   // R6D — Einkaufszahlung und Lieferantenguthaben setzen ihre Klammer seither in der gemeinsamen
   // Hausfolge (`core/payables/payables-house.ts`); der Store ruft sie nur noch.
   for (const f of outerToday) {
@@ -649,7 +649,7 @@ function deps(db: Db, opts: { failSave?: boolean } = {}) {
   }
   // Wer heute keine setzt, aber ueber `postX` geht: seine Teile sind einzeln atomar, zusammen noch
   // nicht — eine aeussere Klammer in C3B macht sie es, ohne die Stores umzuschreiben.
-  for (const f of ['consignmentStore', 'orderStore', 'repairStore', 'agentStore']) {
+  for (const f of ['consignmentStore', 'repairStore', 'agentStore']) {
     const t = src(`src/stores/${f}.ts`);
     ok(!/beginLedgerTransaction/.test(t), `TXAUDIT ${f} hat heute keine aeussere Klammer…`);
     ok(/post[A-Z]/.test(t), `TXAUDIT …bucht aber ueber die Buchungsschicht, die eine respektiert (${f})`);
