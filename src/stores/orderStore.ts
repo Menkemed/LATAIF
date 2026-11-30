@@ -10,6 +10,7 @@ import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query, currentBranchId, currentUserId, getNextDocumentNumber } from '@/core/db/helpers';
 import { eventBus } from '@/core/events/event-bus';
 import { trackInsert, trackUpdate, trackDelete } from '@/core/sync/track';
+import { deleteExpensePaymentsTracked } from '@/core/finance/expense-payment-delete';
 import { trackChange } from '@/core/sync/sync-service';   // sync-only (kein Audit) — purchase_lines FK-Entkopplung
 import { trackProductRow } from '@/core/lots/lot-queries';
 import { adoptOrderPhotosToProduct } from '@/core/orders/order-media';
@@ -944,7 +945,7 @@ export const useOrderStore = create<OrderStore>((set, get) => ({
       // R6D — vorher in einem try/catch, das nur protokollierte: die Zeile verschwand, die Schuld
       // beim Lieferanten blieb. Jetzt scheitert das Loeschen mit ihr (EINE Klammer, `removeOrderCostInHouse`).
       cancelOrderLineExpense(expenseId);
-      db.run(`DELETE FROM expense_payments WHERE expense_id = ?`, [expenseId]);
+      deleteExpensePaymentsTracked(expenseId); // v0.8.118 — jede Zahlung dem Abgleich melden
       db.run(`DELETE FROM expenses WHERE id = ?`, [expenseId]);
       trackDelete('expenses', expenseId);
     }
@@ -1560,7 +1561,7 @@ export const useOrderStore = create<OrderStore>((set, get) => ({
       const expId = er.expense_id as string;
       try {
         cancelOrderLineExpense(expId);
-        db.run(`DELETE FROM expense_payments WHERE expense_id = ?`, [expId]);
+        deleteExpensePaymentsTracked(expId); // v0.8.118 — jede Zahlung dem Abgleich melden
         db.run(`DELETE FROM expenses WHERE id = ?`, [expId]);
         trackDelete('expenses', expId);
       } catch (err) {

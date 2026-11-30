@@ -8,6 +8,7 @@ import { isBookedRepairCost, isBookedOrderCost } from '@/core/models/types';
 import { getDatabase } from '@/core/db/database';
 import { query } from '@/core/db/helpers';
 import { trackUpdate, trackDelete } from '@/core/sync/track';
+import { deleteExpensePaymentsTracked } from '@/core/finance/expense-payment-delete';
 import {
   postExpenseCancelled,
   reverseSource,
@@ -276,7 +277,8 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
       for (const cp of creditPaysToRestore) {
         restoreSupplierCreditUsage(cp.reference as string, Number(cp.amount) || 0);
       }
-      db.run('DELETE FROM expense_payments WHERE expense_id = ?', [id]);
+      // v0.8.118 — jede Zahlung dem Abgleich melden (sonst kann ein späteres Einspielen sie zurückbringen).
+      deleteExpensePaymentsTracked(id);
       db.run('DELETE FROM expenses WHERE id = ?', [id]);
       trackDelete('expenses', id);
       commitLedgerTransaction();

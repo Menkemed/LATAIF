@@ -259,6 +259,7 @@ async function foto(c, name, sel) {
 // „Heute" ist der Kalendertag in Bahrain (UTC+3) — wie in den Masken.
 // ══════════════════════════════════════════════════════════════════════════════
 const SUP = 'eps-sup', SUP2 = 'eps-sup2', SUP3 = 'eps-sup3';
+const EXP_Z = 'eps-exp-z';
 const EXP_A = 'eps-exp-a', EXP_B = 'eps-exp-b', EXP_R = 'eps-exp-r', REP = 'eps-rep', EXP_S = 'eps-exp-s', PUR_S = 'eps-pur-s';
 const NUM_A = 'EXP-2026-000971', NUM_B = 'EXP-2026-000972', NUM_R = 'EXP-2026-000973', NUM_S = 'EXP-2026-000975', PNUM_S = 'PUR-2026-000975';
 const EXP_T = 'eps-exp-t', NUM_T = 'EXP-2026-000976';
@@ -282,6 +283,8 @@ function seed() {
     };
     ausgabe(EXP_A, NUM_A, 'Rent', 500, '2026-11-01');
     ausgabe(EXP_B, NUM_B, 'Utilities', 400, '2026-11-02');
+    insert(db, 'suppliers', { id: 'eps-sup-z', branch_id, name: 'Eps Zeta', active: 1, created_at: now, updated_at: now });
+    ausgabe(EXP_Z, 'EXP-E2E-Z', 'Marketing', 180, '2026-11-02', {}, 'eps-sup-z');   // v0.8.118 — Fall Z: zahlen, sofort löschen
     let cat = (db.prepare('SELECT id FROM categories WHERE branch_id = ? LIMIT 1').get(branch_id) || {}).id;
     if (!cat) { cat = 'eps-cat'; insert(db, 'categories', { id: cat, branch_id, name: 'Watches', icon: 'w', color: '#000', created_at: now, updated_at: now }); }
     const artikel = (sfx, pur, purNum, sup, status, total, paid, date) => {
@@ -824,6 +827,51 @@ try {
     ok(!(await exists(primary, '[data-repair-header-own-cost]')) && await exists(primary, '[data-repair-costs-as-lines]'), 'H Primary: dieselbe Regel — keine Kopffelder, Hinweis');
     await clickText(primary, 'Cancel');
     ok(S(await treffer(client)) === '[]', 'H PC2 griff nie nach einer lokalen Datenbank');
+  }
+
+  // ── Z v0.8.118: Ausgabe bezahlen und SOFORT löschen (vor dem Abgleich) — nach dem Echo des Primary keine
+  //    Zahlung ohne Ausgabe (Befund EXP-2026-000033, 25.11.); Buchungen netto 0; PC2 zeigt nichts davon. ──
+  if (szene('Z')) {
+    const alleOk = (a) => (a.every((x) => x === 'OK') ? 'OK' : a.join(' | '));
+    const geld = (acc) => Number(dbQ(BIZ_DB, "SELECT ROUND(COALESCE(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),0),3) AS s FROM ledger_entries WHERE account = ?", [acc])[0]?.s || 0);
+    const vorBank = geld('BANK'), vorKasse = geld('CASH'), vorAP = geld('ACCOUNTS_PAYABLE');
+    await syncRuhe();
+    await gehFrisch(primary, '/expenses');
+    await waitFor(primary, `[data-expense-pay-open="${EXP_Z}"]`, 45000);
+    const r = [await mausKlick(primary, `[data-expense-pay-open="${EXP_Z}"]`)];
+    await waitFor(primary, '[data-expense-pay-save]', 15000);
+    r.push(await mausKlick(primary, '[data-expense-pay-save]'));
+    const bezahlt = await dateiBis(() => zahl('SELECT COUNT(*) AS n FROM expense_payments WHERE expense_id = ?', [EXP_Z]) > 0, 30000);
+    const zahlungIds = dbQ(BIZ_DB, 'SELECT id FROM expense_payments WHERE expense_id = ?', [EXP_Z]).map((x) => x.id);
+    // sofort löschen — die Einträge „bezahlt" sind noch nicht beim Server
+    await gehFrisch(primary, '/expenses');
+    await waitFor(primary, `[data-expense-row="${EXP_Z}"]`, 30000);
+    r.push(await mausKlick(primary, `[data-expense-row="${EXP_Z}"]`));
+    await waitFor(primary, '[data-expense-edit-save]', 15000);
+    await primary.ev(`const b=[...document.querySelectorAll('button')].filter((x)=>x.textContent.trim()==='Delete').pop(); if (b) b.setAttribute('data-e2e-loeschen','1'); return 1;`);
+    r.push(await mausKlick(primary, '[data-e2e-loeschen]'));
+    const weg = await dateiBis(() => zahl('SELECT COUNT(*) AS n FROM expenses WHERE id = ?', [EXP_Z]) === 0, 30000);
+    // jetzt der Abgleich mit dem Echo des Primary (spielt seine eigenen Einträge wieder ein)
+    const ruhe = await syncRuhe();
+    await sleep(1500); await spuelen(primary).catch(() => null);
+    const verwaist = zahl('SELECT COUNT(*) AS n FROM expense_payments p LEFT JOIN expenses e ON e.id = p.expense_id WHERE e.id IS NULL');
+    const meldungen = dbQ(BIZ_DB, "SELECT table_name AS t, action AS a FROM sync_changelog WHERE record_id IN (" + [EXP_Z, ...zahlungIds].map(() => '?').join(',') + ") AND action = 'delete' ORDER BY id", [EXP_Z, ...zahlungIds]);
+    const amServer = Number(dbQ(SERVER_DB, "SELECT COUNT(*) AS n FROM sync_changelog WHERE table_name = 'expense_payments' AND action = 'delete' AND record_id IN (" + zahlungIds.map(() => '?').join(',') + ")", zahlungIds)[0]?.n || 0);
+    ok(alleOk(r) === 'OK' && bezahlt && zahlungIds.length === 1 && weg && ruhe, `Z Primary: Ausgabe Z bezahlt (${zahlungIds.length} Zahlung) und sofort gelöscht, Abgleich mit Echo zur Ruhe (${alleOk(r)})`);
+    ok(verwaist === 0 && zahl('SELECT COUNT(*) AS n FROM expense_payments WHERE id IN (' + zahlungIds.map(() => '?').join(',') + ')', zahlungIds) === 0,
+      `Z nach dem Echo: keine Zahlung ohne Ausgabe (${verwaist} verwaist)`);
+    ok(meldungen.map((m) => m.t).join(',') === 'expense_payments,expenses' && amServer === zahlungIds.length,
+      `Z dem Abgleich gemeldet: erst die Zahlung, dann die Ausgabe gelöscht — und beim Server angekommen (${S(meldungen)}; Server ${amServer})`);
+    // Alle Buchungen zu Ausgabe Z und ihrer Zahlung: je Konto netto 0 (angelegt, bezahlt, beides zurückgebucht — je genau einmal)
+    const quellen = [EXP_Z, ...zahlungIds];
+    const jeKonto = dbQ(BIZ_DB, "SELECT account AS k, ROUND(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),3) AS s, COUNT(*) AS n FROM ledger_entries WHERE source_id IN (" + quellen.map(() => '?').join(',') + ') GROUP BY account', quellen);
+    const anzahl = jeKonto.reduce((a, x) => a + Number(x.n), 0);
+    ok(jeKonto.every((x) => Number(x.s) === 0) && anzahl === 8 && geld('BANK') === vorBank && geld('CASH') === vorKasse,
+      `Z Buchungen: je Konto netto 0 bei 8 Einträgen (Ausgabe + Zahlung, je einmal zurückgebucht); Bank/Kasse wie vorher (${S(jeKonto)}; AP ${vorAP} → ${geld('ACCOUNTS_PAYABLE')})`);
+    await gehFrisch(client, '/expenses');
+    await sleep(2500);
+    ok(!(await exists(client, `[data-expense-row="${EXP_Z}"]`)) && !(await exists(client, `[data-expense-pay-open="${EXP_Z}"]`)), 'Z PC2: die gelöschte Ausgabe erscheint nicht');
+    ok(S(await treffer(client)) === '[]', 'Z PC2 griff nie nach einer lokalen Datenbank');
   }
 
 } catch (e) {

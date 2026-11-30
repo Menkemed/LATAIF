@@ -27,6 +27,7 @@ import { query, currentBranchId, currentUserId, getNextDocumentNumber } from '@/
 import { eventBus } from '@/core/events/event-bus';
 import { formatRepairLineNumber } from '@/core/repairs/line-numbering';
 import { trackInsert, trackUpdate, trackDelete, trackStatusChange } from '@/core/sync/track';
+import { deleteExpensePaymentsTracked } from '@/core/finance/expense-payment-delete';
 import { trackChange } from '@/core/sync/sync-service';   // sync-only (kein Audit) — deleteRepair-Cascade (Gold-Buckets + repair_lines)
 import { trackProductRow } from '@/core/lots/lot-queries';
 import { assertGoldPayablesRemovable } from '@/core/gold/gold-settle';
@@ -1819,7 +1820,7 @@ export const useRepairStore = create<RepairStore>((set, get) => ({
         // Owner 19.11.2026 — am Tag der Kostenbuchung (oben geprüft), nicht heute.
         reverseSource('EXPENSE', line.expenseId!, now, { mirrorOriginalDates: true });
       });
-      db.run(`DELETE FROM expense_payments WHERE expense_id = ?`, [line.expenseId]);
+      deleteExpensePaymentsTracked(line.expenseId); // v0.8.118 — jede Zahlung dem Abgleich melden
       db.run(`DELETE FROM expenses WHERE id = ?`, [line.expenseId]);
       trackDelete('expenses', line.expenseId);
     }
