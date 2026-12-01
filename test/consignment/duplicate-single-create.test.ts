@@ -109,8 +109,13 @@ for (const [label, rel, formVar] of SURFACES) {
   ok(/const createInFlight = useRef\(false\);/.test(src),
     'SINGLE the guard is a ref — React state would let three clicks in one tick all pass');
   // Und die Entscheidung des Hinweises geht durch DIESELBE Funktion, nicht an ihr vorbei.
-  ok(/onCreateAnyway=\{doCreate\}/.test(src), 'SINGLE "Create anyway" runs the guarded create, not a second path');
-  ok(!/onCreateAnyway=\{\(\) =>/.test(src), 'SINGLE …with no inline second implementation beside it');
+  // Seit der Owner-Regel v0.8.113 (18f943ff) merkt sich „Create anyway" zuerst den bestätigten Konflikt
+  // (`confirmedDupKey`, damit derselbe Konflikt nicht noch einmal fragt) und ruft DANN dieselbe gesperrte Anlage.
+  // Geprüft wird das Verhalten, nicht die wörtliche Form `onCreateAnyway={doCreate}`.
+  const handler = src.match(/onCreateAnyway=\{([^\n]*)\}\r?\n/)?.[1] ?? '';
+  ok(handler === 'doCreate' || (/\bdoCreate\(\)/.test(handler) && /confirmedDupKey\.current = pendingDupKey\.current/.test(handler)),
+    `SINGLE "Create anyway" runs the guarded create, not a second path (${handler.slice(0, 90)})`);
+  ok(!/createProduct\(|createConsignment\(|setTimeout\(|addConsignment\(/.test(handler), 'SINGLE …with no inline second implementation beside it');
 }
 // Die Collection hatte diese Sperre schon — sie bleibt, wie sie ist.
 {
