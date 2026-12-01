@@ -711,13 +711,15 @@ No markdown, no emojis, plain professional text.`,
 // ═══════════════════════════════════════════════════════════
 
 /** Beschreibt ein Produkt-Bild kompakt — speziell auf Identitäts-Merkmale fokussiert. */
-export async function describeProductImage(imageBase64: string): Promise<string> {
+/** v0.8.119 — `opts.feature`: Name im KI-Zählwerk (Fotosuche zählt getrennt); `opts.signal`: Abbruch. */
+export async function describeProductImage(imageBase64: string, opts: { feature?: string; signal?: AbortSignal } = {}): Promise<string> {
   const key = getApiKey();
   if (!key) throw new Error('No API key configured');
   // gpt-4o-mini fuer Kosten — ist deutlich billiger als gpt-4o und kann
   // Vision. Description zielt auf identifizierende Merkmale ab.
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
+    signal: opts.signal,
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
     body: JSON.stringify({
       model: PHOTO_DESCRIBE_MODEL,
@@ -741,17 +743,18 @@ export async function describeProductImage(imageBase64: string): Promise<string>
   });
   if (!res.ok) throw new Error(`describeProductImage failed: ${res.status} ${await res.text()}`);
   const data = await res.json();
-  recordAiUsage('photo_description', PHOTO_DESCRIBE_MODEL, data);
+  recordAiUsage(opts.feature ?? 'photo_description', PHOTO_DESCRIBE_MODEL, data);
   return (data.choices[0]?.message?.content || '').trim();
 }
 
 /** Bettet einen Text in einen 1536-Dim-Vektor ein (text-embedding-3-small). */
-export async function embedText(text: string): Promise<number[]> {
+export async function embedText(text: string, opts: { feature?: string; signal?: AbortSignal } = {}): Promise<number[]> {
   const key = getApiKey();
   if (!key) throw new Error('No API key configured');
   if (!text || text.length === 0) throw new Error('embedText: empty text');
   const res = await fetch('https://api.openai.com/v1/embeddings', {
     method: 'POST',
+    signal: opts.signal,
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
     body: JSON.stringify({
       model: PHOTO_EMBED_MODEL,
@@ -761,7 +764,7 @@ export async function embedText(text: string): Promise<number[]> {
   });
   if (!res.ok) throw new Error(`embedText failed: ${res.status} ${await res.text()}`);
   const data = await res.json();
-  recordAiUsage('photo_embedding', PHOTO_EMBED_MODEL, data);
+  recordAiUsage(opts.feature ?? 'photo_embedding', PHOTO_EMBED_MODEL, data);
   const vec: number[] | undefined = data.data?.[0]?.embedding;
   if (!Array.isArray(vec) || vec.length === 0) throw new Error('embedText: no embedding in response');
   return vec;

@@ -18,6 +18,7 @@ const LABELS: Record<string, string> = {
   photo_description: 'Photo description (duplicate check)',
   photo_embedding: 'Photo embedding (duplicate check)',
   duplicate_pairwise: 'Duplicate scan — photo comparison',
+  photo_search_description: 'Search by Photo — photo description', photo_search_embedding: 'Search by Photo — embedding',
   offer_text: 'Offer text', price_suggest: 'Price suggestion', report_summary: 'Report summary',
   insight_alerts: 'Insight alerts', message: 'Customer message', assistant: 'Assistant', text: 'Other text',
 };

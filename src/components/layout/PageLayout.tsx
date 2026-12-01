@@ -16,11 +16,13 @@ interface PageLayoutProps {
    * Liste gefiltert ist (auch nach „Back"), und bietet ein „×" zum Löschen.
    */
   searchValue?: string;
+  /** v0.8.119 — ein Bedienelement direkt neben der Suchleiste (z. B. „Search by Photo" in Collections). */
+  searchAddon?: ReactNode;
 }
 
 export function PageLayout({
   children, title, subtitle, actions,
-  showSearch = false, onSearch, searchPlaceholder = 'Search...', searchValue,
+  showSearch = false, onSearch, searchPlaceholder = 'Search...', searchValue, searchAddon,
 }: PageLayoutProps) {
   // LIST NAVIGATION UX (v0.8.98) — Scroll-Position je Verlaufsschritt: zurück per „Back" an dieselbe Stelle, nach
   // normaler Navigation oben. Solange die Wiederherstellung wartet, bleibt der Inhalt unsichtbar (kein Sprung).
@@ -41,7 +43,8 @@ export function PageLayout({
       >
         <div style={{ padding: '24px 48px' }}>
           {showSearch && (
-            <div style={{ marginBottom: 20, maxWidth: 480 }}>
+            <div className="flex items-center gap-3" style={{ marginBottom: 20 }}>
+            <div style={{ maxWidth: 480, flex: '1 1 480px' }}>
               <div className="relative">
                 <Search
                   size={15}
@@ -71,6 +74,8 @@ export function PageLayout({
                   <SearchClearButton onClear={() => { onSearch?.(''); inputRef.current?.focus(); }} />
                 )}
               </div>
+            </div>
+            {searchAddon}
             </div>
           )}
 

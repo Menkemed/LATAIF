@@ -53,6 +53,9 @@ import { sessionTenantId } from '@/core/data/shared-read';
 import { lotAggregatesFor } from '@/core/data/domain-reads';
 import { useSharedRead } from '@/core/data/shared-read';
 import { useAiIdentifyGate } from '@/core/ai/ai-availability';
+import { PhotoSearchModal } from '@/components/products/PhotoSearchModal';
+
+import { Camera } from 'lucide-react';
 import { productDisplayName, productDisplayLines, nameFromAttributes, brandModelHidden } from '@/core/products/display-name';
 import { StonesEditor } from '@/components/products/StonesEditor';
 import { mergeAiAttributes } from '@/core/products/stones';
@@ -241,6 +244,9 @@ export function WatchList() {
   // Link-Sperre wie beim Löschen). Markierte Produkte → Batch-Druck (gerade Anzahl).
   const [printMode, setPrintMode] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
+  // v0.8.119 — Search by Photo: nur am Primary (die Artikel-Embeddings liegen nur dort; PC2 erhält die Liste ohne Vektor).
+  const [photoSearchOpen, setPhotoSearchOpen] = useState(false);
+  const photoSearchClient = primaryOnlyLocked();
   const [printSelectedIds, setPrintSelectedIds] = useState<Set<string>>(new Set());
   const [showBulkPrint, setShowBulkPrint] = useState(false);
   const [bulkPrinter, setBulkPrinter] = useState(getTagPrinterName());
@@ -650,6 +656,13 @@ export function WatchList() {
             : `${shown.records} product${s(shown.records)} \u00b7 ${shown.units} item${s(shown.units)} \u00b7 ${fmt(owned.cost)} BHD stock value`
       }
       showSearch onSearch={setSearchQuery} searchValue={searchQuery} searchPlaceholder="Search by brand, name, SKU..."
+      searchAddon={
+        <Button variant="ghost" data-photo-search-open disabled={photoSearchClient}
+          title={photoSearchClient ? primaryOnlyText('Search by Photo') : 'Find similar items from a customer photo'}
+          onClick={() => setPhotoSearchOpen(true)}>
+          <Camera size={14} /> Search by Photo
+        </Button>
+      }
       actions={
         <div className="flex items-center gap-2" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {printMode ? (
@@ -1404,6 +1417,7 @@ export function WatchList() {
           selektierbar. */}
       <ProductPriceModal productId={preisArtikelId} onClose={() => setPreisArtikelId(null)} />
 
+      <PhotoSearchModal open={photoSearchOpen} onClose={() => setPhotoSearchOpen(false)} products={products} categories={categories} />
       <StockCheckInventoryModal
         open={inventoryOpen}
         onClose={() => setInventoryOpen(false)}
