@@ -3456,6 +3456,38 @@ pub fn run() {
             // ausfuehren koennte. Bereit ist sie damit noch nicht — das meldet der Renderer selbst.
             bridge::install(bridge::Bridge::new(Box::new(WindowSink { app: app.handle().clone() })));
 
+            // P1 — Restlücke Umzug: ein geplanter Umzug läuft gleich (vor der Wartungsprüfung im aufgelösten
+            // Ordner). Quelle als „App aktiv" belegen und in Quelle + Ziel die Wartungssperre prüfen; die
+            // Belegung hält bis nach dem Umzug (`move_guard` wird vor der normalen Datenordner-Sperre freigegeben).
+            let move_guard = match data_root_move::read_intent(&locator_dir) {
+                None => None,
+                Some(intent) => match maintenance_lock::guard_pending_move(
+                    std::path::Path::new(&intent.source_root),
+                    std::path::Path::new(&intent.target_root),
+                    instance_lock::RELAUNCH_WAIT,
+                    instance_lock::RETRY_STEP,
+                ) {
+                    Ok(g) => g,
+                    Err(maintenance_lock::MoveGuardBlock::Maintenance(d)) => {
+                        eprintln!("[maintenance-lock] pending data move blocked by maintenance lock ({d}) — not starting");
+                        show_fatal_box("LATAIF — data maintenance", maintenance_lock::BLOCKING_MESSAGE);
+                        app.handle().cleanup_before_exit();
+                        std::process::exit(1);
+                    }
+                    Err(maintenance_lock::MoveGuardBlock::Held) => {
+                        eprintln!("[data-root-lock] pending data move: source held by another process — not starting");
+                        show_fatal_box("LATAIF — data folder in use", maintenance_lock::ACTIVE_HELD_MESSAGE);
+                        app.handle().cleanup_before_exit();
+                        std::process::exit(1);
+                    }
+                    Err(maintenance_lock::MoveGuardBlock::Io(e)) => {
+                        eprintln!("[data-root-lock] pending data move: lock could not be set up ({e}) — not starting");
+                        show_fatal_box("LATAIF — start-up safety lock", &lock_setup_failed_message(&e));
+                        app.handle().cleanup_before_exit();
+                        std::process::exit(1);
+                    }
+                },
+            };
             let root = match data_root_move::resolve_with_pending_move(&locator_dir) {
                 Ok((r, outcome)) => {
                     if outcome != data_root_move::MoveOutcome::None {
@@ -3485,6 +3517,7 @@ pub fn run() {
             // P1-WARTUNG — ZUERST den Datenordner als „App aktiv" exklusiv belegen (bis Prozessende, Absturz gibt ihn
             // frei), DANN die Wartungssperre prüfen. Ein Wartungswerkzeug legt seine Sperre an und prüft danach diese
             // Datei — so sieht bei jedem gleichzeitigen Start mindestens eine Seite die andere (maintenance_lock.rs).
+            drop(move_guard); // eigene Umzugs-Belegung der Quelle zuerst lösen (sonst sperrt sie die Quelle gegen uns selbst)
             match maintenance_lock::hold_active(root.path(), instance_lock::RELAUNCH_WAIT, instance_lock::RETRY_STEP) {
                 Ok(l) => {
                     app.manage(DataRootLockState(l));

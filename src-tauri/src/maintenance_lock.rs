@@ -85,6 +85,46 @@ pub fn hold_active(
     }
 }
 
+/// P1 (Restlücke Umzug) — Ein in der App geplanter Datenordner-Umzug läuft beim nächsten Start in
+/// `data_root_move::resolve_with_pending_move`, also VOR der Wartungsprüfung im aufgelösten Datenordner. Darum
+/// vorher: den QUELL-Ordner als „App aktiv" belegen (für die Dauer des Umzugs) und in Quelle UND Ziel die
+/// Wartungssperre prüfen. Gleiche Reihenfolge wie beim normalen Start (erst belegen, dann prüfen).
+#[derive(Debug, PartialEq, Eq)]
+pub enum MoveGuardBlock {
+    /// In Quelle oder Ziel liegt eine Wartungssperre.
+    Maintenance(String),
+    /// Der Quell-Ordner wird von einem anderen Prozess gehalten.
+    Held,
+    /// Belegen technisch nicht möglich (fail-closed).
+    Io(String),
+}
+
+pub fn guard_pending_move(
+    source: &Path,
+    target: &Path,
+    wait: std::time::Duration,
+    step: std::time::Duration,
+) -> Result<Option<crate::instance_lock::InstanceLock>, MoveGuardBlock> {
+    use crate::instance_lock::LockError;
+    // Fehlt die Quelle, kann der Umzug nichts kopieren — er bricht selbst ab; nichts zu belegen.
+    let held = if source.is_dir() {
+        match hold_active(source, wait, step) {
+            Ok(l) => Some(l),
+            Err(LockError::HeldByAnotherProcess) => return Err(MoveGuardBlock::Held),
+            Err(LockError::Io(e)) => return Err(MoveGuardBlock::Io(e)),
+        }
+    } else {
+        None
+    };
+    for (seite, dir) in [("source", source), ("target", target)] {
+        if let MaintenanceState::Locked(d) = state(dir) {
+            // `state` meldet „fehlender Ordner" nie als gesperrt (NotFound) — nur echte Sperren/Fehler.
+            return Err(MoveGuardBlock::Maintenance(format!("{seite}: {d}")));
+        }
+    }
+    Ok(held)
+}
+
 /// Startabbruch: ein anderer Prozess hält den Datenordner.
 pub const ACTIVE_HELD_MESSAGE: &str = "This data folder is already in use by another LATAIF program (for example under another \
 Windows user) or a maintenance tool is checking it.\n\nClose the other program, or wait until the maintenance has finished, then start LATAIF again.";
@@ -178,6 +218,47 @@ mod tests {
         drop(first);
         assert!(std::fs::OpenOptions::new().read(true).write(true).open(d.join(ACTIVE_FILENAME)).is_ok());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pending_move_is_guarded_in_source_and_target_and_before_the_move_runs() {
+        use std::time::Duration;
+        let (z, s) = (Duration::ZERO, Duration::from_millis(10));
+        let src = tmp("mv-src");
+        let dst = tmp("mv-dst");
+        // frei: Quelle belegt (für die Dauer des Umzugs), Ziel ohne Sperre
+        let g = guard_pending_move(&src, &dst, z, s).expect("free").expect("source held");
+        #[cfg(windows)]
+        assert_eq!(std::fs::OpenOptions::new().read(true).write(true).open(src.join(ACTIVE_FILENAME)).unwrap_err().raw_os_error(), Some(32), "a tool sees the move");
+        drop(g);
+        // Wartungssperre in der Quelle oder im Ziel → kein Umzug, kein Start
+        std::fs::write(src.join(LOCK_FILENAME), r#"{"stand":"laeuft"}"#).unwrap();
+        assert_eq!(guard_pending_move(&src, &dst, z, s).unwrap_err(), MoveGuardBlock::Maintenance("source: stand=laeuft".into()));
+        std::fs::remove_file(src.join(LOCK_FILENAME)).unwrap();
+        std::fs::write(dst.join(LOCK_FILENAME), r#"{"stand":"einspielen"}"#).unwrap();
+        assert_eq!(guard_pending_move(&src, &dst, z, s).unwrap_err(), MoveGuardBlock::Maintenance("target: stand=einspielen".into()));
+        std::fs::remove_file(dst.join(LOCK_FILENAME)).unwrap();
+        // Quelle von einem anderen Halter belegt → kein Start
+        #[cfg(windows)]
+        {
+            let other = hold_active(&src, z, s).unwrap();
+            assert_eq!(guard_pending_move(&src, &dst, Duration::from_millis(60), s).unwrap_err(), MoveGuardBlock::Held);
+            drop(other);
+        }
+        // fehlendes Ziel (wird erst angelegt) und fehlende Quelle: kein Fehler, nichts angelegt
+        let missing = src.join("gibt-es-nicht");
+        assert!(guard_pending_move(&src, &missing, z, s).unwrap().is_some());
+        assert!(guard_pending_move(&missing, &dst, z, s).unwrap().is_none());
+        assert!(!missing.exists());
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
+        // Reihenfolge in lib.rs: Wächter VOR dem Umzug, freigegeben VOR der normalen Datenordner-Sperre
+        let lib = include_str!("lib.rs");
+        let guard = lib.find("maintenance_lock::guard_pending_move(").expect("guard");
+        let mv = lib.find("data_root_move::resolve_with_pending_move(&locator_dir)").unwrap();
+        let drop_at = lib.find("drop(move_guard);").expect("guard released");
+        let active = lib.find("maintenance_lock::hold_active(").unwrap();
+        assert!(guard < mv && mv < drop_at && drop_at < active);
     }
 
     #[test]

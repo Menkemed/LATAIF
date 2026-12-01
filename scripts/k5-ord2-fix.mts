@@ -52,6 +52,17 @@ const UNBEKANNT = args.filter((a) => a.startsWith('--') && a !== '--apply');
 if (!DB_PATH || UNBEKANNT.length) { console.error('Aufruf: node --experimental-strip-types scripts/k5-ord2-fix.mts <lataif.db> [--apply]'); process.exit(2); }
 if (!existsSync(DB_PATH)) { console.error(`Datei fehlt: ${DB_PATH}`); process.exit(2); }
 
+// P1 — gemeinsame Wartungssperre im Datenordner (nur mit --apply): erst sperren, dann prüfen, dass keine App ihn
+// hält. Jedes geordnete Ende gibt sie frei; ein harter Abbruch lässt sie liegen (die App startet dann nicht).
+if (APPLY) {
+  const { wartungBeginnen } = await import('./maint/datenordner-sperre.mjs');
+  const { dirname: dn, resolve: rs } = await import('node:path');
+  try {
+    const sperre = wartungBeginnen(dn(rs(DB_PATH)), { werkzeug: 'k5-ord2-fix', stand: 'apply' });
+    process.on('exit', () => { try { sperre.beenden(); } catch { /* */ } });
+  } catch (e) { console.error(`Abbruch: ${(e as Error).message}`); process.exit(2); }
+}
+
 // Die Sitzung des Owners am Primary — und, wie in der Produktion, ein eingerichteter Abgleich (Änderungsliste).
 const ACTOR = { branchId: 'branch-main', userId: 'user-owner' };
 const store = new Map<string, string>([

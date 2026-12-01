@@ -31,6 +31,17 @@ if (!DB) { console.error('Aufruf: node scripts/data-fix-v0897.mts <lataif.db> [-
 const UNBEKANNT = args.filter((a) => a.startsWith('--') && a !== '--apply' && !a.startsWith('--only='));
 if (UNBEKANNT.length) { console.error(`Unbekannte Schalter: ${UNBEKANNT.join(' ')} (die Einstände stehen fest im Skript)`); process.exit(2); }
 
+// P1 — gemeinsame Wartungssperre im Datenordner (nur mit --apply): erst sperren, dann prüfen, dass keine App ihn
+// hält. Jedes geordnete Ende gibt sie frei; ein harter Abbruch lässt sie liegen (die App startet dann nicht).
+if (APPLY) {
+  const { wartungBeginnen } = await import('./maint/datenordner-sperre.mjs');
+  const { dirname: dn, resolve: rs } = await import('node:path');
+  try {
+    const sperre = wartungBeginnen(dn(rs(DB)), { werkzeug: 'data-fix-v0897', stand: 'apply' });
+    process.on('exit', () => { try { sperre.beenden(); } catch { /* */ } });
+  } catch (e) { console.error(`Abbruch: ${(e as Error).message}`); process.exit(2); }
+}
+
 const NOW = new Date().toISOString();
 const ACTOR = 'user-owner';
 const S = JSON.stringify;

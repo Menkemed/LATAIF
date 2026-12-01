@@ -17,7 +17,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, copyFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { wartungBeginnen } from '../maint/datenordner-sperre.mjs';
 import {
   recordKey, replayChanges, liveRecords, buildCorrectiveBaselinePlan, compareFinalStates, maxId,
 } from '../../src/core/sync/d4-changelog.ts';
@@ -365,19 +366,25 @@ export function runMigration(args, deps = {}) {
     return { blocked: false, executed: false, plan, mode: 'DRY-RUN', meta };
   }
 
-  // EXECUTE path: backup → write → verify
-  let backup;
+  // EXECUTE path: backup → write → verify — P1: unter der gemeinsamen Wartungssperre des Datenordners der Sync-DB
+  // (erst sperren, dann prüfen, dass keine App ihn hält). Ein harter Abbruch lässt die Sperre liegen.
+  let sperre;
+  let backup, executeResult, verify;
+  try { sperre = wartungBeginnen(dirname(resolve(args.syncDb)), { werkzeug: 'd4d-changelog-migrate', stand: 'execute' }); }
+  catch (e) { return { blocked: true, plan, mode: 'DRY-RUN', reason: 'maintenance lock → NO WRITE: ' + String(e.message || e) }; }
+  try {
   try {
     backup = backupDbs(args.syncDb, args.frontendDb, args.backupDir, gitHash);
   } catch (e) {
     return { blocked: true, plan, mode: 'DRY-RUN', reason: 'backup failed → NO WRITE: ' + String(e.message || e) };
   }
   meta.backup = backup;
-  const executeResult = executeMigration(args.syncDb, plan, { now });
-  const verify = verifyAfter(args.frontendDb, args.syncDb);
+  executeResult = executeMigration(args.syncDb, plan, { now });
+  verify = verifyAfter(args.frontendDb, args.syncDb);
   meta.mode = 'EXECUTE';
   meta.executeResult = executeResult;
   meta.verify = verify;
+  } finally { sperre.beenden(); }
   return { blocked: false, executed: true, plan, mode: 'EXECUTE', meta, backup, executeResult, verify };
 }
 

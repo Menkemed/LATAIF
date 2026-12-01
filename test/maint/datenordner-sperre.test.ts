@@ -159,6 +159,28 @@ async function main(): Promise<void> {
   ok(z3.code !== 0 && /LATAIF läuft/.test(z3.out?.abbruch ?? '') && !existsSync(join(box, 'bs3')), 'zurueckspielen bei laufender App: nichts angefasst');
   await app6.stop();
 
+  // ── 7 alle schreibenden Werkzeuge: Quelltext-Pin + Verweigerung bei laufender App ──
+  console.log('7 alle schreibenden Werkzeuge');
+  const repo = join(here, '..', '..');
+  const schreibend = ['scripts/maint/manuelle-sicherung.mjs', 'scripts/maint/embedding-f16.mjs', 'scripts/maint/changelog-schlankung.mjs',
+    'scripts/d4/d4d_changelog_migrate.mjs', 'scripts/data-fix-v0897.mts', 'scripts/k5-ord2-fix.mts'];
+  for (const f of schreibend) ok(/datenordner-sperre\.mjs/.test(readFileSync(join(repo, f), 'utf8')), `${f} nutzt die gemeinsame Sperre`);
+  // jedes Skript, das eine Datenbank schreibend öffnet, steht in der Liste (lesende Vergleichswerkzeuge ausgenommen)
+  const alle = (d: string): string[] => readdirSync(join(repo, d), { withFileTypes: true }).flatMap((e) => e.isDirectory() ? alle(`${d}/${e.name}`) : [`${d}/${e.name}`]);
+  const kandidaten = alle('scripts').filter((f) => /\.(mjs|mts|js|cjs|ts)$/.test(f) && f !== 'scripts/maint/datenordner-sperre.mjs')
+    .filter((f) => { const s = readFileSync(join(repo, f), 'utf8'); return /(UPDATE|INSERT INTO|DELETE FROM)\s/.test(s) && /DatabaseSync|sql\.js/.test(s); });
+  const ohne = kandidaten.filter((f) => !schreibend.includes(f));
+  ok(ohne.length === 0, `kein weiteres schreibendes DB-Werkzeug ohne Sperre (${ohne.join(', ') || 'keins'})`);
+  const D7 = datenordner('D7');
+  const app7 = await appHaelt(D7);
+  for (const [f, a] of [['scripts/data-fix-v0897.mts', [join(D7, 'lataif.db'), '--apply']], ['scripts/k5-ord2-fix.mts', [join(D7, 'lataif.db'), '--apply']]] as const) {
+    const r = spawnSync(process.execPath, [join(repo, f), ...a], { encoding: 'utf8' });
+    ok(r.status !== 0 && /LATAIF läuft/.test((r.stderr || '') + (r.stdout || '')) && !existsSync(join(D7, 'WARTUNG-LAEUFT.lock')), `${f} --apply bei laufender App verweigert, keine Sperre zurückgelassen`);
+  }
+  const D4D = await import(pathToFileURL(join(repo, 'scripts/d4/d4d_changelog_migrate.mjs')).href);
+  ok(typeof D4D.runMigration === 'function' || typeof D4D.parseArgs === 'function', 'd4d lädt');
+  await app7.stop();
+
   console.log(`\nDatenordner-Sperre: ${PASS} bestanden, ${FAIL} fehlgeschlagen`);
   if (FAIL) { for (const f of failures) console.log('  - ' + f); }
 }
