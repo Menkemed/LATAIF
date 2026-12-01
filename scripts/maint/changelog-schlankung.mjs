@@ -54,7 +54,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { planSide, reconcileSides, RULE_EMBEDDING, RULE_INLINE_FOTOS } from '../../src/core/sync/changelog-slim.ts';
 import { ownPushedCounts, provenOwnPrefix } from '../../src/core/sync/cursor-store.ts';
 import { describeEmbedding } from '../../src/core/audit/audit-value.ts';
-import { appHaeltDatenordner, prozessFelder } from './datenordner-sperre.mjs';
+import { appHaeltDatenordner, prozessFelder, umzugAnstehend } from './datenordner-sperre.mjs';
 
 const PRIMARY = 'lataif.db';
 const SERVER = 'lataif_sync_server.db';
@@ -116,7 +116,9 @@ function appMussZuSein(o) {
   // P1: zuerst die Datenordner-Sperre der App (LATAIF-AKTIV.lock, unabhängig von Prozessname/Benutzer), dann die Prozessliste.
   if (o.daten) {
     let st;
-    try { st = appHaeltDatenordner(resolve(o.daten)); } catch (e) { fail(e.message); }
+    let umzug;
+    try { umzug = umzugAnstehend(resolve(o.daten)); st = appHaeltDatenordner(resolve(o.daten)); } catch (e) { fail(e.message); }
+    if (umzug) fail(`Datenordner-Umzug steht an (${umzug}) — erst den Umzug abschließen (App starten)`);
     if (st === 'belegt') fail('LATAIF läuft mit diesem Datenordner (LATAIF-AKTIV.lock belegt) — erst schließen');
   }
   const app = laufendeApp(o['nur-pfad']);

@@ -181,6 +181,50 @@ async function main(): Promise<void> {
   ok(typeof D4D.runMigration === 'function' || typeof D4D.parseArgs === 'function', 'd4d lädt');
   await app7.stop();
 
+  // ── 8 Datenordner-Umzug: Quelle, Ziel und Zwischenablage gesperrt, solange die Absicht besteht (v0.8.119) ──
+  console.log('8 Umzug: Ziel dauerhaft geschützt, Konkurrenz Werkzeug ↔ Umzugsplanung');
+  const STEUER = join(box, 'steuer'); mkdirSync(STEUER);
+  process.env.LATAIF_UMZUG_STEUERORDNER = STEUER;
+  const Q8 = datenordner('Q8'); const Z8 = join(box, 'Z8'); mkdirSync(Z8); const ST8 = join(box, 'Z8.lataif-staging-x'); mkdirSync(ST8);
+  const absicht = join(STEUER, 'data-move-intent.json');
+  writeFileSync(absicht, JSON.stringify({ schemaVersion: 1, sourceRoot: Q8, targetRoot: Z8 + '\\', stagingRoot: ST8, phase: 'prepared' }));
+  for (const [ordner, name] of [[Q8, 'Quelle'], [Z8, 'Ziel'], [ST8, 'Zwischenablage']] as const) {
+    let m = ''; try { S.wartungBeginnen(ordner, { werkzeug: 'probe', stand: 'x' }); } catch (e: any) { m = e.message; }
+    ok(/Umzug steht an/.test(m) && !existsSync(join(ordner, 'WARTUNG-LAEUFT.lock')), `${name} eines anstehenden Umzugs: verweigert, keine Sperre (${m.slice(0, 60)})`);
+  }
+  const unbeteiligt = datenordner('U8');
+  const hu = S.wartungBeginnen(unbeteiligt, { werkzeug: 'probe', stand: 'x' }); hu.beenden();
+  ok(true, 'unbeteiligter Ordner: Wartung möglich');
+  writeFileSync(absicht, '{kaputt');
+  let mk = ''; try { S.wartungBeginnen(unbeteiligt, { werkzeug: 'probe', stand: 'x' }); } catch (e: any) { mk = e.message; }
+  ok(/nicht lesbar/.test(mk) && !existsSync(join(unbeteiligt, 'WARTUNG-LAEUFT.lock')), 'unlesbare Umzugsabsicht: fail-closed');
+  const rz = spawnSync(process.execPath, [MS, 'zurueckspielen', '--sicherung', join(E, name), '--ziel', Z8, '--beiseite', join(box, 'bs8'), '--bestaetigen', name, '--nur-pfad', join(box, 'x', 'lataif.exe')], { encoding: 'utf8', env: { ...process.env } });
+  ok(rz.status !== 0 && !existsSync(join(box, 'bs8')), 'zurueckspielen in ein Umzugsziel: verweigert, nichts angefasst');
+  rmSync(absicht);
+  // Konkurrenz: Werkzeug legt die Sperre im Ziel an, während die App den Umzug plant und das Ziel prüft (Rust-Wächter
+  // = `state(Ziel)` nach dem Schreiben der Absicht). Nie dürfen Werkzeug UND Umzug weiterlaufen.
+  let beide = 0, werkzeugGewann = 0, umzugGewann = 0;
+  for (let i = 0; i < 20; i++) {
+    const tor = join(box, `tor-${i}`);
+    const kind = spawn(process.execPath, ['--input-type=module', '-e', `const S = await import(${JSON.stringify(pathToFileURL(MOD).href)}); const fs = await import('node:fs');
+      while (!fs.existsSync(${JSON.stringify(tor)})) {}
+      try { const h = S.wartungBeginnen(${JSON.stringify(Z8)}, { werkzeug: 'probe', stand: 'laeuft' }); console.log('WEITER'); await new Promise((r) => setTimeout(r, 400)); h.beenden(); }
+      catch (e) { console.log('VERWEIGERT'); }`], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } });
+    let out = ''; kind.stdout!.on('data', (d) => { out += d; });
+    await sleep(150);
+    writeFileSync(tor, '1');
+    if (i % 2) await sleep(i % 4 === 1 ? 0 : 2);
+    writeFileSync(absicht, JSON.stringify({ sourceRoot: Q8, targetRoot: Z8, stagingRoot: ST8, phase: 'prepared' }));
+    const umzugWeiter = !existsSync(join(Z8, 'WARTUNG-LAEUFT.lock'));   // Wächter: Ziel ohne Sperre → Umzug läuft
+    await new Promise((r) => kind.once('exit', r));
+    const werkzeugWeiter = out.includes('WEITER');
+    if (werkzeugWeiter && umzugWeiter) beide++; else if (werkzeugWeiter) werkzeugGewann++; else umzugGewann++;
+    rmSync(absicht, { force: true });
+  }
+  console.log(`  Konkurrenz Umzug: Werkzeug ${werkzeugGewann}, Umzug ${umzugGewann}, beide ${beide}`);
+  ok(beide === 0, `20 gleichzeitige Versuche: nie Werkzeug und Umzug zugleich (Werkzeug ${werkzeugGewann}, Umzug ${umzugGewann}, beide ${beide})`);
+  delete process.env.LATAIF_UMZUG_STEUERORDNER;
+
   console.log(`\nDatenordner-Sperre: ${PASS} bestanden, ${FAIL} fehlgeschlagen`);
   if (FAIL) { for (const f of failures) console.log('  - ' + f); }
 }

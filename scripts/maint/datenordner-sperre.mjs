@@ -19,7 +19,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 export const SPERRE = 'WARTUNG-LAEUFT.lock';
@@ -29,6 +29,31 @@ export const STEUERDATEIEN = new Set([SPERRE, `${SPERRE}.tmp`, AKTIV]);
 
 export class SperrFehler extends Error {}
 const fehler = (m) => { throw new SperrFehler(m); };
+
+/** Steuerordner, in denen die App eine Umzugsabsicht (`data-move-intent.json`) ablegt — Produktion, E2E, Test-Override. */
+function steuerordner() {
+  const ad = process.env.APPDATA;
+  const out = ad ? ['com.lataif.app', 'com.lataif.app.e2e', 'com.lataif.app.e2e.client'].map((n) => join(ad, n)) : [];
+  for (const d of String(process.env.LATAIF_UMZUG_STEUERORDNER || '').split(';').filter(Boolean)) out.push(d);
+  return out;
+}
+const norm = (p) => resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+/**
+ * P1 (v0.8.119) — Steht ein Datenordner-Umzug an, der diesen Ordner als Quelle, Ziel oder Zwischenablage nennt?
+ * Das Ziel trägt während des Umzugs keine Sperrdatei (der Umzug verlangt ein leeres Ziel). Geschützt wird es über die
+ * Absicht: vom Planen bis zum Abschluss verweigert jedes Werkzeug diese Ordner. Unlesbare Absicht → Fehler (fail-closed).
+ */
+export function umzugAnstehend(daten) {
+  const ich = norm(daten);
+  for (const d of steuerordner()) {
+    const f = join(d, 'data-move-intent.json');
+    if (!existsSync(f)) continue;
+    let i;
+    try { i = JSON.parse(readFileSync(f, 'utf8')); } catch { fehler(`Umzugsabsicht nicht lesbar (${f}) — aus Sicherheit Abbruch`); }
+    for (const k of ['sourceRoot', 'targetRoot', 'stagingRoot']) if (i?.[k] && norm(i[k]) === ich) return `${k} (${i.phase ?? '?'})`;
+  }
+  return null;
+}
 
 /** Hält eine laufende App den Datenordner? 'frei' | 'belegt'. Unklarer Zustand → Fehler (fail-closed). */
 export function appHaeltDatenordner(daten) {
@@ -124,6 +149,8 @@ export function wartungBeginnen(daten, inhalt, { laufendeApp = () => [], ueberne
     uebernommen = alt;
   }
   try {
+    const umzug = umzugAnstehend(daten);
+    if (umzug) fehler(`Datenordner-Umzug steht an (${umzug}) — erst den Umzug abschließen (App starten)`);
     if (appHaeltDatenordner(daten) === 'belegt') fehler('LATAIF läuft mit diesem Datenordner (LATAIF-AKTIV.lock belegt) — erst schließen');
     const app = laufendeApp();
     if (app.length) fehler(`App läuft (${app.join(', ')}) — erst schließen`);
@@ -145,6 +172,8 @@ export function wartungBeginnen(daten, inhalt, { laufendeApp = () => [], ueberne
 export function nichtsAktiv(daten, laufendeApp = () => []) {
   const s = sperreLesen(daten);
   if (s) fehler(`Wartungssperre liegt (${s.werkzeug ?? 'unbekannt'}, Stand ${s.stand ?? '?'})`);
+  const umzug = umzugAnstehend(daten);
+  if (umzug) fehler(`Datenordner-Umzug steht an (${umzug})`);
   if (appHaeltDatenordner(daten) === 'belegt') fehler('LATAIF läuft mit diesem Datenordner (LATAIF-AKTIV.lock belegt) — erst schließen');
   const app = laufendeApp();
   if (app.length) fehler(`App läuft (${app.join(', ')}) — erst schließen`);

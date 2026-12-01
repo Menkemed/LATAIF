@@ -69,3 +69,14 @@ Schließt die oben genannte Lücke und sichert alle datenbankverändernden Wartu
   - liegt eine Wartungssperre, beendet sich die App sofort und die DB bleibt byte-gleich;
   - vier gleichzeitige Starts von App und Werkzeug: es läuft jeweils genau einer weiter;
   - Recovery: verwaiste Sperre → App startet nicht → das Werkzeug übernimmt und gibt frei → die App startet normal.
+
+### Nachtrag v0.8.119 (01.12.2026): Ziel während des gesamten Umzugs geschützt
+
+- **Bisher:** Die Quelle war während des Umzugs belegt (`guard_pending_move`). Das Ziel wurde nur einmal beim Start auf eine Wartungssperre geprüft.
+  - Eine Sperrdatei kann im Ziel nicht liegen, weil der Umzug ein leeres Ziel verlangt.
+- **Jetzt:** Jedes Werkzeug prüft nach dem Anlegen seiner Sperre die Umzugsabsicht (`data-move-intent.json` in `%APPDATA%\com.lataif.app*`, `umzugAnstehend`).
+  - Nennt sie den Ordner als **Quelle, Ziel oder Zwischenablage**, bricht das Werkzeug ab und nimmt seine Sperre wieder weg.
+  - Das gilt vom Planen des Umzugs bis zu seinem Abschluss.
+  - Eine unlesbare Absicht führt zum Abbruch (fail-closed).
+- **Gegenrichtung:** Eine Werkzeugsperre im Ziel blockiert den Umzug beim Start, wie bisher.
+- **Konkurrenztest** (`datenordner-sperre` Fall 8, 20 Durchläufe): Werkzeug 9×, Umzug 11×, **nie beide**. Gesamt 55/0.
