@@ -73,7 +73,12 @@ pub fn lock_path(dir: &Path) -> PathBuf {
 /// Ein Versuch, ohne Warten.
 pub fn try_acquire(dir: &Path) -> Result<InstanceLock, LockError> {
     std::fs::create_dir_all(dir).map_err(|e| LockError::Io(format!("{}: {e}", dir.display())))?;
-    let path = lock_path(dir);
+    try_acquire_file(lock_path(dir))
+}
+
+/// Eine bestimmte Sperrdatei exklusiv öffnen (Freigabemodus 0), ohne Warten. Der Ordner muss existieren —
+/// er wird hier bewusst NICHT angelegt (die Datenordner-Sperre darf nie einen fehlenden Datenordner erzeugen).
+pub fn try_acquire_file(path: PathBuf) -> Result<InstanceLock, LockError> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true).write(true).create(true);
     #[cfg(windows)]

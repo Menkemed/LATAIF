@@ -274,6 +274,9 @@ fn is_windows_reparse(_p: &Path) -> bool {
 fn excluded(name: &str) -> bool {
     EXCLUDED_EXACT.contains(&name)
         || RESERVED_CONTROL_FILES.contains(&name)
+        // P1: der Griff gehört dem laufenden Prozess, die Datei trägt keinen Inhalt — nie mitkopieren. NICHT in
+        // EXCLUDED_EXACT: dort gilt ein vorhandener Name als „Vorgang offen" und würde jeden Umzug sperren.
+        || name == crate::maintenance_lock::ACTIVE_FILENAME
         || EXCLUDED_PREFIX.iter().any(|p| name.starts_with(p))
 }
 

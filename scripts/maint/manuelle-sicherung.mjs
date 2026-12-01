@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { STEUERDATEIEN, SperrFehler, wartungBeginnen } from './datenordner-sperre.mjs';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{7,119}$/;
 const DB_FILES = ['lataif.db', 'lataif_sync_server.db'];
@@ -55,11 +56,13 @@ function args(argv) {
 
 const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
-/** Alle Dateien unter `root` (rekursiv, posix-relative Pfade). Verknüpfungen/Reparse-Punkte: Abbruch. */
-function walk(root) {
+/** Alle Dateien unter `root` (rekursiv, posix-relative Pfade). Verknüpfungen/Reparse-Punkte: Abbruch.
+ *  `live`: ein Datenordner — dessen Steuerdateien (Wartungs-/App-Sperre) gehören nie zum Inhalt. */
+function walk(root, live = false) {
   const out = [];
   const rec = (dir) => {
     for (const name of readdirSync(dir).sort()) {
+      if (live && dir === root && STEUERDATEIEN.has(name)) continue;
       const p = join(dir, name);
       const st = lstatSync(p);
       if (st.isSymbolicLink()) fail(`Verknüpfung in der Quelle (nicht unterstützt): ${relative(root, p)}`);
@@ -72,8 +75,8 @@ function walk(root) {
   return out;
 }
 
-function manifestOf(root) {
-  return walk(root).map((file) => {
+function manifestOf(root, live = false) {
+  return walk(root, live).map((file) => {
     const p = join(root, ...file.split('/'));
     return { file, bytes: statSync(p).size, sha256: sha256(p) };
   });
@@ -152,12 +155,17 @@ function sichern(o) {
   const locator = o.locator ? resolve(o.locator) : null;
   if (locator && !existsSync(locator)) fail(`Locator fehlt: ${locator}`);
 
-  const app = laufendeApp(o['nur-pfad']);
-  if (app.length) fail(`App läuft noch (${app.join(', ')}) — erst schließen`);
+  // P1: Wartungssperre (die App startet währenddessen nicht) — erst sperren, dann prüfen, dass keine App läuft.
+  const sperre = wartungBeginnen(quelle, { werkzeug: 'manuelle-sicherung/sichern', stand: 'sichern', schreibtDaten: false, name },
+    { laufendeApp: () => laufendeApp(o['nur-pfad']) });
+  try { return sichernGesperrt(o, name, quelle, ziele, locator); } finally { sperre.beenden(); }   // schreibt nie in den Datenordner
+}
+
+function sichernGesperrt(o, name, quelle, ziele, locator) {
   const ruhe = Number(o['ruhe-sekunden'] ?? 60);
-  const m1 = manifestOf(quelle);
+  const m1 = manifestOf(quelle, true);
   sleep(ruhe);
-  const m2 = manifestOf(quelle);
+  const m2 = manifestOf(quelle, true);
   if (key(m1) !== key(m2)) fail(`Quelle nicht ruhig (in ${ruhe} s verändert) — Abbruch`);
   if (laufendeApp(o['nur-pfad']).length) fail('App wurde gestartet — Abbruch');
 
@@ -193,7 +201,7 @@ function sichern(o) {
     renameSync(tmp, join(z, name));
     ergebnis.push({ ziel: join(z, name), dateien: gelesen.length, ok: true });
   }
-  const m3 = manifestOf(quelle);
+  const m3 = manifestOf(quelle, true);
   if (key(m3) !== key(m2)) fail('Quelle hat sich während der Sicherung verändert — Sicherungen nicht verwenden');
   return { ok: true, name, dateien: manifest.anzahl, medien: manifest.medien, bytes: manifest.bytes, integritaet: ic, ziele: ergebnis };
 }
@@ -229,13 +237,28 @@ function zurueckspielen(o) {
   if (!existsSync(ziel) || !statSync(ziel).isDirectory()) fail(`Datenordner fehlt: ${ziel}`);
   if (existsSync(beiseite)) fail(`--beiseite existiert bereits, wird nicht überschrieben: ${beiseite}`);
   if (innerhalb(beiseite, ziel) || innerhalb(dir, ziel)) fail('Ordner überlappen');
-  const app = laufendeApp(o['nur-pfad']);
-  if (app.length) fail(`App läuft noch (${app.join(', ')}) — erst schließen`);
+  // P1: Wartungssperre. Das Zurückspielen eines geprüften Satzes ist der Rückweg JEDER abgebrochenen Wartung: es darf
+  // jede VERWAISTE Sperre übernehmen (deren Prozess nicht mehr lebt; ältere Sperren ohne pid ebenso) — am Ende ist der
+  // Datenordner exakt die bestätigte Sicherung. Eine Sperre eines lebenden Laufs nie. Bricht es nach dem Leeren ab,
+  // bleibt die Sperre liegen (halber Datenordner, die App startet nicht) — erneut zurückspielen.
+  const sperre = wartungBeginnen(ziel, { werkzeug: 'manuelle-sicherung/zurueckspielen', stand: 'beiseite', sicherung: p.name },
+    { laufendeApp: () => laufendeApp(o['nur-pfad']), uebernehmen: () => true, auchOhnePid: true });
+  let geleert = false;
+  try {
+    const r = zurueckspielenGesperrt(dir, ziel, beiseite, p, () => { geleert = true; sperre.setzen('einspielen'); });
+    sperre.beenden();
+    return { ...r, sperre: 'entfernt' };
+  } catch (e) {
+    if (!geleert) sperre.beenden();         // Datenordner unberührt → Sperre weg
+    throw e;                                // sonst bleibt sie: halber Datenordner, App startet nicht
+  }
+}
 
+function zurueckspielenGesperrt(dir, ziel, beiseite, p, vorLeeren) {
   // 1) heutigen Stand vollständig beiseite legen und prüfen. `--beiseite` wird IMMER angelegt — auch wenn der
   //    Datenordner leer ist (z. B. Wiederherstellung auf einen neuen Rechner). Vorher entstand er erst mit der ersten
   //    kopierten Datei; bei einem leeren Ziel fehlte er, und die Prüfung brach mit ENOENT ab (nichts zurückgespielt).
-  const heute = manifestOf(ziel);
+  const heute = manifestOf(ziel, true);
   mkdirSync(beiseite, { recursive: true });
   for (const e of heute) {
     const dst = join(beiseite, ...e.file.split('/'));
@@ -244,14 +267,16 @@ function zurueckspielen(o) {
   }
   if (key(manifestOf(beiseite)) !== key(heute)) fail('Beiseite-Kopie weicht ab — nichts zurückgespielt');
   // 2) Datenordner leeren (der Inhalt liegt geprüft in --beiseite) und die Sicherung einspielen
-  for (const name of readdirSync(ziel)) rmSync(join(ziel, name), { recursive: true, force: true });
+  vorLeeren();
+  for (const name of readdirSync(ziel)) if (!STEUERDATEIEN.has(name)) rmSync(join(ziel, name), { recursive: true, force: true });
   const manifest = JSON.parse(readFileSync(join(dir, 'MANIFEST-sha256.json'), 'utf8'));
+  manifest.dateien = manifest.dateien.filter((e) => !STEUERDATEIEN.has(e.file));   // eine mitgesicherte alte Sperre nie einspielen
   for (const e of manifest.dateien) {
     const dst = join(ziel, ...e.file.split('/'));
     mkdirSync(dirname(dst), { recursive: true });
     copyFileSync(join(dir, 'Data', ...e.file.split('/')), dst, constants.COPYFILE_EXCL);
   }
-  const nachher = manifestOf(ziel);
+  const nachher = manifestOf(ziel, true);
   if (key(nachher) !== key(manifest.dateien)) fail('Datenordner weicht nach dem Einspielen ab — Inhalt von --beiseite zurücklegen');
   return { ok: true, name: p.name, dateien: nachher.length, beiseite, beiseiteDateien: heute.length, zielWarLeer: heute.length === 0, hinweis: 'Locator wurde nicht angefasst' };
 }
@@ -263,6 +288,6 @@ try {
   console.log(JSON.stringify(r, null, 1));
   process.exit(r.ok ? 0 : 2);
 } catch (e) {
-  console.error(JSON.stringify({ ok: false, abbruch: e instanceof Abbruch ? e.message : String(e?.stack ?? e) }, null, 1));
+  console.error(JSON.stringify({ ok: false, abbruch: e instanceof Abbruch || e instanceof SperrFehler ? e.message : String(e?.stack ?? e) }, null, 1));
   process.exit(1);
 }

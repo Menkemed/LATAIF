@@ -54,6 +54,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { planSide, reconcileSides, RULE_EMBEDDING, RULE_INLINE_FOTOS } from '../../src/core/sync/changelog-slim.ts';
 import { ownPushedCounts, provenOwnPrefix } from '../../src/core/sync/cursor-store.ts';
 import { describeEmbedding } from '../../src/core/audit/audit-value.ts';
+import { appHaeltDatenordner, prozessFelder } from './datenordner-sperre.mjs';
 
 const PRIMARY = 'lataif.db';
 const SERVER = 'lataif_sync_server.db';
@@ -112,6 +113,12 @@ function laufendeApp(nurPfad) {
   return pfade.filter((p) => resolve(p).toLowerCase() === want);
 }
 function appMussZuSein(o) {
+  // P1: zuerst die Datenordner-Sperre der App (LATAIF-AKTIV.lock, unabhängig von Prozessname/Benutzer), dann die Prozessliste.
+  if (o.daten) {
+    let st;
+    try { st = appHaeltDatenordner(resolve(o.daten)); } catch (e) { fail(e.message); }
+    if (st === 'belegt') fail('LATAIF läuft mit diesem Datenordner (LATAIF-AKTIV.lock belegt) — erst schließen');
+  }
   const app = laufendeApp(o['nur-pfad']);
   if (app.length) fail(`App läuft (${app.join(', ')}) — erst schließen. Ohne App schreiben auch PC2 und Handy nicht.`);
 }
@@ -172,6 +179,7 @@ function sperreLesen(daten) {
 }
 function sperreAnlegen(daten, inhalt) {
   let fd;
+  inhalt = { ...inhalt, ...prozessFelder() };   // P1: pid/Startzeit/Rechner — als verwaist beurteilbar
   try { fd = openSync(join(daten, SPERRE), 'wx'); } catch (e) {
     if (e.code === 'EEXIST') fail('Wartungssperre liegt schon (laufender oder abgebrochener Lauf) — „fortsetzen" oder „freigeben"');
     throw e;
@@ -182,7 +190,7 @@ function sperreAnlegen(daten, inhalt) {
 function sperreSetzen(daten, inhalt) {
   const p = join(daten, SPERRE);
   const tmp = `${p}.tmp`;
-  writeFileSync(tmp, JSON.stringify(inhalt));
+  writeFileSync(tmp, JSON.stringify({ ...inhalt, ...prozessFelder() }));
   const fd = openSync(tmp, 'r+'); fsyncSync(fd); closeSync(fd);
   renameSync(tmp, p);
 }
@@ -816,16 +824,28 @@ async function ausfuehren(o) {
   } finally { dbs?.close(); }
 }
 
+/** P1: übernimmt die liegende Sperre für diesen Prozess; scheitert die Fortsetzung, steht danach wieder exakt die
+ *  vorherige Sperrdatei da (eine Verweigerung verändert den Datenordner nicht). */
 async function fortsetzen(o) {
   const daten = resolve(o.daten ?? fail('--daten fehlt'));
-  appMussZuSein(o);
+  const p = join(daten, SPERRE);
+  const roh = existsSync(p) ? readFileSync(p) : null;
+  try { return await fortsetzenInnen(o, daten); } catch (e) {
+    if (roh && existsSync(p)) { writeFileSync(`${p}.tmp`, roh); renameSync(`${p}.tmp`, p); }
+    throw e;
+  }
+}
+
+async function fortsetzenInnen(o, daten) {
   const offen = offenesJournal(daten) ?? fail('kein offener Lauf');
   const j = offen.inhalt;
   const a = aufgabeDesJournals(j);
   for (const x of unsauber(daten)) fail(x);
   // Sofort (wieder) sperren — fehlte die Sperre, könnte inzwischen jemand gestartet haben; die Nachweise unten
-  // erkennen jedes Schreiben, die Sperre verhindert jedes weitere.
+  // erkennen jedes Schreiben, die Sperre verhindert jedes weitere. P1: ERST sperren, DANN die App prüfen.
   if (!sperreLesen(daten)) sperreAnlegen(daten, { werkzeug: 'changelog-schlankung/2', aufgabe: a.id, stand: 'laeuft', angelegt: new Date().toISOString(), journal: basename(offen.datei) });
+  else sperreSetzen(daten, sperreLesen(daten));   // die liegende Sperre gehört ab jetzt diesem (lebenden) Prozess
+  appMussZuSein(o);
   // Die Sicherungen des Laufs müssen unversehrt den VORHER-Stand halten — sie sind der Rückweg.
   sicherungenHaltenVorher(j);
   for (const f of restKopien(daten)) rmSync(join(daten, f));     // eine nicht eingesetzte Kopie trägt nichts

@@ -18,6 +18,8 @@ mod maintenance_lock;
 
 /// Hält die Sperre für die ganze Lebensdauer des Prozesses (Windows gibt sie beim Prozessende frei).
 struct InstanceLockState(#[allow(dead_code)] instance_lock::InstanceLock);
+/// P1-WARTUNG — `LATAIF-AKTIV.lock` im Datenordner, exklusiv gehalten bis zum Prozessende.
+struct DataRootLockState(#[allow(dead_code)] instance_lock::InstanceLock);
 
 // MOBILE-04B2A5-H1 — test-only surface for the isolated E2E seed/verify tool. Compiled out entirely
 // unless the `e2e` feature is enabled (only the e2e example/harness turns it on); production builds
@@ -3479,6 +3481,26 @@ pub fn run() {
                 eprintln!("[data-root] {msg}");
                 show_fatal_data_root_error(&msg);
                 return Err(msg.into());
+            }
+            // P1-WARTUNG — ZUERST den Datenordner als „App aktiv" exklusiv belegen (bis Prozessende, Absturz gibt ihn
+            // frei), DANN die Wartungssperre prüfen. Ein Wartungswerkzeug legt seine Sperre an und prüft danach diese
+            // Datei — so sieht bei jedem gleichzeitigen Start mindestens eine Seite die andere (maintenance_lock.rs).
+            match maintenance_lock::hold_active(root.path(), instance_lock::RELAUNCH_WAIT, instance_lock::RETRY_STEP) {
+                Ok(l) => {
+                    app.manage(DataRootLockState(l));
+                }
+                Err(instance_lock::LockError::HeldByAnotherProcess) => {
+                    eprintln!("[data-root-lock] data folder held by another process — not starting");
+                    show_fatal_box("LATAIF — data folder in use", maintenance_lock::ACTIVE_HELD_MESSAGE);
+                    app.handle().cleanup_before_exit();
+                    std::process::exit(1);
+                }
+                Err(instance_lock::LockError::Io(e)) => {
+                    eprintln!("[data-root-lock] data folder lock could not be set up ({e}) — not starting");
+                    show_fatal_box("LATAIF — start-up safety lock", &lock_setup_failed_message(&e));
+                    app.handle().cleanup_before_exit();
+                    std::process::exit(1);
+                }
             }
             // A2-WARTUNG — eine laufende oder abgebrochene OFFLINE-Wartung (Sperrdatei im Datenordner, siehe
             // maintenance_lock.rs) hält den ganzen Start an: kein Aufräumen, keine Recovery, kein Restore/Backup,

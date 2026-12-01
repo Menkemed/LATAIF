@@ -47,6 +47,48 @@ pub fn state(data_root: &Path) -> MaintenanceState {
     }
 }
 
+// ── P1-WARTUNG (01.12.2026) — Datenordner-Sperre „App aktiv" ───────────────────────────────────────────
+// Die Gegenrichtung zur Startsperre oben: Solange eine LATAIF-App mit diesem Datenordner arbeitet, hält sie
+// `LATAIF-AKTIV.lock` im Datenordner EXKLUSIV offen (Freigabemodus 0, wie instance_lock.rs). Jedes Wartungs-
+// werkzeug (scripts/maint/datenordner-sperre.mjs) versucht die Datei zu öffnen — scheitert das mit einer
+// Freigabeverletzung, läuft eine App und das Werkzeug bricht ab. Windows gibt den Griff mit dem Prozessende
+// frei, auch nach einem Absturz: eine liegengebliebene Datei ohne Prozess sperrt nichts (keine verwaiste Sperre).
+//
+// Anders als die Instanzsperre (lokales AppData je Windows-Benutzer) sitzt diese im DATENORDNER — sie gilt also
+// auch für einen zweiten Windows-Benutzer auf demselben Datenordner und unabhängig vom Prozessnamen.
+//
+// Reihenfolge beim Start (lib.rs): ZUERST diese Sperre nehmen, DANN die Wartungssperre prüfen. Das Werkzeug macht
+// es umgekehrt: ZUERST `WARTUNG-LAEUFT.lock` exklusiv anlegen, DANN diese Datei prüfen. Bei jedem zeitlichen
+// Ineinander sieht mindestens eine Seite die andere — App und Wartung können nie gleichzeitig weiterlaufen.
+// Umzug und Sicherung tragen die Datei nicht mit (data_root_move.rs `excluded`, manuelle-sicherung.mjs).
+
+/// Name der „App aktiv"-Sperrdatei im Datenordner.
+pub const ACTIVE_FILENAME: &str = "LATAIF-AKTIV.lock";
+
+/// Die Datenordner-Sperre nehmen; wartet bis `wait`, solange ein anderer Prozess sie hält (Neustart, oder ein
+/// Werkzeug prüft gerade für einen Augenblick). Ein technischer Fehler wird sofort gemeldet (fail-closed).
+pub fn hold_active(
+    data_root: &Path,
+    wait: std::time::Duration,
+    step: std::time::Duration,
+) -> Result<crate::instance_lock::InstanceLock, crate::instance_lock::LockError> {
+    use crate::instance_lock::{try_acquire_file, LockError};
+    if !data_root.is_dir() {
+        return Err(LockError::Io("data folder missing".into()));
+    }
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match try_acquire_file(data_root.join(ACTIVE_FILENAME)) {
+            Err(LockError::HeldByAnotherProcess) if std::time::Instant::now() < deadline => std::thread::sleep(step),
+            other => return other,
+        }
+    }
+}
+
+/// Startabbruch: ein anderer Prozess hält den Datenordner.
+pub const ACTIVE_HELD_MESSAGE: &str = "This data folder is already in use by another LATAIF program (for example under another \
+Windows user) or a maintenance tool is checking it.\n\nClose the other program, or wait until the maintenance has finished, then start LATAIF again.";
+
 /// Der Satz für den Menschen (Startabbruch).
 pub const BLOCKING_MESSAGE: &str = "A data maintenance run on this computer is in progress or was interrupted.\n\n\
 LATAIF does not start until it is finished, so that no window, phone or second PC can work on half-maintained data.\n\n\
@@ -112,5 +154,39 @@ mod tests {
         }
         let root = src.find("data_root_move::resolve_with_pending_move(&locator_dir)").expect("data root resolution");
         assert!(root < lock, "the lock lives in the resolved data root");
+        // P1: die „App aktiv"-Sperre wird VOR der Prüfung der Wartungssperre genommen (Gegenstück zum Werkzeug).
+        let active = src.find("maintenance_lock::hold_active(").expect("lib.rs takes the data-folder lock");
+        assert!(root < active && active < lock, "active lock: after root resolution, before the maintenance check");
+        assert!(src.contains("app.manage(DataRootLockState("), "held for the whole process lifetime");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn active_lock_is_exclusive_released_on_drop_and_a_leftover_file_locks_nothing() {
+        use std::time::Duration;
+        let d = tmp("active");
+        // liegengebliebene Datei ohne Prozess (z. B. nach Absturz) → sperrt nicht
+        std::fs::write(d.join(ACTIVE_FILENAME), "").unwrap();
+        let first = hold_active(&d, Duration::ZERO, Duration::from_millis(10)).expect("free");
+        // Ein Werkzeug sieht die Sperre: normales Öffnen scheitert mit Freigabeverletzung (32)
+        let probe = std::fs::OpenOptions::new().read(true).write(true).open(d.join(ACTIVE_FILENAME));
+        assert_eq!(probe.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(
+            hold_active(&d, Duration::from_millis(100), Duration::from_millis(20)).unwrap_err(),
+            crate::instance_lock::LockError::HeldByAnotherProcess
+        );
+        drop(first);
+        assert!(std::fs::OpenOptions::new().read(true).write(true).open(d.join(ACTIVE_FILENAME)).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn active_lock_never_creates_a_missing_data_folder() {
+        let d = tmp("missing").join("nicht-da");
+        assert!(matches!(
+            hold_active(&d, std::time::Duration::ZERO, std::time::Duration::from_millis(10)),
+            Err(crate::instance_lock::LockError::Io(_))
+        ));
+        assert!(!d.exists());
     }
 }

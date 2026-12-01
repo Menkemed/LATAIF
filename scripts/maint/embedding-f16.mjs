@@ -27,6 +27,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, resolve } from 'node:path';
 import { decodeEmbedding, encodeEmbedding, embeddingFormat } from '../../src/core/ai/embedding-codec.ts';
+import { wartungBeginnen } from './datenordner-sperre.mjs';
 
 export const WERKZEUG_VERSION = 'embedding-f16 2 (LATAIF v0.8.117)';
 const args = process.argv.slice(2);
@@ -35,7 +36,10 @@ const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : un
 const flag = (k) => args.includes(k);
 const file = opt('--db') ? resolve(opt('--db')) : null;
 const out = (o) => { console.log(JSON.stringify({ werkzeug: WERKZEUG_VERSION, ...o }, null, 1)); };
-const fail = (m, extra = {}) => { out({ ok: false, abbruch: m, ...extra }); process.exit(1); };
+// P1: die Wartungssperre (falls genommen) fällt bei jedem geordneten Abbruch weg — die Datenbank ist dann immer die
+// alte oder die neue vollständige Datei. Ein harter Absturz lässt sie liegen; der nächste Lauf übernimmt sie (verwaist).
+let sperre = null;
+const fail = (m, extra = {}) => { try { sperre?.beenden(); } catch { /* */ } out({ ok: false, abbruch: m, ...extra }); process.exit(1); };
 const absturz = (stufe) => { if (process.env.LATAIF_F16_ABSTURZ === stufe) process.exit(9); };
 
 if (!['pruefen', 'umstellen', 'zurueck'].includes(mode)) fail('Modus: pruefen | umstellen | zurueck');
@@ -83,6 +87,12 @@ if (mode === 'pruefen') {
   process.exit(0);
 }
 if (opt('--bestaetigen') !== basename(file)) fail(`--bestaetigen ${basename(file)} fehlt`);
+
+// ── 0 Wartungssperre im Datenordner der Datei: erst sperren, dann prüfen, dass keine App ihn hält ──
+try {
+  sperre = wartungBeginnen(dirname(file), { werkzeug: 'embedding-f16', stand: mode, datei: basename(file) },
+    { uebernehmen: (alt) => alt?.werkzeug === 'embedding-f16' });
+} catch (e) { fail(String(e?.message || e)); }
 
 // ── 1 Arbeitskopie ──
 const arbeit = file + '.f16-arbeit';
@@ -160,6 +170,7 @@ if (shaSicherung !== shaOriginal) { rmSync(arbeit, { force: true }); fail('SICHE
 absturz('gesichert');
 renameSync(arbeit, file);
 try { const fd = openSync(dirname(file), 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } } catch { /* Windows: Ordner-fsync nicht möglich; rename ist dort atomar */ }
+sperre.beenden(); sperre = null;
 out({
   ok: true, modus: mode, datei: basename(file), geaendert, maxAbweichung: maxFehler, ms: Date.now() - t0,
   integritaet: integ, andereDatenGleich: true, vektorenGleich: true, vorher, nachher,
