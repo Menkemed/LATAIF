@@ -115,3 +115,33 @@ Ziel: In Collections ein Kundenfoto hochladen und optisch ähnliche vorhandene U
 - **Tests:**
   - `test/ai-opt/photo-search.test.ts` 26/0, KI gestubbt;
   - E2E `ai-opt-ui` Block P4, simulierte KI.
+
+## Nachtrag v0.8.119: Search by Photo am PC2 (Owner-Freigabe 01.12.2026)
+
+Der Abschnitt „PC2: Knopf gesperrt“ oben ist überholt. Der PC2 hat jetzt dieselbe Bedienung, und die Suche läuft über den Primary.
+
+- **Fernweg** `products.by_photo.get`: eine Auskunft (`.get`) über `/api/command`, mit JWT-Anmeldung und 50-MB-Grenze aller `/api`-Routen. Drei Aktionen:
+  - `start {searchId, image}` antwortet sofort.
+    - Die KI läuft am Primary im Hintergrund. So hält die Suche den gemeinsamen Leseabschnitt nicht Sekunden lang, und Buchungen warten nicht.
+    - Das Foto: nur JPEG/PNG/WebP als Data-URL, höchstens 8 Mio. Zeichen. Der PC2 verkleinert vorher auf ≤ 1.600 px.
+  - `status {searchId}` liefert den Fortschritt, am Ende das Ergebnis. Danach ist der Auftrag vergessen.
+  - `cancel {searchId}` bricht ab: Das AbortSignal reicht bis in die KI-Anfrage am Primary.
+- **Bindung:** Benutzer und Filiale kommen aus dem geprüften Token. Nur der Absender sieht und bricht seine Suche ab. Verglichen werden nur Artikel seiner Filiale.
+- **Grenzen:** unbekannte Aktion oder unbekanntes Feld wird abgewiesen, die Kennung muss eine UUID sein, eine Kennung gilt nur einmal.
+- **Eine Suche gleichzeitig am Primary** (`PHOTO_SEARCH_GATE`), gemeinsam für lokal und PC2. Eine zweite bekommt `PHOTO_SEARCH_BUSY`.
+- **Verfall:** Nicht abgeholte Aufträge verfallen nach 2 Minuten, laufende spätestens nach 5. Der PC2 bricht nach 3 Minuten mit einer klaren Meldung ab.
+- **Übertragung:**
+  - Hin geht nur das Kundenfoto.
+  - Zurück gehen nur Artikel-ID, Ähnlichkeit und „verkauft“, höchstens 20 Treffer. Der PC2 nimmt nur diese Form an.
+  - Nie Vektoren, Beschreibungen oder der Schlüssel.
+  - KI-Fehler werden als allgemeiner Code gemeldet, ohne rohe Anbieter-Meldung.
+- **Kosten:** nur im Zählwerk des Primary (`photo_search_*`), genau einmal. Der PC2 fragt keine KI und zählt nichts.
+- **Nichts gespeichert:** Das Foto liegt nur im Speicher des Auftrags. Auskünfte haben keinen durablen Nachweis.
+- **Alter PC2 v0.8.101:** unberührt. Er kennt den Knopf nicht, alle bisherigen Befehle sind unverändert. Die Zulassungsliste in Rust wächst um genau einen Namen (223), am Listenende.
+- **Rechte:** wie am Primary-Bildschirm. Jeder angemeldete Benutzer darf suchen, es gibt kein eigenes Leserecht (siehe `READ_PERMISSIONS`).
+- **Tests:**
+  - `test/ai-opt/photo-search-remote.test.ts` 37/0;
+  - `photo-search` 26/0;
+  - Node-Sweep 364/364;
+  - cargo `bridge` 44/0;
+  - E2E `ai-opt-ui` P4-9 bis P4-16 (PC2) und ein Lauf mit dem alten PC2.

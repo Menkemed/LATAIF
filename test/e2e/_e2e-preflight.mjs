@@ -246,6 +246,9 @@ export function assertE2eClientBinary(appPath) {
   // Und es ist DERSELBE STAND wie der Primary daneben: ein Client aus einem älteren Bau fuhr sonst still gegen den neuen
   // Primary (veraltete Client-Läufe). Verglichen werden die Namen der eingebetteten Frontend-Dateien — Vite hasht sie
   // nach Inhalt, gleiche Namen heißen dasselbe Frontend.
+  // Mischbetrieb (ausdrücklich): ein ÄLTERER Client gegen den neuen Primary — dann gerade NICHT derselbe Bau.
+  // Die Isolationsmarker oben gelten weiter; nur der Bau-Vergleich entfällt.
+  if (process.env.LATAIF_E2E_MIXED_VERSION === '1') return { verified: REQUIRED_CLIENT_MARKERS.map((m) => m.name), sizeBytes: statSync(appPath).size, mixedVersion: true };
   const primary = join(dirname(appPath), 'lataif.exe');
   if (existsSync(primary)) {
     const p = frontendAssets(readFileSync(primary)), c = frontendAssets(buf);

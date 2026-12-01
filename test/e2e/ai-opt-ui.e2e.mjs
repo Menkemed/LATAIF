@@ -684,6 +684,8 @@ try {
   const paarvergleiche = (s) => (s.neu || []).filter((x) => x.art === 'paarvergleich').length;
   let G = null, Dl = null;
   {
+    // Der WebView-Speicher des E2E-Profils überlebt Läufe — für einen echten ERSTEN Scan den Paar-Cache leeren.
+    await primary.ev("localStorage.removeItem('lataif.duplicatePairCache'); return 1;");
     await primary.ev('window.__gleicheBeschreibung = true; return 1;');
     const PG = join(RUN, 'pv-photo-g.png'), PD = join(RUN, 'pv-photo-d.png');
     writePhoto(PG, 30); writePhoto(PD, 230);
@@ -755,10 +757,61 @@ try {
     const lsGross = await primary.ev('let n=0; for (let i=0;i<localStorage.length;i++){ const v=localStorage.getItem(localStorage.key(i))||""; if (v.includes("data:image")) n++; } return n;');
     ok(gespeichert === 2 && lsGross === 0, `P4-8 Kundenfoto/Suchvektor nicht gespeichert (nur die 2 Artikel tragen die Beschreibung; kein Foto im lokalen Speicher: ${lsGross})`);
     await primary.ev("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1;").catch(() => null);
-    // PC2: Knopf gesperrt mit Hinweis
+    // ── PC2 (v0.8.119): dieselbe Suche über den Primary — KI und Vergleich dort, Kosten nur dort ──
     await gehFrisch(client, '/collection');
-    const pc2 = await client.ev("const b=document.querySelector('[data-photo-search-open]'); return b ? JSON.stringify({ d: b.disabled, t: b.title }) : 'KEIN-KNOPF';");
-    ok(/"d":true/.test(pc2) && /main computer/.test(pc2), `P4-9 PC2: Search by Photo gesperrt mit Hinweis (${pc2})`);
+    if (process.env.LATAIF_E2E_MIXED_VERSION === '1') {
+      // Mischbetrieb mit dem alten PC2 (v0.8.101): er kennt den Knopf nicht; seine Collection läuft wie bisher.
+      const altKnopf = await client.ev("return !!document.querySelector('[data-photo-search-open]');");
+      const karten = await client.ev("return document.body.innerText.includes('Serpenti Gamma');");
+      ok(!altKnopf && karten, `P4-9 alter PC2 v0.8.101: kein Fotosuche-Knopf, Collection unverändert (${altKnopf}/${karten})`);
+    } else {
+      const pc2Auf = await mausAuf(client, "return document.querySelector('[data-photo-search-open]');", 'Search by Photo (PC2)');
+      const pc2Offen = await warteBis(client, q('[data-photo-search][data-photo-search-remote="1"]'), 15000);
+      const pc2Hinweis = await text(client, '[data-photo-search-hint]');
+      ok(pc2Auf === 'OK' && pc2Offen && pc2Hinweis === 'For best results, use a front-facing photo.', `P4-9 PC2: derselbe Knopf, derselbe Dialog (über den Primary) (${pc2Auf})`);
+      const pc2Foto = async () => {
+        const r = await client.send('Runtime.evaluate', { expression: "document.querySelector('[data-photo-search-file]')", returnByValue: false });
+        if (!r.result?.objectId) return false;
+        await client.send('DOM.setFileInputFiles', { objectId: r.result.objectId, files: [PS_FOTO] });
+        return warteBis(client, q('[data-photo-search-preview]'), 15000);
+      };
+      ok(await pc2Foto(), 'P4-10 PC2: Foto gewählt, Vorschau');
+      const zP0 = await zaehlwerk();
+      const kiPrim0 = (await KI()).length;
+      const kiPc20 = JSON.parse(await client.ev('return JSON.stringify(window.__ai || []);') || '[]').length;
+      await mausAuf(client, "return document.querySelector('[data-photo-search-run]');", 'Search (PC2)');
+      const pc2Fertig = await warteBis(client, q('[data-photo-search-results]'), 45000);
+      const pc2Treffer = await client.ev("return [...document.querySelectorAll('[data-photo-search-hit]')].map(e=>e.getAttribute('data-photo-search-hit'));");
+      ok(pc2Fertig && pc2Treffer.length > 0 && pc2Treffer.length <= 20 && pc2Treffer.slice(0, 2).includes(G) && pc2Treffer.slice(0, 2).includes(Dl),
+        `P4-11 PC2: gleiche Treffer wie am Primary (Gamma/Delta vorne, ${pc2Treffer.length} ≤ 20)`);
+      const kiPrim = (await KI()).slice(kiPrim0);
+      const kiPc2 = JSON.parse(await client.ev('return JSON.stringify(window.__ai || []);') || '[]').slice(kiPc20);
+      ok(kiPrim.filter((x) => x.art === 'beschreibung').length === 1 && kiPrim.filter((x) => x.art === 'embedding').length === 1 && kiPc2.length === 0,
+        `P4-12 KI nur am Primary (Primary ${S(kiPrim.map((x) => x.art))}, PC2 ${kiPc2.length})`);
+      await sleep(1500);
+      const zP = await zaehlwerk();
+      const dd = (eintrag(zP, 'photo_search_description|gpt-4o-mini').calls || 0) - (eintrag(zP0, 'photo_search_description|gpt-4o-mini').calls || 0);
+      ok(dd === 1, `P4-13 Kosten genau einmal im Zählwerk des Primary (+${dd})`);
+      const karten = await client.ev("return document.querySelectorAll('[data-photo-search-hit] img, [data-photo-search-hit] svg').length;");
+      ok(karten > 0, 'P4-14 PC2: Treffer als Artikel-Detailkarten');
+      // Abbruch über das Netz: Verzögerung in der KI-Attrappe AM PRIMARY, Abbruch am PC2
+      await primary.ev('window.__kiVerzoegerung = 4000; return 1;');
+      const vorAbbruch = (await KI()).length;
+      await mausAuf(client, "return document.querySelector('[data-photo-search-run]');", 'Search (PC2) erneut');
+      const pc2Fort = await warteBis(client, q('[data-photo-search-progress]'), 8000);
+      const pc2Doppelt = await client.ev("return document.querySelector('[data-photo-search-run]') ? 'KLICKBAR' : 'GESPERRT';");
+      await sleep(1200);
+      await mausAuf(client, "return document.querySelector('[data-photo-search-cancel]');", 'Cancel (PC2)');
+      await sleep(5000);
+      const nachAbbruch = (await KI()).slice(vorAbbruch);
+      ok(pc2Fort && pc2Doppelt === 'GESPERRT' && nachAbbruch.filter((x) => x.art === 'embedding').length === 0 && !(await exists(client, '[data-photo-search-error]')),
+        `P4-15 PC2: Fortschritt, kein Doppelstart, Abbruch erreicht den Primary (kein Embedding) (${S(nachAbbruch.map((x) => x.art))}; ${pc2Doppelt})`);
+      await primary.ev('window.__kiVerzoegerung = 0; return 1;');
+      // Primary danach frei: eine neue Suche vom PC2 läuft wieder durch
+      await mausAuf(client, "return document.querySelector('[data-photo-search-run]');", 'Search (PC2) nach Abbruch');
+      ok(await warteBis(client, q('[data-photo-search-results]'), 45000), 'P4-16 nach dem Abbruch ist der Primary wieder frei (neue Suche vom PC2 läuft durch)');
+      await client.ev("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1;").catch(() => null);
+    }
   }
 
   // ── P3 v0.8.119: nach einem App-Neustart wird das gespeicherte Bildurteil wiederverwendet ──
