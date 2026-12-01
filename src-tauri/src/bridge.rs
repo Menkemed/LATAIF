@@ -56,6 +56,8 @@ pub const OP_PROBE: &str = "bridge.probe";
 pub const OP_PRODUCTS_LIST: &str = "products.list";
 pub const OP_PRODUCTS_GET: &str = "products.get";
 pub const OP_PRODUCTS_DUPLICATES_GET: &str = "products.duplicates.get";
+// v0.8.119 — Search by Photo von PC2 (start/status/cancel): KI und Vergleich nur am Primary.
+pub const OP_PRODUCTS_BY_PHOTO_GET: &str = "products.by_photo.get";
 /// v0.8.91 — die SKU-Vorschau („Will be assigned: …") auf PC2: nur gelesen, verbraucht keine Nummer.
 pub const OP_PRODUCTS_SKU_PREVIEW_GET: &str = "products.sku_preview.get";
 pub const OP_CUSTOMERS_LIST: &str = "customers.list";
@@ -613,6 +615,8 @@ pub const REMOTE_OPS: &[&str] = &[
     OP_PRODUCT_MODELS_GROUP,
     OP_PRODUCT_MODELS_UNGROUP,
     OP_PRODUCT_MODELS_MERGE_PHOTOS,
+    // v0.8.119 — Search by Photo von PC2 (start/status/cancel), KI + Vergleich nur am Primary.
+    OP_PRODUCTS_BY_PHOTO_GET,
 ];
 
 /// Wie lange auf den Renderer gewartet wird, wenn niemand etwas anderes vorgibt.

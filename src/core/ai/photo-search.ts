@@ -55,7 +55,7 @@ export type PhotoSearchStage = 'describing' | 'embedding' | 'comparing';
 export interface PhotoSearchDeps {
   describe?: (dataUrl: string, signal?: AbortSignal) => Promise<string>;
   embed?: (text: string, signal?: AbortSignal) => Promise<number[]>;
-  items: () => readonly PhotoSearchItem[];
+  items: () => readonly PhotoSearchItem[] | Promise<readonly PhotoSearchItem[]>;
   signal?: AbortSignal;
   onStage?: (s: PhotoSearchStage) => void;
 }
@@ -79,7 +79,9 @@ export async function runPhotoSearch(dataUrl: string, deps: PhotoSearchDeps): Pr
   try { vec = await embed(text, deps.signal); } catch (e) { pruefeAbbruch(deps.signal); throw e; }
   pruefeAbbruch(deps.signal);
   deps.onStage?.('comparing');
-  return rankPhotoSearch(vec, deps.items());
+  const items = await deps.items();
+  pruefeAbbruch(deps.signal);
+  return rankPhotoSearch(vec, items);
 }
 
 /** Höchstens eine Suche gleichzeitig: `tryStart` liefert ein Freigabe-Token oder null (läuft schon). */
@@ -93,3 +95,6 @@ export class PhotoSearchGate {
     return () => { if (!frei) { frei = true; this.aktiv = false; } };
   }
 }
+
+/** Der EINE Wächter des Rechners: lokale Suche am Primary und Suchen von PC2 teilen ihn (eine Suche gleichzeitig). */
+export const PHOTO_SEARCH_GATE = new PhotoSearchGate();

@@ -53,7 +53,7 @@ const storage = {
 const registry = await import('../../src/core/bridge/command-registry.ts');
 for (const m of ['read-commands', 'invoice-command', 'customer-commands', 'product-commands', 'invoice-lifecycle-commands',
   'commercial-commands', 'service-commands', 'financial-commands', 'return-commands', 'invoice-cancel-command',
-  'lifecycle-commands', 'masterdata-commands', 'inventory-commands', 'store-read-commands',
+  'lifecycle-commands', 'masterdata-commands', 'inventory-commands', 'store-read-commands', 'photo-search-command',
   'money-commands', 'partner-item-commands', 'payables-commands', 'gold-commands', 'metal-commands',
   'offer-commands', 'invoice-flag-commands', 'sales-reversal-commands', 'message-commands',
   'purchase-lifecycle-commands', 'purchase-edit-commands', 'order-lifecycle-commands', 'consignment-lifecycle-commands', 'production-commands', 'office-commands',
@@ -120,10 +120,10 @@ const OB_READ = ['parties.balances.get', 'parties.account.get', 'page.opening_ba
   };
   const rVor = rustOps(vor('src-tauri/src/bridge.rs'));
   const rJetzt = rustOps(src('src-tauri/src/bridge.rs'));
-  ok(rVor.length === 152 && rJetzt.length === 222 && S(rJetzt.filter((o) => !rVor.includes(o))) === S([...R6E_MUT, ...R6F_MUT, ...R7A_MUT, 'products.duplicates.get', ...PREG5_MUT, 'page.invoice_print.get', ...BULK_MUT, ...BULK_READ, ...STOCK_MUT, ...STOCK_READ, ...OB_MUT, ...OB_READ, 'stock_adjustments.correct_initial', 'opening_accounts.create', 'opening_accounts.cancel', 'page.opening_accounting.get', 'purchases.update', 'purchases.correct', 'purchases.void_payment', 'purchases.correct_payment_date', 'purchase.edit_check.get', 'page.cost_corrections.get', 'products.sku_preview.get', 'customers.settle_balance', 'customers.settlement_reverse', 'purchases.cancel_return', 'transfers.remove', 'invoices.correct_final_date', 'product_models.group', 'product_models.ungroup', 'product_models.merge_photos']),
+  ok(rVor.length === 152 && rJetzt.length === 223 && S(rJetzt.filter((o) => !rVor.includes(o))) === S([...R6E_MUT, ...R6F_MUT, ...R7A_MUT, 'products.duplicates.get', ...PREG5_MUT, 'page.invoice_print.get', ...BULK_MUT, ...BULK_READ, ...STOCK_MUT, ...STOCK_READ, ...OB_MUT, ...OB_READ, 'stock_adjustments.correct_initial', 'opening_accounts.create', 'opening_accounts.cancel', 'page.opening_accounting.get', 'purchases.update', 'purchases.correct', 'purchases.void_payment', 'purchases.correct_payment_date', 'purchase.edit_check.get', 'page.cost_corrections.get', 'products.sku_preview.get', 'customers.settle_balance', 'customers.settlement_reverse', 'purchases.cancel_return', 'transfers.remove', 'invoices.correct_final_date', 'product_models.group', 'product_models.ungroup', 'product_models.merge_photos', 'products.by_photo.get']),
     `REGISTRY Rust 152 → 160 (R6E) → 174 (R6F) → 175 (R7A) → 176 (PRE-G5) → 184 (MEDIA-INBOX, PARTNER-ITEMS, A5) → 192 (BULK METAL V1) → 195 (STOCK CORRECTION) → 214 (bis v0.8.94): GENAU diese acht und vierzehn + eins aus R7A (production.complete) + acht BULK METAL V1, in dieser Reihenfolge (${rJetzt.filter((o) => !rVor.includes(o)).join(',')})`);
   const known = registry.knownCommands();
-  ok(known.length === 222 && S([...known].sort()) === S([...rJetzt].sort()), `REGISTRY der Renderer registriert GENAU die 214 Namen (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION), die Rust durchlässt (${known.length})`);
+  ok(known.length === 223 && S([...known].sort()) === S([...rJetzt].sort()), `REGISTRY der Renderer registriert GENAU die 214 Namen (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION), die Rust durchlässt (${known.length})`);
   const soll: Record<string, string | null> = {
     'offers.create': null, 'offers.update': 'permission:offers.edit', 'offers.set_status': null, 'offers.convert_to_invoice': null,
     'invoices.set_butterfly': 'isAdmin', 'returns.cancel': 'isOwner', 'transfers.undo_convert': null, 'customers.log_message': null,

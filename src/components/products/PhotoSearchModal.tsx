@@ -1,7 +1,9 @@
 // v0.8.119 — Search by Photo (Collections). Kern: src/core/ai/photo-search.ts.
 // Foto wählen → Vorschau → „Search" → Fortschritt (Abbrechen möglich) → bis zu 20 Treffer als Detailkarten
 // (ProductHoverCard), verfügbare zuerst, verkaufte markiert. Foto, Beschreibung und Suchvektor bleiben nur im
-// Speicher dieses Dialogs und verschwinden mit ihm. Nur am Primary (die Artikel-Embeddings liegen nur dort).
+// Speicher und verschwinden mit dem Dialog.
+// Am Primary läuft die Suche hier im Fenster; an PC2 über den Primary (`products.by_photo.get`,
+// photo-search-remote.ts): dort KI und Vergleich, hierher nur IDs + Ähnlichkeit. Gleiche Bedienung, gleiche Treffer.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Modal } from '@/components/ui/Modal';
@@ -9,13 +11,15 @@ import { Button } from '@/components/ui/Button';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import type { Product, Category } from '@/core/models/types';
 import {
-  runPhotoSearch, PhotoSearchAborted, PhotoSearchGate, photoSearchTargetSize,
+  runPhotoSearch, PhotoSearchAborted, PHOTO_SEARCH_GATE, photoSearchTargetSize,
   PHOTO_SEARCH_HINT, PHOTO_SEARCH_MAX_FILE_BYTES, type PhotoSearchResult, type PhotoSearchStage,
 } from '@/core/ai/photo-search';
+import { runRemotePhotoSearch, remotePhotoSearchMessage, type RemoteStage } from '@/core/ai/photo-search-remote';
+import { primaryOnlyLocked } from '@/core/data/primary-only';
 
-const gate = new PhotoSearchGate();   // eine Suche gleichzeitig — auch über erneut geöffnete Dialoge
-
-const STUFE: Record<PhotoSearchStage, string> = {
+const STUFE: Record<PhotoSearchStage | RemoteStage, string> = {
+  sending: 'Sending the photo to the main computer…',
+  queued: 'Waiting for the main computer…',
   describing: 'Step 1 of 3 — describing the photo…',
   embedding: 'Step 2 of 3 — preparing the comparison…',
   comparing: 'Step 3 of 3 — comparing with your collection…',
@@ -41,11 +45,12 @@ export function PhotoSearchModal({ open, onClose, products, categories }: {
 }) {
   const navigate = useNavigate();
   const [foto, setFoto] = useState<string | null>(null);
-  const [stufe, setStufe] = useState<PhotoSearchStage | null>(null);
+  const [stufe, setStufe] = useState<PhotoSearchStage | RemoteStage | null>(null);
   const [fehler, setFehler] = useState<string | null>(null);
   const [ergebnis, setErgebnis] = useState<PhotoSearchResult | null>(null);
   const abbruch = useRef<AbortController | null>(null);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const fern = primaryOnlyLocked();
 
   // Schließen = abbrechen + alles vergessen (Foto, Ergebnis)
   useEffect(() => { if (!open) { abbruch.current?.abort(); setFoto(null); setErgebnis(null); setFehler(null); setStufe(null); } }, [open]);
@@ -58,24 +63,27 @@ export function PhotoSearchModal({ open, onClose, products, categories }: {
   }
 
   async function suchen() {
-    if (!foto) return;
-    const frei = gate.tryStart();
-    if (!frei) { setFehler('A photo search is already running.'); return; }
+    if (!foto || abbruch.current) return;   // kein zweiter Start aus diesem Fenster
     const ac = new AbortController(); abbruch.current = ac;
     setFehler(null); setErgebnis(null);
+    let frei: (() => void) | null = null;
     try {
-      const r = await runPhotoSearch(foto, {
-        signal: ac.signal, onStage: setStufe,
-        items: () => products.map((p) => ({ id: p.id, embedding: p.imageEmbedding ?? null, stockStatus: p.stockStatus })),
-      });
+      let r: PhotoSearchResult;
+      if (fern) {
+        r = await runRemotePhotoSearch(foto, { signal: ac.signal, onStage: setStufe });
+      } else {
+        frei = PHOTO_SEARCH_GATE.tryStart();   // eine Suche gleichzeitig am Primary — auch gegenüber PC2
+        if (!frei) throw new Error('PHOTO_SEARCH_BUSY');
+        r = await runPhotoSearch(foto, {
+          signal: ac.signal, onStage: setStufe,
+          items: () => products.map((p) => ({ id: p.id, embedding: p.imageEmbedding ?? null, stockStatus: p.stockStatus })),
+        });
+      }
       if (!ac.signal.aborted) setErgebnis(r);
     } catch (e) {
-      if (!(e instanceof PhotoSearchAborted) && !ac.signal.aborted) {
-        const m = e instanceof Error ? e.message : String(e);
-        setFehler(/No API key/i.test(m) ? 'AI is not set up on this computer (Settings → AI).' : `Search failed — nothing was saved. (${m.slice(0, 160)})`);
-      }
+      if (!(e instanceof PhotoSearchAborted) && !ac.signal.aborted) setFehler(remotePhotoSearchMessage(e));
     } finally {
-      setStufe(null); frei();
+      setStufe(null); frei?.();
       if (abbruch.current === ac) abbruch.current = null;
     }
   }
@@ -83,7 +91,7 @@ export function PhotoSearchModal({ open, onClose, products, categories }: {
   const laeuft = stufe !== null;
   return (
     <Modal open={open} onClose={onClose} title="Search by Photo" width={920}>
-      <div data-photo-search>
+      <div data-photo-search data-photo-search-remote={fern ? '1' : '0'}>
         <p style={{ fontSize: 12, color: '#6B7280', marginBottom: 12 }} data-photo-search-hint>{PHOTO_SEARCH_HINT}</p>
         <div className="flex items-center gap-3" style={{ marginBottom: 12 }}>
           <input type="file" accept="image/jpeg,image/png,image/webp" disabled={laeuft} data-photo-search-file

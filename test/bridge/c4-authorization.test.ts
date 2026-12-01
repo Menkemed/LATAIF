@@ -226,7 +226,7 @@ const ACT = (over: Record<string, unknown> = {}) => ({
     `SCOPE 1 Probe + 19 Auskuenfte + 53 typisierte Auskuenfte + 108 Buchungen = 181 (PRE-G5 + PARTNER-ITEMS) (${known.length}/${reads.length}/${parityReads.length})`);
   const rust = src('src-tauri/src/bridge.rs');
   const rl = rust.slice(rust.indexOf('pub const REMOTE_OPS'), rust.indexOf('];', rust.indexOf('pub const REMOTE_OPS')));
-  ok((rl.match(/OP_[A-Z_]+/g) ?? []).length === 222, 'SCOPE Rust kennt dieselben 214 (v0.8.94 + purchases.correct_payment_date; (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION)');
+  ok((rl.match(/OP_[A-Z_]+/g) ?? []).length === 223, 'SCOPE Rust kennt dieselben 214 (v0.8.94 + purchases.correct_payment_date; (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION)');
   // C4 hat NICHTS registriert.
   const mine = codeOf('src/core/bridge/command-permissions.ts') + codeOf('src/core/auth/role-permissions.ts');
   ok(!/registerCommand\(/.test(mine), 'SCOPE C4 registriert keine einzige Operation');

@@ -72,6 +72,8 @@ import './product-model-commands';
 // fuellt wie der Primary. Ohne diesen Import kennt der Renderer sie nicht, und jede Seite auf PC2
 // bliebe leer.
 import './store-read-commands';
+// v0.8.119 — Search by Photo von PC2 (products.by_photo.get): KI und Vergleich am Primary, zurück nur IDs/Ähnlichkeit.
+import './photo-search-command';
 
 /** Muss mit `bridge::EVENT_COMMAND` in Rust übereinstimmen. */
 export const BRIDGE_COMMAND_EVENT = 'central-c1-bridge-command';

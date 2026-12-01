@@ -349,6 +349,8 @@ export const OPERATION_PERMISSIONS: Readonly<Record<string, PermissionRule | nul
  */
 export const READ_PERMISSIONS: Readonly<Record<string, PermissionRule | null>> = {
   'products.list': null, 'products.get': null, 'products.duplicates.get': null, 'products.sku_preview.get': null,
+  // v0.8.119 — Search by Photo: wie am Primary-Bildschirm ohne eigenes Recht (jeder Angemeldete darf suchen).
+  'products.by_photo.get': null,
   'customers.list': null, 'customers.get': null,
   'invoices.list': null, 'invoices.get': null,
   'suppliers.list': null, 'categories.list': null,

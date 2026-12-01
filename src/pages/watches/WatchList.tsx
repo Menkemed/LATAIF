@@ -244,9 +244,8 @@ export function WatchList() {
   // Link-Sperre wie beim Löschen). Markierte Produkte → Batch-Druck (gerade Anzahl).
   const [printMode, setPrintMode] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
-  // v0.8.119 — Search by Photo: nur am Primary (die Artikel-Embeddings liegen nur dort; PC2 erhält die Liste ohne Vektor).
+  // v0.8.119 — Search by Photo: am Primary lokal, an PC2 über den Primary (KI + Vergleich dort; PhotoSearchModal).
   const [photoSearchOpen, setPhotoSearchOpen] = useState(false);
-  const photoSearchClient = primaryOnlyLocked();
   const [printSelectedIds, setPrintSelectedIds] = useState<Set<string>>(new Set());
   const [showBulkPrint, setShowBulkPrint] = useState(false);
   const [bulkPrinter, setBulkPrinter] = useState(getTagPrinterName());
@@ -657,8 +656,8 @@ export function WatchList() {
       }
       showSearch onSearch={setSearchQuery} searchValue={searchQuery} searchPlaceholder="Search by brand, name, SKU..."
       searchAddon={
-        <Button variant="ghost" data-photo-search-open disabled={photoSearchClient}
-          title={photoSearchClient ? primaryOnlyText('Search by Photo') : 'Find similar items from a customer photo'}
+        <Button variant="ghost" data-photo-search-open
+          title="Find similar items from a customer photo"
           onClick={() => setPhotoSearchOpen(true)}>
           <Camera size={14} /> Search by Photo
         </Button>
