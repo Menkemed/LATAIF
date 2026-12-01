@@ -23,6 +23,7 @@ export const CLASSES = [
   'release_e2e_app',
   'production_binary_startup',
   'diagnostic_debug',
+  'sqljs_scale',
 ];
 
 export function loadBaseline() {

@@ -146,3 +146,54 @@ Suggested budget formula (derive from measured spread, not invented ms):
   never production port 3001.
 - The real-UI run drives list/detail/search routes AND the full invoice create → save → reopen flow over the
   real customer/product search widgets on a pre-seeded MEDIUM fixture.
+
+## P2 — Skalierung nach Float16 (01.12.2026, `scale-ai.mjs`, Klasse `sqljs_scale`)
+
+```bash
+node test/perf/scale-ai.mjs [--quelle <lataif.db>] [--groessen 500,5000,10000,50000] [--baseline]
+```
+
+- **Laufzeit:** sql.js (WASM) in Node, dieselbe Engine wie die App, ohne WebView und IPC. Jede Größe läuft in eigenen Kindprozessen: Bauen und Messen sind getrennt, damit die RAM-Werte sauber sind.
+- **Quelle:** eine **Kopie** der Produktions-DB, die Quelle wird nie geöffnet. Für die synthetischen Größen werden die echten Artikel vervielfältigt: Float16-Vektor leicht verrauscht, neue id und SKU. Alle übrigen Tabellen sind echt.
+- **KI:** keine Anfrage.
+
+Messung vom 01.12.2026 auf dem Referenzrechner (i7-8750H, 16 GB). Werte sind p50; RAM ist der Zuwachs des Prozesses.
+
+| | Prod-Kopie (499) | 5.000 | 10.000 | 50.000 |
+|---|--:|--:|--:|--:|
+| Datei / Export | 26,3 MB | 47,6 MB | 71,3 MB | 261,2 MB |
+| Laden (Datei → sql.js) | 9,6 ms | 17 ms | 25 ms | 90 ms |
+| RAM nach Laden | +27 MB | +49 MB | +72 MB | +262 MB |
+| Artikel einlesen (+ Vektoren dekodieren) | 18,6 ms | 138 ms | 278 ms | 1.436 ms |
+| RAM nach Einlesen | +49 MB | +190 MB | +369 MB | +1.264 MB |
+| Speichern (`export`) | 4,9 ms | 9,4 ms | 14 ms | 58 ms |
+| Textsuche im Speicher | 0,1 ms | 1,0 ms | 2,4 ms | 9,6 ms |
+| SQL-Suche (LIKE, 50) | 0,9 ms | 6,7 ms | 12,6 ms | 62,8 ms |
+| Collections-Seite (Gruppen + Sortierung) | 0,1 ms | 1,3 ms | 3,0 ms | 27,9 ms |
+| KI-Ähnlichkeitssuche Top-10 | 1,0 ms | 11 ms | 22,6 ms | 114,7 ms |
+| Duplikat-Scan Stufe 1 | 47 ms (28 Tsd. Paare) | 5,5 s (2,9 Mio.) | ≈ 22 s* (11,5 Mio.) | ≈ 9 min* (287 Mio.) |
+| Artikelliste an PC2 (ohne Vektor) | 1,0 MB | 9,6 MB | 19,2 MB | 96 MB |
+| … zum Vergleich mit Vektor (vor v0.8.116) | 14,9 MB | 149 MB | 299 MB | 1,49 GB |
+| Changelog-Eintrag Artikel (ohne Vektor) | 1,8 kB | 1,8 kB | 1,8 kB | 1,8 kB |
+
+\* hochgerechnet aus 1,9 µs je Paar (gemessen bei 5.000).
+
+Die synthetischen Kandidatenzahlen sind nicht aussagekräftig: Klone ähneln sich absichtlich stark.
+
+**Vergleich mit früheren Baselines:**
+- **Float16-Messung vom 30.11., Prod-Bestand:**
+  - Laden 17 → 9 ms, heute 9,6 ms.
+  - Export 38 → 26 MB, heute 26,3 MB.
+  - Bestätigt.
+- **Einlesen:**
+  - Der Wert vom 30.11. (22 ms, 10k 0,18 s, 50k 0,87 s) maß nur das Dekodieren der Vektoren.
+  - Heute ist dazu das Lesen der Attribute und das Aufbauen der Artikel enthalten (18,6 ms, 10k 278 ms, 50k 1,44 s).
+  - Die Werte sind also nicht 1:1 vergleichbar; die Richtung stimmt.
+- **App-Start echt (`release_e2e_app`, Commit a177779, vor Float16):** 1,86 s kalt / 1,81 s warm. Er wurde nicht neu gemessen, das bräuchte einen E2E-Build. Der DB-Anteil daran ist heute ≈ 30 ms (Laden + Einlesen).
+
+**Bestätigte Engpässe:** Heute (≈ 500 Artikel) gibt es keinen. Ab etwa 10.000 Artikeln:
+1. **Duplikat-Scan Stufe 1:** quadratisch, im Hauptthread (UI friert). Bei 10k etwa 22 s, bei 50k etwa 9 min. Außerdem wachsen die Kandidaten und damit die KI-Kosten mit.
+2. **RAM der Artikelliste:** Jeder Vektor wird als `number[]` mit 1536 Werten gehalten (≈ 12 kB je Artikel). Bei 50k ergibt das +1,26 GB.
+3. **Jedes Speichern schreibt die ganze Datei:** bei 50k sind das 261 MB je Speichervorgang. Gemessen ist hier nur `export`, das Schreiben auf die Platte kommt dazu.
+
+Nichts davon ist heute umgesetzt, gemäß der Regel „keine vorsorglichen Architekturänderungen“.
