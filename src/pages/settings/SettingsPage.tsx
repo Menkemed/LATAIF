@@ -30,7 +30,8 @@ import { runSafePurge, countPurge, PURGE_PLANS, runGuardedReset, isFactoryResetB
 import { createPreDestructiveBackup } from '@/core/settings/pre-destructive-backup';
 import { trackDelete } from '@/core/sync/track';
 import { beginLedgerTransaction, commitLedgerTransaction, rollbackLedgerTransaction } from '@/core/ledger/posting';
-import { cosineSimilarity, pairwiseVisualMatch, isAiConfigured } from '@/core/ai/ai-service';
+import { pairwiseVisualMatch, isAiConfigured } from '@/core/ai/ai-service';
+import { stage1Candidates, runStage2, DuplicatePairCache, type ConfirmedPair } from '@/core/ai/duplicate-scan';
 import { embedPhoto } from '@/core/ai/photo-ai';
 import { AiUsagePanel } from '@/components/ai/AiUsagePanel';
 import { useAuthStore } from '@/stores/authStore';
@@ -2469,28 +2470,12 @@ function DuplicatesTab() {
         return;
       }
 
-      const STAGE1_THRESHOLD = 0.75;
-      const candidatePairs: Array<{ a: Product; b: Product; cosine: number }> = [];
-      for (let i = 0; i < withEmbedding.length; i++) {
-        for (let j = i + 1; j < withEmbedding.length; j++) {
-          const a = withEmbedding[i], b = withEmbedding[j];
-          // Kategorie-Filter: nur gleiche Kategorie vergleichen — Watches mit
-          // Watches, Jewelry mit Jewelry. Spart LLM-Calls fuer offensichtlich
-          // verschiedene Items.
-          if (a.categoryId !== b.categoryId) continue;
-          // Owner-Regeln (v0.8.113): Stücke eines Modells (oft mit gemeinsamem Foto) und Stücke mit verschiedenen
-          // Seriennummern sind zwei Stücke — kein Kandidat, kein KI-Vergleich.
-          if (productModels[a.id] && productModels[a.id] === productModels[b.id]) continue;
-          const serA = String((a.attributes as Record<string, unknown> | undefined)?.serial_number ?? '').trim().toUpperCase();
-          const serB = String((b.attributes as Record<string, unknown> | undefined)?.serial_number ?? '').trim().toUpperCase();
-          if (serA && serB && serA !== serB) continue;
-          const cos = cosineSimilarity(a.imageEmbedding!, b.imageEmbedding!);
-          if (cos >= STAGE1_THRESHOLD) {
-            candidatePairs.push({ a, b, cosine: cos });
-          }
-        }
-      }
-      candidatePairs.sort((x, y) => y.cosine - x.cosine);
+      // P3 — Stufe 1 unverändert, jetzt in core/ai/duplicate-scan.ts (testbar, messbar).
+      const candidatePairs = stage1Candidates(withEmbedding.map((p) => ({
+        id: p.id, categoryId: p.categoryId, modelId: productModels[p.id] || undefined,
+        serial: String((p.attributes as Record<string, unknown> | undefined)?.serial_number ?? ''),
+        embedding: p.imageEmbedding!,
+      })));
 
       if (candidatePairs.length === 0) {
         setGroups([]);
@@ -2512,49 +2497,27 @@ function DuplicatesTab() {
 
       setScanProgress({ stage: 'AI Vision Check', current: 0, total: candidatePairs.length });
 
-      type Confirmed = { a: string; b: string; cosine: number; reason: string; confidence: 'high' | 'medium' | 'low' };
-      const confirmed: Confirmed[] = [];
-
-      // Parallel mit Concurrency-Limit (OpenAI rate-limit-freundlich).
-      const CONCURRENCY = 4;
-      let nextIdx = 0;
-      let doneCount = 0;
-      // Je Artikel das Hauptfoto EINMAL laden (auch wenn er in mehreren Paaren steht).
-      const fotoCache = new Map<string, Promise<string | null>>();
-      const fotoVon = (id: string) => { let f = fotoCache.get(id); if (!f) { f = loadPrimaryPhotoDataUrl(id).catch(() => null); fotoCache.set(id, f); } return f; };
-      async function worker() {
-        while (true) {
-          const idx = nextIdx++;
-          if (idx >= candidatePairs.length) break;
-          const pair = candidatePairs[idx];
-          try {
-            const [fa, fb] = await Promise.all([fotoVon(pair.a.id), fotoVon(pair.b.id)]);
-            if (!fa || !fb) { doneCount++; setScanProgress({ stage: 'AI Vision Check', current: doneCount, total: candidatePairs.length }); continue; }
-            const result = await pairwiseVisualMatch(fa, fb);
-            if (result.isMatch) {
-              confirmed.push({
-                a: pair.a.id,
-                b: pair.b.id,
-                cosine: pair.cosine,
-                reason: result.reason || 'AI confirmed same product',
-                confidence: result.confidence,
-              });
-            }
-          } catch (err) {
-            console.warn('[duplicate-scan] pairwise check failed:', err);
-          }
-          doneCount++;
-          setScanProgress({ stage: 'AI Vision Check', current: doneCount, total: candidatePairs.length });
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, candidatePairs.length) }, () => worker()));
+      type Confirmed = ConfirmedPair;
+      // P3 — Paar-Cache: je Fotopaar höchstens ein KI-Aufruf; gültige Urteile werden für spätere Scans gemerkt
+      // (Version = Modell + Auftrag), Fehler nie. Hauptfoto je Artikel einmal laden (Bildspeicher).
+      const cache = new DuplicatePairCache(typeof localStorage !== 'undefined' ? localStorage : null);
+      const { confirmed, stats } = await runStage2(candidatePairs, {
+        loadPhoto: (id) => loadPrimaryPhotoDataUrl(id),
+        check: (fa, fb) => pairwiseVisualMatch(fa, fb),
+        cache,
+        concurrency: 4,
+        onProgress: (current, total) => setScanProgress({ stage: 'AI Vision Check', current, total }),
+      });
+      const gespart = stats.cacheHits + stats.sharedInScan + stats.identicalPhoto;
+      const kiInfo = `AI checks: ${stats.calls} new, ${gespart} reused${stats.failed ? `, ${stats.failed} failed (retried next scan)` : ''}`;
+      console.info('[duplicate-scan] stage 2', stats);
 
       if (confirmed.length === 0) {
         setGroups([]);
         setIgnoredGroups(new Set());
         setScanning(false);
         setScanProgress(null);
-        setActionMsg({ text: `Stage-1 fand ${candidatePairs.length} Kandidaten — AI hat keinen als sicheres Duplikat bestaetigt.`, ok: true });
+        setActionMsg({ text: `Stage-1 fand ${candidatePairs.length} Kandidaten — AI hat keinen als sicheres Duplikat bestaetigt. ${kiInfo}`, ok: true });
         return;
       }
 
@@ -2620,7 +2583,7 @@ function DuplicatesTab() {
       setGroups(out);
       setIgnoredGroups(new Set());
       setActionMsg({
-        text: `Fertig — ${candidatePairs.length} Kandidaten gepruft, ${confirmed.length} bestaetigt, ${out.length} Cluster gebildet.`,
+        text: `Fertig — ${candidatePairs.length} Kandidaten gepruft, ${confirmed.length} bestaetigt, ${out.length} Cluster gebildet. ${kiInfo}`,
         ok: true,
       });
     } catch (err) {

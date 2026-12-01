@@ -23,6 +23,12 @@ export const PHOTO_DESCRIBE_PARAMS = { max_tokens: 220, temperature: 0.1 } as co
 /** Kurzer, stabiler Fingerabdruck (FNV-1a) aus Auftrag und Parametern. */
 function fnv1a(text: string): string { let h = 0x811c9dc5; for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); }
 export const PHOTO_PROMPT_VERSION = fnv1a([PHOTO_DESCRIBE_PROMPT, PHOTO_DESCRIBE_USER, PHOTO_DESCRIBE_PARAMS.max_tokens, PHOTO_DESCRIBE_PARAMS.temperature].join('|'));
+/** P3 — Auftrag des paarweisen Fotovergleichs (Duplikat-Scan Stufe 2). Ändert er sich, ändert sich
+ *  `PAIRWISE_PROMPT_VERSION` — der Paar-Cache (duplicate-scan.ts) verwirft dann alle gespeicherten Urteile. */
+export const PAIRWISE_SYSTEM_PROMPT = 'You are a duplicate-detection assistant for a luxury watch + jewellery inventory. You receive TWO product images and must decide if they show the SAME physical product (allowing for angle/light/crop variation, multiple photos of the same item from different sides). DIFFERENT items of the same model = NOT a duplicate. Different colorways/sizes/references = NOT a duplicate. Output STRICT JSON with keys: isMatch (boolean), confidence ("high"|"medium"|"low"), reason (string, ≤120 chars). Be conservative — only return isMatch=true with confidence="high" when you are very sure. Never invent details.';
+export const PAIRWISE_USER_PROMPT = 'Image A and Image B — same physical product? Answer in strict JSON.';
+export const PAIRWISE_PARAMS = { max_tokens: 150, temperature: 0.0 } as const;
+export const PAIRWISE_PROMPT_VERSION = fnv1a([PAIRWISE_SYSTEM_PROMPT, PAIRWISE_USER_PROMPT, PAIRWISE_PARAMS.max_tokens, PAIRWISE_PARAMS.temperature].join('|'));
 
 /**
  * Eine KI-Anfrage im lokalen Zählwerk vermerken (Monatssumme je Funktion und Modell, `ai-usage.json` im Datenordner).
@@ -789,6 +795,8 @@ export interface PairwiseVisualMatchResult {
   isMatch: boolean;
   confidence: 'high' | 'medium' | 'low';
   reason: string;
+  /** P3 — false, wenn die Antwort nicht auswertbar war (kein gültiges Urteil; wird nie gespeichert). */
+  valid: boolean;
 }
 
 export async function pairwiseVisualMatch(
@@ -809,19 +817,19 @@ export async function pairwiseVisualMatch(
       messages: [
         {
           role: 'system',
-          content: 'You are a duplicate-detection assistant for a luxury watch + jewellery inventory. You receive TWO product images and must decide if they show the SAME physical product (allowing for angle/light/crop variation, multiple photos of the same item from different sides). DIFFERENT items of the same model = NOT a duplicate. Different colorways/sizes/references = NOT a duplicate. Output STRICT JSON with keys: isMatch (boolean), confidence ("high"|"medium"|"low"), reason (string, ≤120 chars). Be conservative — only return isMatch=true with confidence="high" when you are very sure. Never invent details.',
+          content: PAIRWISE_SYSTEM_PROMPT,
         },
         {
           role: 'user',
           content: [
-            { type: 'text', text: 'Image A and Image B — same physical product? Answer in strict JSON.' },
+            { type: 'text', text: PAIRWISE_USER_PROMPT },
             { type: 'image_url', image_url: { url: urlA } },
             { type: 'image_url', image_url: { url: urlB } },
           ],
         },
       ],
-      max_tokens: 150,
-      temperature: 0.0,
+      max_tokens: PAIRWISE_PARAMS.max_tokens,
+      temperature: PAIRWISE_PARAMS.temperature,
       response_format: { type: 'json_object' },
       store: false,
     }),
@@ -837,9 +845,10 @@ export async function pairwiseVisualMatch(
       isMatch: !!parsed.isMatch && conf === 'high',
       confidence: conf === 'high' || conf === 'medium' ? conf : 'low',
       reason: String(parsed.reason || '').slice(0, 200),
+      valid: typeof parsed?.isMatch === 'boolean',
     };
   } catch {
-    return { isMatch: false, confidence: 'low', reason: 'AI response unparseable' };
+    return { isMatch: false, confidence: 'low', reason: 'AI response unparseable', valid: false };
   }
 }
 

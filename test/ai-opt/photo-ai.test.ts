@@ -147,7 +147,9 @@ const speichere = (id: string, r: { aiKey: string; description: string; embeddin
   const st = src('src/pages/settings/SettingsPage.tsx');
   ok(!/pairwiseVisualMatch\(pair\.a\.images\[0\]/.test(st) && /loadPrimaryPhotoDataUrl\(id\)/.test(st) && !/p\.imageEmbedding\.length > 0 && p\.images && p\.images\.length > 0/.test(st),
     '8 Duplikat-Scan: Fotos aus dem Bildspeicher, Artikel ohne Altbild nicht mehr ausgeschlossen');
-  ok(/productModels\[a\.id\] && productModels\[a\.id\] === productModels\[b\.id\]/.test(st) && /serA && serB && serA !== serB/.test(st), '8 Duplikat-Scan: Modellstücke und verschiedene Seriennummern sind keine Kandidaten (Owner-Regel)');
+  // P3: Stufe 1 liegt seit 01.12.2026 in core/ai/duplicate-scan.ts (Verhalten: test/ai-opt/duplicate-scan.test.ts)
+  const ds = src('src/core/ai/duplicate-scan.ts');
+  ok(/modelId: productModels\[p\.id\]/.test(st) && /serial_number/.test(st) && /a\.modelId && a\.modelId === b\.modelId/.test(ds) && /ser\[i\] && ser\[j\] && ser\[i\] !== ser\[j\]/.test(ds), '8 Duplikat-Scan: Modellstücke und verschiedene Seriennummern sind keine Kandidaten (Owner-Regel)');
   const ps = src('src/stores/productStore.ts');
   ok(!/computeImageEmbedding\(/.test(ps) && (ps.match(/embedPhoto\(/g) || []).length === 5 && (ps.match(/image_hash = \?, image_description = \?, image_embedding = \?/g) || []).length >= 5,
     '8 productStore: alle Foto-KI-Wege über embedPhoto, Schlüssel wird mitgespeichert');
