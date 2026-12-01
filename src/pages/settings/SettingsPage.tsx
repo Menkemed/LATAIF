@@ -2471,11 +2471,12 @@ function DuplicatesTab() {
       }
 
       // P3 — Stufe 1 unverändert, jetzt in core/ai/duplicate-scan.ts (testbar, messbar).
-      const candidatePairs = stage1Candidates(withEmbedding.map((p) => ({
+      const scanItems = withEmbedding.map((p) => ({
         id: p.id, categoryId: p.categoryId, modelId: productModels[p.id] || undefined,
         serial: String((p.attributes as Record<string, unknown> | undefined)?.serial_number ?? ''),
         embedding: p.imageEmbedding!,
-      })));
+      }));
+      const candidatePairs = stage1Candidates(scanItems);
 
       if (candidatePairs.length === 0) {
         setGroups([]);
@@ -2502,6 +2503,7 @@ function DuplicatesTab() {
       // (Version = Modell + Auftrag), Fehler nie. Hauptfoto je Artikel einmal laden (Bildspeicher).
       const cache = new DuplicatePairCache(typeof localStorage !== 'undefined' ? localStorage : null);
       const { confirmed, stats } = await runStage2(candidatePairs, {
+        items: new Map(scanItems.map((i) => [i.id, i])),
         loadPhoto: (id) => loadPrimaryPhotoDataUrl(id),
         check: (fa, fb) => pairwiseVisualMatch(fa, fb),
         cache,

@@ -52,3 +52,15 @@ Einstellungen → Duplicates. Kern: `src/core/ai/duplicate-scan.ts`; die Seite (
 - `test/ai-opt/photo-ai.test.ts` 25/0 (Quelltext-Pin auf das neue Modul umgestellt);
 - tsc (`tsconfig.app.json`) 0.
 - Nicht in der echten App/E2E geprüft.
+
+## Nachtrag P3-Abschluss (01.12.2026)
+
+- **Artikelregeln vor jedem Bildurteil** (`pairAllowed`): verschiedene Artikel, gleiche Kategorie, nicht dieselbe Modellgruppe, nicht zwei verschiedene Seriennummern.
+  - Gilt in Stufe 1 und **erneut in Stufe 2**: vor dem Gleiches-Foto-Urteil und vor jedem Cache-Treffer.
+  - Ein Paar, dessen Artikel nicht im Scan stehen, wird nie geprüft (fail-closed).
+  - Zähler `refusedByRules`.
+- **Der Cache speichert nur Bildurteile** über Fotopaare (Schlüssel aus Foto-Hashes, ohne Artikel-ID, ohne Seriennummer).
+  - Ein gespeichertes „gleich“ für zwei Fotos gilt nie für zwei Varianten einer Modellgruppe mit denselben Fotos.
+  - Das Gleiches-Foto-Urteil wird nie gespeichert.
+- **Unverändert:** Schwelle 0,75, Bildqualität (keine `detail`-Änderung).
+- **Tests** `duplicate-scan` 31/0. Neu ist Fall 12: Varianten mit gemeinsamem Foto, verschiedene Seriennummern, andere Kategorie, umgangene Stufe 1, Cache-Inhalt.

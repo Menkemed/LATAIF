@@ -13,6 +13,9 @@
 //     nie — sie werden beim nächsten Scan erneut versucht.
 //   • Innerhalb eines Scans teilen Paare mit denselben zwei Fotos einen Aufruf.
 //   • Zwei byte-gleiche Fotos sind dasselbe Bild — Urteil „gleich" ohne Aufruf (die KI sähe zweimal dasselbe Bild).
+//     Nur für ein Paar, das die Artikelregeln (`pairAllowed`) bestanden hat; nie im Cache.
+//   • Der Cache speichert NUR das Bildurteil eines Fotopaares (Schlüssel aus Foto-Hashes) — keine Artikel-ID,
+//     keine Aussage über physische Stücke. Die Artikelregeln werden vor jeder Verwendung neu geprüft.
 //   • Begrenzt: höchstens `MAX_ENTRIES` Urteile; darüber fallen die am längsten ungenutzten weg.
 // ════════════════════════════════════════════════════════════════════════════
 import { cosineSimilarity, PAIRWISE_MODEL, PAIRWISE_PROMPT_VERSION, type PairwiseVisualMatchResult } from './ai-service.ts';
@@ -34,10 +37,25 @@ export interface ScanItem {
 }
 export interface CandidatePair { a: string; b: string; cosine: number }
 
+const normSerial = (s?: string) => String(s ?? '').trim().toUpperCase();
+/**
+ * Die Artikelregeln eines Paares (Owner-Regeln v0.8.113) — unabhängig von Foto, Vektor und Cache:
+ * verschiedene Artikel, gleiche Kategorie, nicht dieselbe Modellgruppe (Varianten teilen oft ein Foto),
+ * nicht zwei verschiedene Seriennummern. Gilt in Stufe 1 UND erneut in Stufe 2 vor jedem Urteil.
+ */
+export function pairAllowed(a: ScanItem, b: ScanItem): boolean {
+  if (a.id === b.id) return false;
+  if (a.categoryId !== b.categoryId) return false;
+  if (a.modelId && a.modelId === b.modelId) return false;
+  const sa = normSerial(a.serial), sb = normSerial(b.serial);
+  if (sa && sb && sa !== sb) return false;
+  return true;
+}
+
 /** Stufe 1 — exakt die bisherigen Regeln. */
 export function stage1Candidates(items: readonly ScanItem[], threshold = STAGE1_THRESHOLD): CandidatePair[] {
   const out: CandidatePair[] = [];
-  const ser = items.map((p) => String(p.serial ?? '').trim().toUpperCase());
+  const ser = items.map((p) => normSerial(p.serial));
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
       const a = items[i], b = items[j];
@@ -117,6 +135,9 @@ export class DuplicatePairCache {
 
 // ── Stufe 2 ────────────────────────────────────────────────────────────────
 export interface Stage2Deps {
+  /** Die Artikel des Scans — jedes Paar wird vor Cache und Foto-Vergleich erneut gegen `pairAllowed` geprüft.
+   *  Ein Paar, dessen Artikel hier fehlen, wird nie geprüft (fail-closed). */
+  items: ReadonlyMap<string, ScanItem>;
   loadPhoto(id: string): Promise<string | null>;
   check(a: string, b: string): Promise<PairwiseVisualMatchResult>;
   cache: DuplicatePairCache;
@@ -124,10 +145,10 @@ export interface Stage2Deps {
   onProgress?(done: number, total: number): void;
 }
 export interface ConfirmedPair { a: string; b: string; cosine: number; reason: string; confidence: 'high' | 'medium' | 'low' }
-export interface Stage2Stats { pairs: number; calls: number; cacheHits: number; sharedInScan: number; identicalPhoto: number; noPhoto: number; failed: number }
+export interface Stage2Stats { pairs: number; calls: number; cacheHits: number; sharedInScan: number; identicalPhoto: number; noPhoto: number; failed: number; refusedByRules: number }
 
 export async function runStage2(pairs: readonly CandidatePair[], deps: Stage2Deps): Promise<{ confirmed: ConfirmedPair[]; stats: Stage2Stats }> {
-  const stats: Stage2Stats = { pairs: pairs.length, calls: 0, cacheHits: 0, sharedInScan: 0, identicalPhoto: 0, noPhoto: 0, failed: 0 };
+  const stats: Stage2Stats = { pairs: pairs.length, calls: 0, cacheHits: 0, sharedInScan: 0, identicalPhoto: 0, noPhoto: 0, failed: 0, refusedByRules: 0 };
   const confirmed: ConfirmedPair[] = [];
   const fotos = new Map<string, Promise<{ url: string; hash: string } | null>>();
   const foto = (id: string) => {
@@ -141,6 +162,9 @@ export async function runStage2(pairs: readonly CandidatePair[], deps: Stage2Dep
     while (next < pairs.length) {
       const pair = pairs[next++];
       let verdict: PairVerdict | null = null;
+      const ia = deps.items.get(pair.a), ib = deps.items.get(pair.b);
+      // Artikelregeln ZUERST: weder ein gleiches Foto noch ein gespeichertes Bildurteil übergeht sie.
+      if (!ia || !ib || !pairAllowed(ia, ib)) { stats.refusedByRules++; done++; deps.onProgress?.(done, pairs.length); continue; }
       const [fa, fb] = await Promise.all([foto(pair.a), foto(pair.b)]);
       if (!fa || !fb) stats.noPhoto++;
       else if (fa.hash === fb.hash) { stats.identicalPhoto++; verdict = { isMatch: true, confidence: 'high', reason: 'Identical photo' }; }

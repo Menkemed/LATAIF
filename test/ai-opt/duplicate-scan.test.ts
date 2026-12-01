@@ -96,7 +96,9 @@ const check = async (a: string, b: string) => {
   const gleich = a.slice(-6) === b.slice(-6);   // Attrappe: „gleich", wenn die letzten Zeichen gleich sind
   return { isMatch: gleich, confidence: gleich ? 'high' as const : 'low' as const, reason: gleich ? 'same dial' : 'different', valid: true };
 };
-const deps = (cache: InstanceType<typeof DS.DuplicatePairCache>) => ({ loadPhoto: async (id: string) => fotos.get(id) ?? null, check, cache, concurrency: 3 });
+// Standard: jeder Artikel ohne Modellgruppe/Seriennummer in derselben Kategorie (Regeln erlauben jedes Paar)
+const offen = { get: (id: string) => ({ id, categoryId: 'w', embedding: [] as number[] }) } as unknown as ReadonlyMap<string, never>;
+const deps = (cache: InstanceType<typeof DS.DuplicatePairCache>, items: ReadonlyMap<string, unknown> = offen) => ({ items: items as never, loadPhoto: async (id: string) => fotos.get(id) ?? null, check, cache, concurrency: 3 });
 for (let i = 0; i < 10; i++) fotos.set('a' + i, foto('A' + i));
 const paare = () => [] as Array<{ a: string; b: string; cosine: number }>;
 const alle = paare(); for (let i = 0; i < 10; i++) for (let j = i + 1; j < 10; j++) alle.push({ a: 'a' + i, b: 'a' + j, cosine: 0.9 });
@@ -192,6 +194,50 @@ ls.delete(DS.PAIR_CACHE_STORAGE_KEY);
   const t2 = performance.now(); const r2 = await DS.runStage2(kand, deps(new DS.DuplicatePairCache(storage))); const ms2 = performance.now() - t2;
   ok(r1.stats.calls === kand.length && r2.stats.calls === 3 * (n - 1) - 3, `11 ${kand.length} Kandidaten: Scan 1 = ${r1.stats.calls} Aufrufe, Scan 2 (3 Fotos neu) = ${r2.stats.calls} (−${Math.round(100 - 100 * r2.stats.calls / kand.length)} %)`);
   console.log(`  Verwaltungsaufwand Cache: Scan 1 ${Math.round(ms1)} ms, Scan 2 ${Math.round(ms2)} ms für ${kand.length} Paare (ohne KI-Wartezeit)`);
+}
+
+// 12 Varianten mit gemeinsamem Foto: Artikelregeln gelten vor jedem Bildurteil (P3-Abschluss)
+{
+  ls.delete(DS.PAIR_CACHE_STORAGE_KEY);
+  const F = foto('VARIANTEN-FOTO');
+  for (const id of ['v1', 'v2', 'v3', 'v4', 's1', 's2', 'u1']) fotos.set(id, F);   // alle dasselbe Bild
+  const emb = [0.3, 0.2, 0.9, 0.1];
+  const items = [
+    { id: 'v1', categoryId: 'j', modelId: 'M-RING', embedding: emb }, { id: 'v2', categoryId: 'j', modelId: 'M-RING', embedding: emb },
+    { id: 'v3', categoryId: 'j', modelId: 'M-RING', embedding: emb },
+    { id: 's1', categoryId: 'w', serial: 'AB123', embedding: emb }, { id: 's2', categoryId: 'w', serial: 'ab999', embedding: emb },
+    { id: 'u1', categoryId: 'j', embedding: emb },                                       // nicht gruppierte Variante
+    { id: 'v4', categoryId: 'w', modelId: 'M-RING', embedding: emb },                    // andere Kategorie
+  ];
+  const map = new Map(items.map((i) => [i.id, i]));
+  const kand = DS.stage1Candidates(items);
+  const hat = (a: string, b: string) => kand.some((k) => (k.a === a && k.b === b) || (k.a === b && k.b === a));
+  ok(!hat('v1', 'v2') && !hat('v1', 'v3') && !hat('v2', 'v3'), '12 Varianten derselben Modellgruppe mit identischem Foto: nie Kandidat');
+  ok(!hat('s1', 's2'), '12 verschiedene Seriennummern mit identischem Foto: nie Kandidat');
+  ok(!hat('v1', 'v4') && !hat('u1', 'v4'), '12 andere Kategorie: nie Kandidat');
+  ok(hat('u1', 'v1') && hat('u1', 'v2'), '12 nicht gruppierte Variante gegen die Gruppe: Kandidat (wie bisher)');
+  // Ein Aufrufer, der Stufe 1 umgeht, kann die Regeln trotzdem nicht übergehen: Stufe 2 prüft jedes Paar erneut.
+  aufrufe = [];
+  const roh = [{ a: 'v1', b: 'v2', cosine: 1 }, { a: 's1', b: 's2', cosine: 1 }, { a: 'v1', b: 'v4', cosine: 1 }, { a: 'v1', b: 'fehlt', cosine: 1 }];
+  const r = await DS.runStage2(roh, deps(new DS.DuplicatePairCache(storage), map));
+  ok(r.confirmed.length === 0 && r.stats.refusedByRules === 4 && r.stats.identicalPhoto === 0 && aufrufe.length === 0, `12 Stufe 2: Regelverstöße abgewiesen VOR Foto/Cache (${r.stats.refusedByRules}), kein Aufruf, kein Duplikat`);
+  // Gespeichertes „gleich" für ein Fotopaar wird nicht auf Varianten übertragen
+  fotos.set('g1', foto('G1')); fotos.set('g2', foto('G2'));
+  const frei = new Map([['g1', { id: 'g1', categoryId: 'j', embedding: emb }], ['g2', { id: 'g2', categoryId: 'j', embedding: emb }]]);
+  fetchAntwort = '';
+  modus = 'ok';
+  const cacheA = new DS.DuplicatePairCache(storage);
+  await DS.runStage2([{ a: 'g1', b: 'g2', cosine: 0.9 }], deps(cacheA, frei));
+  const gespeichert = ls.get(DS.PAIR_CACHE_STORAGE_KEY) ?? '';
+  ok(!/g1|g2|v1|u1|s1|AB123/i.test(gespeichert), '12 Cache enthält keine Artikel-ID und keine Seriennummer — nur Bildurteile');
+  fotos.set('w1', foto('G1')); fotos.set('w2', foto('G2'));
+  const gruppe = new Map([['w1', { id: 'w1', categoryId: 'j', modelId: 'M2', embedding: emb }], ['w2', { id: 'w2', categoryId: 'j', modelId: 'M2', embedding: emb }]]);
+  aufrufe = [];
+  const r2 = await DS.runStage2([{ a: 'w1', b: 'w2', cosine: 0.9 }], deps(new DS.DuplicatePairCache(storage), gruppe));
+  ok(r2.confirmed.length === 0 && r2.stats.cacheHits === 0 && r2.stats.refusedByRules === 1, '12 gleiche Fotos an zwei Varianten einer Gruppe: gespeichertes Bildurteil wird nicht angewandt');
+  const vorher = new DS.DuplicatePairCache(storage).size;
+  await DS.runStage2([{ a: 'u1', b: 'v1', cosine: 1 }], deps(new DS.DuplicatePairCache(storage), map));
+  ok(new DS.DuplicatePairCache(storage).size === vorher, '12 Urteil „identisches Foto" wird nie gespeichert');
 }
 
 console.log(`\nduplicate-scan: ${PASS} passed, ${fails.length} failed`);
