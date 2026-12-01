@@ -119,7 +119,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const pl = readFileSync(resolvePath(repo, 'src/components/layout/PageLayout.tsx'), 'utf8');
   const md = readFileSync(resolvePath(repo, 'src/components/products/PhotoSearchModal.tsx'), 'utf8');
   ok(/searchAddon=\{/.test(wl) && /Search by Photo/.test(wl) && /\{searchAddon\}/.test(pl), '8 Knopf „Search by Photo" neben der Collections-Suchleiste');
-  ok(/disabled=\{photoSearchClient\}/.test(wl) && /photoSearchClient = primaryOnlyLocked\(\)/.test(wl) && /primaryOnlyText\('Search by Photo'\)/.test(wl), '8 PC2: Knopf gesperrt mit Hinweis (Embeddings nur am Primary)');
+  ok(!/photoSearchClient/.test(wl) && /const fern = primaryOnlyLocked\(\)/.test(md) && /runRemotePhotoSearch\(foto/.test(md), '8 PC2: derselbe Knopf, die Suche läuft über den Primary (runRemotePhotoSearch)');
   ok(md.includes('PHOTO_SEARCH_HINT') && PS.PHOTO_SEARCH_HINT === 'For best results, use a front-facing photo.', '8 Hinweis „For best results, use a front-facing photo."');
   ok(/<ProductHoverCard product=\{p\}/.test(md) && /data-photo-search-sold/.test(md), '8 bestehende Detailkarten, verkaufte markiert');
   ok(!/localStorage|setItem|indexedDB|saveDatabase|query\(|run\(/.test(md + readFileSync(resolvePath(repo, 'src/core/ai/photo-search.ts'), 'utf8')), '8 weder Dialog noch Kern speichern etwas');
