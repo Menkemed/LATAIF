@@ -64,3 +64,12 @@ Einstellungen → Duplicates. Kern: `src/core/ai/duplicate-scan.ts`; die Seite (
   - Das Gleiches-Foto-Urteil wird nie gespeichert.
 - **Unverändert:** Schwelle 0,75, Bildqualität (keine `detail`-Änderung).
 - **Tests** `duplicate-scan` 31/0. Neu ist Fall 12: Varianten mit gemeinsamem Foto, verschiedene Seriennummern, andere Kategorie, umgangene Stufe 1, Cache-Inhalt.
+
+## E2E-Nachweis Paar-Cache (v0.8.119)
+
+`ai-opt-ui`, Fälle P3-E1 bis P3-E5, mit simulierter KI:
+- zwei Artikel mit **verschiedenen** Fotos und ähnlichen Vektoren;
+- erster Scan: genau 1 Fotovergleich;
+- Cache: 1 Bildurteil, ohne Artikel-ID oder Namen;
+- erneuter Scan: 0 Aufrufe („0 new, 2 reused“);
+- **nach App-Neustart:** 0 Aufrufe, das Urteil kommt aus dem gespeicherten Cache.

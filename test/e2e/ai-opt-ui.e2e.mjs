@@ -168,7 +168,8 @@ const HAKEN = `
         }
         if (sys.indexOf('visual duplicate detection') >= 0) {
           window.__ai.push({ path, art: 'beschreibung' });
-          return json({ choices: [{ message: { content: 'Stub description ' + h(sys) } }], usage: { prompt_tokens: 800, completion_tokens: 120 } });
+          if (window.__kiVerzoegerung) await new Promise((r) => setTimeout(r, window.__kiVerzoegerung));
+          return json({ choices: [{ message: { content: window.__gleicheBeschreibung ? 'Stub description GLEICH' : 'Stub description ' + h(sys) } }], usage: { prompt_tokens: 800, completion_tokens: 120 } });
         }
         window.__ai.push({ path, art: 'andere' });
         return json({ choices: [{ message: { content: '{}' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
@@ -679,6 +680,109 @@ try {
     ok(alerts.length === 0, `ENDE keine Browser-Meldung (${S(alerts)})`);
     ok((await client.ev('return window.__dbHits.length;')) === 0, 'ENDE PC2 greift auf keine lokale Datenbank zu');
   }
+  // ── P3 v0.8.119: Paar-Cache mit ZWEI VERSCHIEDENEN Fotos — Speichern, Wiederverwenden, nach App-Neustart ──
+  const paarvergleiche = (s) => (s.neu || []).filter((x) => x.art === 'paarvergleich').length;
+  let G = null, Dl = null;
+  {
+    await primary.ev('window.__gleicheBeschreibung = true; return 1;');
+    const PG = join(RUN, 'pv-photo-g.png'), PD = join(RUN, 'pv-photo-d.png');
+    writePhoto(PG, 30); writePhoto(PD, 230);
+    const rg = await neuesStueck('Serpenti Gamma', '17', PG);
+    const rd = await neuesStueck('Serpenti Delta', '17', PD);
+    G = idVon('Serpenti Gamma'); Dl = idVon('Serpenti Delta');
+    const beide = await warteAuf(() => { spuelen(primary).catch(() => null); return !!G && !!Dl && !!ki(G).e && !!ki(Dl).e; }, 40000);
+    ok(rg === 'OK' && rd === 'OK' && beide && ki(G).h !== ki(Dl).h, `P3-E1 zwei Artikel mit verschiedenen Fotos, gleiche (simulierte) Beschreibung → ähnliche Vektoren (${rg}/${rd})`);
+    const s1 = await scanne();
+    ok(s1.r === 'OK' && paarvergleiche(s1) === 1 && /AI checks: 1 new/.test(s1.text || '') && /Serpenti Gamma/.test(s1.text || ''),
+      `P3-E2 erster Scan: genau EIN simulierter Fotovergleich (Gamma/Delta), Ergebnis angezeigt (${paarvergleiche(s1)}; ${(s1.text || '').match(/AI checks:[^\n]*/)?.[0]})`);
+    const roh = await primary.ev("return localStorage.getItem('lataif.duplicatePairCache') || '';");
+    const cache = (() => { try { return JSON.parse(roh); } catch { return null; } })();
+    ok(cache && Object.keys(cache.e || {}).length === 1 && !/Serpenti|Gamma|Delta/.test(roh) && !roh.includes(String(G)), `P3-E3 Cache gespeichert: 1 Bildurteil, ohne Artikel-ID/Namen (${roh.length} Zeichen)`);
+    const s2 = await scanne();
+    ok(s2.r === 'OK' && paarvergleiche(s2) === 0 && /AI checks: 0 new, 2 reused/.test(s2.text || '') && /Serpenti Gamma/.test(s2.text || ''),
+      `P3-E4 erneuter Scan: kein KI-Aufruf, Urteil aus dem Cache (${(s2.text || '').match(/AI checks:[^\n]*/)?.[0]})`);
+  }
+
+  // ── P4 v0.8.119: Search by Photo am Primary (simulierte KI), Abbruch, Doppelklick, PC2 gesperrt ──
+  {
+    const PS_FOTO = join(RUN, 'pv-photo-suche.png');
+    writePhoto(PS_FOTO, 90, true);
+    await gehFrisch(primary, '/collection');
+    const auf = await mausAuf(primary, "return document.querySelector('[data-photo-search-open]');", 'Search by Photo');
+    const offen = await warteBis(primary, q('[data-photo-search]'), 15000);
+    const hinweis = await text(primary, '[data-photo-search-hint]');
+    ok(auf === 'OK' && offen && hinweis === 'For best results, use a front-facing photo.', `P4-1 Knopf neben der Suche öffnet die Fotosuche mit Hinweis (${auf}; ${hinweis})`);
+    const setzeFoto = async () => {
+      const r = await primary.send('Runtime.evaluate', { expression: "document.querySelector('[data-photo-search-file]')", returnByValue: false });
+      if (!r.result?.objectId) return false;
+      await primary.send('DOM.setFileInputFiles', { objectId: r.result.objectId, files: [PS_FOTO] });
+      return warteBis(primary, q('[data-photo-search-preview]'), 15000);
+    };
+    ok(await setzeFoto(), 'P4-2 Foto gewählt: Vorschau sichtbar');
+    // Abbruch während der Beschreibung
+    await primary.ev('window.__kiVerzoegerung = 4000; return 1;');
+    let vor = (await KI()).length;
+    await mausAuf(primary, "return document.querySelector('[data-photo-search-run]');", 'Search');
+    const fortschritt = await warteBis(primary, q('[data-photo-search-progress]'), 8000);
+    const doppelt = await primary.ev("const b=document.querySelector('[data-photo-search-run]'); return b ? (b.click(), 'KLICK') : 'GESPERRT';");
+    await mausAuf(primary, "return document.querySelector('[data-photo-search-cancel]');", 'Cancel');
+    await sleep(5000);
+    let neu = (await KI()).slice(vor);
+    ok(fortschritt && doppelt === 'GESPERRT' && neu.filter((x) => x.art === 'beschreibung').length === 1 && neu.filter((x) => x.art === 'embedding').length === 0
+      && !(await exists(primary, '[data-photo-search-results]')) && !(await exists(primary, '[data-photo-search-error]')),
+      `P4-3 Fortschritt sichtbar, kein zweiter Start, Abbruch: kein Embedding, kein Ergebnis, keine Fehlermeldung (${S(neu.map((x) => x.art))}; ${doppelt})`);
+    // Suche bis zum Ende
+    await primary.ev('window.__kiVerzoegerung = 0; return 1;');
+    const zVor = await zaehlwerk();
+    vor = (await KI()).length;
+    await mausAuf(primary, "return document.querySelector('[data-photo-search-run]');", 'Search');
+    const fertig = await warteBis(primary, q('[data-photo-search-results]'), 30000);
+    neu = (await KI()).slice(vor);
+    const treffer = await primary.ev("return [...document.querySelectorAll('[data-photo-search-hit]')].map(e=>e.getAttribute('data-photo-search-hit'));");
+    ok(fertig && treffer.length > 0 && treffer.length <= 20 && treffer.slice(0, 2).includes(G) && treffer.slice(0, 2).includes(Dl),
+      `P4-4 bis zu 20 Treffer, die ähnlichsten (Gamma/Delta) vorne (${treffer.length})`);
+    ok(neu.filter((x) => x.art === 'beschreibung').length === 1 && neu.filter((x) => x.art === 'embedding').length === 1 && neu.filter((x) => x.art === 'paarvergleich').length === 0,
+      `P4-5 genau zwei KI-Aufrufe (Beschreibung + Embedding), keine Nachprüfung (${S(neu.map((x) => x.art))})`);
+    await sleep(1500);
+    const zNach = await zaehlwerk();
+    const d = eintrag(zNach, 'photo_search_description|gpt-4o-mini'), e = eintrag(zNach, 'photo_search_embedding|text-embedding-3-small');
+    const d0 = eintrag(zVor, 'photo_search_description|gpt-4o-mini');
+    ok((d.calls || 0) - (d0.calls || 0) === 1 && (e.calls || 0) >= 1 && (d.input_tokens || 0) >= 800, `P4-6 Suchkosten im KI-Zählwerk (photo_search_*) (${S(d)} / ${S(e)})`);
+    const karten = await primary.ev("return document.querySelectorAll('[data-photo-search-hit] img, [data-photo-search-hit] svg').length;");
+    ok(karten > 0, 'P4-7 Treffer als Artikel-Detailkarten (Foto/Angaben)');
+    await spuelen(primary).catch(() => null);
+    const gespeichert = dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM products WHERE image_description LIKE '%GLEICH%'")[0]?.n;
+    const lsGross = await primary.ev('let n=0; for (let i=0;i<localStorage.length;i++){ const v=localStorage.getItem(localStorage.key(i))||""; if (v.includes("data:image")) n++; } return n;');
+    ok(gespeichert === 2 && lsGross === 0, `P4-8 Kundenfoto/Suchvektor nicht gespeichert (nur die 2 Artikel tragen die Beschreibung; kein Foto im lokalen Speicher: ${lsGross})`);
+    await primary.ev("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1;").catch(() => null);
+    // PC2: Knopf gesperrt mit Hinweis
+    await gehFrisch(client, '/collection');
+    const pc2 = await client.ev("const b=document.querySelector('[data-photo-search-open]'); return b ? JSON.stringify({ d: b.disabled, t: b.title }) : 'KEIN-KNOPF';");
+    ok(/"d":true/.test(pc2) && /main computer/.test(pc2), `P4-9 PC2: Search by Photo gesperrt mit Hinweis (${pc2})`);
+  }
+
+  // ── P3 v0.8.119: nach einem App-Neustart wird das gespeicherte Bildurteil wiederverwendet ──
+  {
+    const altPid = startedPids().find((pid) => pid);
+    primary.close(); primary = null;
+    for (const pid of startedPids()) await closeTestWindow(pid, APP).catch(() => null);
+    await waitTestImageGone('lataif.exe');
+    primary = await attach(APP_CDP, APP, appEnv());
+    await waitInvoke(primary);
+    await hakenLegen(primary);
+    await waitFor(primary, SHELL + ', input[type="password"]', 90000);
+    if (!(await exists(primary, SHELL))) {
+      await setVal(primary, 'input[type="email"]', OWNER_EMAIL);
+      await setVal(primary, 'input[type="password"]', ONBOARD_PW);
+      await primary.ev("document.querySelector('button[type=submit]')?.click(); return 1;");
+    }
+    await waitFor(primary, SHELL, 90000);
+    await hakenLegen(primary);
+    const s3 = await scanne();
+    ok(!!altPid && s3.r === 'OK' && paarvergleiche(s3) === 0 && /AI checks: 0 new, 2 reused/.test(s3.text || '') && /Serpenti Gamma/.test(s3.text || ''),
+      `P3-E5 nach App-Neustart: Urteil aus dem gespeicherten Cache, kein KI-Aufruf (${(s3.text || '').match(/AI checks:[^\n]*/)?.[0]})`);
+  }
+
   // ── P1: Datenordner-Sperre an der ECHTEN App (Datenordner = ${APP_DATA_DIR}) ──
   {
     const AKTIV = join(APP_DATA_DIR, 'LATAIF-AKTIV.lock'), SPERRE = join(APP_DATA_DIR, 'WARTUNG-LAEUFT.lock');

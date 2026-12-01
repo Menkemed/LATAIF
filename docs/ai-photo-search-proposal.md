@@ -90,3 +90,28 @@ Ziel: In Collections ein Kundenfoto hochladen und optisch ähnliche vorhandene U
 - Umsetzen als Knopf **„Search by Photo“ neben der Collections-Suchleiste**, ohne automatische KI-Nachprüfung.
 - Hinweis an der Oberfläche: „Foto möglichst von vorne (Zifferblatt / Schauseite)“.
 - Option B (lokale Bild-Vektoren) nur, wenn der Blickwinkel-Fall im Alltag stört.
+
+## Umsetzung v0.8.119 (Option A, Owner-Freigabe 01.12.2026, lokal, nicht released)
+
+- **Bedienung:**
+  - Knopf **„Search by Photo“** neben der Collections-Suchleiste (`PageLayout.searchAddon`).
+  - Dialog `PhotoSearchModal`: Foto wählen (JPEG/PNG/WebP, ≤ 25 MB, im Browser auf ≤ 1.600 px verkleinert) mit Vorschau.
+  - Hinweis „For best results, use a front-facing photo.“
+  - Fortschritt in drei Stufen, **Cancel** jederzeit. Höchstens eine Suche gleichzeitig: Während einer Suche gibt es keinen Startknopf, dazu den Wächter `PhotoSearchGate`.
+- **Kern** `src/core/ai/photo-search.ts`:
+  - gpt-4o-mini-Beschreibung mit demselben Auftrag wie die Artikelfotos, dann `text-embedding-3-small`, dann Kosinus gegen die vorhandenen Float16-Embeddings.
+  - Die **20 ähnlichsten** Artikel; darin verfügbare zuerst, verkaufte danach, markiert mit **SOLD**.
+  - Artikel ohne Embedding werden gezählt, aber nicht neu berechnet.
+- **Anzeige:** Treffer als bestehende Detailkarte `ProductHoverCard` mit Ähnlichkeit in %. Klick öffnet den Artikel.
+- **Nichts gespeichert:** Kundenfoto, Beschreibung und Suchvektor leben nur im Dialog.
+- **Kosten:** zwei Aufrufe je Suche, keine automatische KI-Nachprüfung. Gezählt als `photo_search_description` / `photo_search_embedding` im KI-Zählwerk (Einstellungen → AI), etwa 0,0035 USD je Suche.
+- **Fehler:**
+  - KI-Fehler, fehlender Schlüssel und ungeeignetes Bild ergeben eine klare Meldung, kein Teilergebnis.
+  - Bei Abbruch wird nichts angezeigt und nichts gemeldet.
+- **PC2:**
+  - Der Knopf ist gesperrt, Hinweis „Search by Photo is only available on the main computer.“ Grund: Der PC2 erhält die Artikelliste ohne Vektoren (seit v0.8.116).
+  - Der alte PC2 v0.8.101 ist unberührt: kein neuer Befehl, kein Protokollwechsel.
+  - Fotosuche am PC2 über den Primary wäre ein eigener Schritt: neue Primary-Route, Rang dort.
+- **Tests:**
+  - `test/ai-opt/photo-search.test.ts` 26/0, KI gestubbt;
+  - E2E `ai-opt-ui` Block P4, simulierte KI.
