@@ -13,7 +13,9 @@ import { killStarted, killTestImage, spawnTracked, waitTestImageGone, closeTestW
 import { maus, mausText, waehle, tippe } from './_e2e-mouse.mjs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync, openSync, closeSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -129,7 +131,8 @@ async function waitInvoke(c) { const end = Date.now() + 60000; while (Date.now()
 const SHELL = 'a[href="/settings"]';
 const geh = (c, route) => c.ev(`history.pushState({}, '', ${S(route)}); window.dispatchEvent(new PopStateEvent('popstate')); return 1;`);
 async function gehFrisch(c, route) { await geh(c, '/tasks'); await sleep(700); await geh(c, route); await sleep(1500); }
-const spuelen = (p) => p.ev('return await window.__TAURI_INTERNALS__.invoke("flush_database_now").catch((e)=>String(e));');
+const SPUELEN_MS = [];
+const spuelen = async (p) => { const t0 = performance.now(); const r = await p.ev('return await window.__TAURI_INTERNALS__.invoke("flush_database_now").catch((e)=>String(e));'); SPUELEN_MS.push(performance.now() - t0); return r; };
 const q = (sel) => `document.querySelector(${S(sel)})`;
 const alleOk = (r) => (r.every((x) => x === 'OK') ? 'OK' : r.join(' | '));
 const text = (c, sel) => c.ev(`return (document.querySelector(${S(sel)})?.textContent || '').replace(/\\s+/g, ' ').trim();`);
@@ -593,10 +596,16 @@ try {
     const s = await scanne();
     const vergleiche = (s.neu || []).filter((x) => x.art === 'paarvergleich');
     MESSWERTE.push({ scanMitSchluessel: { vergleiche: vergleiche.length } });
-    ok(s.r === 'OK' && vergleiche.length === 1, `D1 Scan: genau EIN Foto-Paarvergleich (die beiden Artikel mit Foto); Paare ohne Foto, Modellstücke und verschiedene Seriennummern ohne KI (${vergleiche.length})`);
+    // P3: Alpha und Beta tragen DASSELBE Foto (Fall C) und sind keine Modellgruppe → Bildurteil „identisch" ohne KI-Aufruf.
+    ok(s.r === 'OK' && vergleiche.length === 0 && /AI checks: 0 new, 1 reused/.test(s.text || ''),
+      `D1 Scan: identisches Foto ohne KI-Paarvergleich; Paare ohne Foto, Modellstücke und verschiedene Seriennummern ohne KI (${vergleiche.length}; ${(s.text || '').match(/AI checks:[^\n]*/)?.[0]})`);
     ok(/Serpenti Alpha/.test(s.text || '') && /Serpenti Beta/.test(s.text || ''), 'D2 die bestätigte Gruppe wird angezeigt (zur Entscheidung, nichts automatisch)');
     await spuelen(primary).catch(() => null);
     ok(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM products')[0]?.n === vorArtikel, 'D3 keine automatische Löschung oder Zusammenführung');
+    const s2 = await scanne();
+    ok(s2.r === 'OK' && (s2.neu || []).filter((x) => x.art === 'paarvergleich').length === 0 && /Serpenti Alpha/.test(s2.text || ''), 'D4 Wiederholungs-Scan: wieder kein KI-Aufruf, gleiche Gruppe');
+    const cacheRoh = await primary.ev("return localStorage.getItem('lataif.duplicatePairCache') || '';");
+    ok(!/Serpenti|ai-/.test(cacheRoh), `D5 Paar-Cache ohne Artikel-ID/Namen (${cacheRoh.length} Zeichen)`);
   }
 
   // ── G 1b: weiteres Foto an X (Hauptfoto bleibt) — keine KI-Anfrage, KI-Daten unverändert ──
@@ -669,6 +678,96 @@ try {
     const alerts = [...JSON.parse(await primary.ev('return JSON.stringify(window.__alerts);')), ...JSON.parse(await client.ev('return JSON.stringify(window.__alerts);'))];
     ok(alerts.length === 0, `ENDE keine Browser-Meldung (${S(alerts)})`);
     ok((await client.ev('return window.__dbHits.length;')) === 0, 'ENDE PC2 greift auf keine lokale Datenbank zu');
+  }
+  // ── P1: Datenordner-Sperre an der ECHTEN App (Datenordner = ${APP_DATA_DIR}) ──
+  {
+    const AKTIV = join(APP_DATA_DIR, 'LATAIF-AKTIV.lock'), SPERRE = join(APP_DATA_DIR, 'WARTUNG-LAEUFT.lock');
+    const MS = join(process.cwd(), 'scripts', 'maint', 'manuelle-sicherung.mjs');
+    const F16 = join(process.cwd(), 'scripts', 'maint', 'embedding-f16.mjs');
+    const MOD = join(process.cwd(), 'scripts', 'maint', 'datenordner-sperre.mjs');
+    const shaDb = () => createHash('sha256').update(readFileSync(BIZ_DB)).digest('hex');
+    const belegt = () => { try { closeSync(openSync(AKTIV, 'r+')); return false; } catch (e) { return e.code === 'EBUSY' || e.code === 'EPERM'; } };
+    ok(belegt(), 'P1-1 laufende App hält LATAIF-AKTIV.lock exklusiv');
+    const sich = spawnSync(process.execPath, [MS, 'sichern', '--quelle', APP_DATA_DIR, '--ziel', RUN, '--name', '2026-12-01_e2e-sperre', '--ruhe-sekunden', '0', '--nur-pfad', join(RUN, 'x', 'lataif.exe')], { encoding: 'utf8' });
+    ok(sich.status !== 0 && /LATAIF läuft/.test(sich.stderr + sich.stdout) && !existsSync(SPERRE), 'P1-2 Sicherung bei laufender App verweigert, keine Sperre zurückgelassen');
+    const f16 = spawnSync(process.execPath, [F16, 'umstellen', '--db', BIZ_DB, '--bestaetigen', 'lataif.db'], { encoding: 'utf8' });
+    ok(f16.status !== 0 && /LATAIF läuft/.test(f16.stdout + f16.stderr) && !existsSync(SPERRE), 'P1-3 embedding-f16 bei laufender App verweigert');
+    // Primary + PC2 schließen (PC2 zuerst)
+    const pids = startedPids();
+    try { client?.close(); primary?.close(); } catch { /* zu */ }
+    client = null; primary = null;
+    for (const pid of pids.reverse()) { await closeTestWindow(pid, APP).catch(() => null); await closeTestWindow(pid, CLIENT_APP).catch(() => null); }
+    await waitTestImageGone('lataif.exe'); await waitTestImageGone('lataif-e2e-client.exe');
+    ok(!belegt(), 'P1-4 nach dem Schließen ist der Datenordner frei');
+    // Startzeit (warm): Prozessstart bis Anmeldemaske/Shell; danach geordnet schließen
+    const startMs = [];
+    const starte = async (stdio = 'ignore') => spawnTracked(APP, [], { env: appEnv(), stdio, detached: false });
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      const kind = await starte();
+      const c = await attachOnly(APP_CDP, 120000);
+      await waitFor(c, SHELL + ', input[type="password"]', 90000);
+      startMs.push(Math.round(performance.now() - t0));
+      c.close(); await closeTestWindow(kind.pid, APP); await waitTestImageGone('lataif.exe');
+    }
+    MESSWERTE.push({ appStartWarmMs: startMs });
+    ok(startMs.length === 3, `P1-5 App-Start bis zur ersten Maske gemessen (${startMs.join(' / ')} ms)`);
+    // Wartungssperre liegt → die App startet nicht, die Datenbank bleibt unberührt
+    const shaVor = shaDb();
+    writeFileSync(SPERRE, JSON.stringify({ werkzeug: 'e2e-probe', stand: 'laeuft', pid: process.pid, rechner: os.hostname() }));
+    {
+      const kind = await starte(['ignore', 'pipe', 'pipe']);
+      let err = ''; kind.stderr.on('data', (d) => { err += d; });
+      const code = await new Promise((r) => { const t = setTimeout(() => r('LAEUFT'), 30000); kind.once('exit', (c) => { clearTimeout(t); r(c); }); });
+      ok(code === 1 && /maintenance lock present/.test(err) && shaDb() === shaVor && !belegt(), `P1-6 Wartungssperre: App beendet sich sofort (Code ${code}), Datenbank unverändert`);
+      if (code === 'LAEUFT') { killStarted(); await waitTestImageGone('lataif.exe'); }
+    }
+    rmSync(SPERRE);
+    // Gleichzeitige Starts (App und Werkzeug im selben Augenblick): nie beide weiter
+    const kindJs = `const S = await import(${S('file:///' + MOD.split('\\').join('/'))}); try { const h = S.wartungBeginnen(${S(APP_DATA_DIR)}, { werkzeug: 'e2e-gleichzeitig', stand: 'laeuft' }); console.log('GEWONNEN'); await new Promise((r) => setTimeout(r, 12000)); h.beenden(); } catch (e) { console.log('VERWEIGERT ' + e.message); }`;
+    const ergebnisse = [];
+    for (let i = 0; i < 4; i++) {
+      // abwechselnd: Werkzeug und App im selben Augenblick / App zuerst, Werkzeug mitten in deren Start (0,3–1,5 s)
+      const werkzeugStarten = () => spawnTracked(process.execPath, ['--input-type=module', '-e', kindJs], { stdio: ['ignore', 'pipe', 'pipe'] }, { node: process.execPath, app: APP, client: CLIENT_APP });
+      let werkzeug, app;
+      if (i % 2 === 0) { werkzeug = werkzeugStarten(); app = await starte(['ignore', 'pipe', 'pipe']); }
+      else { app = await starte(['ignore', 'pipe', 'pipe']); await sleep([300, 1500][(i - 1) / 2] ?? 800); werkzeug = werkzeugStarten(); }
+      let wOut = ''; werkzeug.stdout.on('data', (d) => { wOut += d; });
+      const appCode = await new Promise((r) => { const t = setTimeout(() => r('LAEUFT'), 9000); app.once('exit', (c) => { clearTimeout(t); r(c); }); });
+      await warteAuf(() => /GEWONNEN|VERWEIGERT/.test(wOut), 15000);
+      const gewonnen = /GEWONNEN/.test(wOut);
+      ergebnisse.push(`${gewonnen ? 'Werkzeug' : 'App'}(${appCode})`);
+      ok(gewonnen ? appCode === 1 : appCode === 'LAEUFT', `P1-7.${i + 1} gleichzeitiger Start: genau einer läuft weiter (${gewonnen ? 'Werkzeug gewann, App beendet' : 'App gewann, Werkzeug verweigert'}: ${appCode})`);
+      if (appCode === 'LAEUFT') { await closeTestWindow(app.pid, APP); }
+      await new Promise((r) => (werkzeug.exitCode !== null ? r(0) : werkzeug.once('exit', r)));
+      await waitTestImageGone('lataif.exe');
+      ok(!existsSync(SPERRE) && !belegt(), `P1-7.${i + 1} danach keine Sperre übrig`);
+    }
+    MESSWERTE.push({ gleichzeitig: ergebnisse });
+    // Recovery: Werkzeug hart abgestürzt → Sperre liegt, App startet nicht; derselbe Werkzeuglauf übernimmt und gibt frei
+    const tot = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(SPERRE, JSON.stringify({ werkzeug: 'embedding-f16', stand: 'umstellen', pid: Number(tot), rechner: os.hostname() }));
+    {
+      const kind = await starte(['ignore', 'pipe', 'pipe']);
+      const code = await new Promise((r) => { const t = setTimeout(() => r('LAEUFT'), 30000); kind.once('exit', (c) => { clearTimeout(t); r(c); }); });
+      ok(code === 1, `P1-8 verwaiste Sperre nach Absturz: App startet nicht (${code})`);
+      if (code === 'LAEUFT') { killStarted(); await waitTestImageGone('lataif.exe'); }
+    }
+    const rec = spawnSync(process.execPath, [F16, 'umstellen', '--db', BIZ_DB, '--bestaetigen', 'lataif.db'], { encoding: 'utf8' });
+    ok(rec.status === 0 && !existsSync(SPERRE), `P1-9 Recovery: Werkzeug übernimmt die eigene verwaiste Sperre, läuft durch, gibt frei (${(rec.stdout.match(/"geaendert": \d+/) || [''])[0]})`);
+    {
+      const kind = await starte();
+      const c = await attachOnly(APP_CDP, 120000);
+      const da = await waitFor(c, SHELL + ', input[type="password"]', 90000).then(() => true).catch(() => false);
+      ok(da && belegt(), 'P1-10 danach startet die App normal und hält den Datenordner');
+      c.close(); await closeTestWindow(kind.pid, APP); await waitTestImageGone('lataif.exe');
+    }
+  }
+  {
+    const z = [...SPUELEN_MS].sort((a, b) => a - b);
+    const med = z.length ? Math.round(z[Math.floor(z.length / 2)]) : null;
+    MESSWERTE.push({ speichernMs: { n: z.length, p50: med, max: z.length ? Math.round(z[z.length - 1]) : null, dbBytes: existsSync(BIZ_DB) ? statSync(BIZ_DB).size : null } });
+    ok(z.length > 0, `MESS Speichern (flush_database_now nach den Änderungen der Fälle): n=${z.length}, p50 ${med} ms, max ${z.length ? Math.round(z[z.length - 1]) : '-'} ms`);
   }
 } catch (e) {
   FAIL++; fails.push('harness: ' + (e?.message ?? e)); console.error(e);

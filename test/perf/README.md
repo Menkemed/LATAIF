@@ -197,3 +197,10 @@ Die synthetischen Kandidatenzahlen sind nicht aussagekräftig: Klone ähneln sic
 3. **Jedes Speichern schreibt die ganze Datei:** bei 50k sind das 261 MB je Speichervorgang. Gemessen ist hier nur `export`, das Schreiben auf die Platte kommt dazu.
 
 Nichts davon ist heute umgesetzt, gemäß der Regel „keine vorsorglichen Architekturänderungen“.
+
+**Echte App (E2E `ai-opt-ui`, 01.12.2026, Debug-E2E-Build, kleiner Testbestand):**
+- App-Start vom Prozessstart bis zur ersten Maske, warm: **1.637 / 1.653 / 1.633 ms**.
+  - Nicht 1:1 mit `release_e2e_app` vergleichbar (1,81 s warm, Release-Profil, älterer Stand).
+  - Eine Verschlechterung durch die neue Datenordner-Sperre ist nicht zu erkennen.
+- Speichern (`flush_database_now` nach echten Änderungen): n = 11, **p50 4 ms, max 39 ms**.
+- Mit dem Produktionsbestand nicht gemessen: Der E2E-Lauf nutzt den Testbestand, das Release-Perf-E2E bräuchte einen Release-Build.

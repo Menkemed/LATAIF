@@ -56,3 +56,37 @@ Ziel: In Collections ein Kundenfoto hochladen und optisch ähnliche vorhandene U
 - Wird die bezahlte Qualitätsprobe freigegeben (≈ 0,1–0,5 USD)?
 - Option B: Darf der Installer wachsen (Modell 150–350 MB), oder wird das Modell nachgeladen?
 - Wo genau soll der Knopf in Collections sitzen? Und auch am Handy?
+
+## Qualitätsprobe Option A (01.12.2026, Owner-Freigabe ≤ 0,50 USD)
+
+- **Ablauf:** wie in der App. gpt-4o-mini beschreibt das Foto (gleicher Auftrag, `PHOTO_DESCRIBE_*`), dann `text-embedding-3-small`, dann Kosinus gegen die **vorhandenen** 498 Embeddings einer **Kopie** der Produktions-DB.
+  - Es wurde nichts neu berechnet, nichts in LATAIF geschrieben und kein Zählwerk berührt.
+  - Keine automatische KI-Nachprüfung.
+- **Kosten:** 63 Suchen, 126 Aufrufe, 1,43 Mio. Eingabe-Token, **0,218 USD gesamt = 0,0035 USD je Suche**.
+- **Abfragen:**
+  - Blickwinkel: das 2. Galeriefoto des Stücks, also ein echtes anderes Foto (31: 13 Uhren, 18 Schmuck).
+  - Licht: das Hauptfoto dunkel und warm (16).
+  - Hintergrund: das Hauptfoto 14° gedreht, kleiner, auf unruhigem Holz-Hintergrund (16).
+- **Treffer:** Ein Treffer ist das Stück selbst oder ein Stück derselben Modellgruppe. Rang unter 498.
+
+| Bedingung | n | Top-1 | Top-5 | Top-10 | Top-20 |
+|---|--:|--:|--:|--:|--:|
+| Licht (dunkel/warm) | 16 | 14 | 16 | 16 | 16 |
+| Hintergrund + Drehung | 16 | 10 | 16 | 16 | 16 |
+| anderer Blickwinkel (echtes 2. Foto) | 31 | 12 | 19 | 23 | 27 |
+| … davon Uhren | 13 | 4 | 6 | 10 | – |
+| … davon Schmuck | 18 | 8 | 13 | 13 | – |
+| **gesamt** | 63 | 36 (57 %) | 51 (81 %) | 55 (87 %) | 59 (94 %) |
+
+**Bewertung:**
+- Licht und Hintergrund sind robust: immer in den Top-5, meist Platz 1.
+- Ein **anderer Blickwinkel** ist die Schwäche.
+  - Eine Uhr von der Seite oder von hinten wird anders beschrieben (Gehäuse, Boden statt Zifferblatt). Nur 6 von 13 Uhren landen in den Top-5.
+  - Bei Schmuck sind es 13 von 18 in den Top-5.
+- Die Probe ist klein (63 Suchen); die Zahlen sind eine Größenordnung, keine Statistik.
+
+**Empfehlung:**
+- Option A ist für eine Vorschlagsliste ausreichend: **Top-20 anzeigen**, Treffer in 94 % der Fälle.
+- Umsetzen als Knopf **„Search by Photo“ neben der Collections-Suchleiste**, ohne automatische KI-Nachprüfung.
+- Hinweis an der Oberfläche: „Foto möglichst von vorne (Zifferblatt / Schauseite)“.
+- Option B (lokale Bild-Vektoren) nur, wenn der Blickwinkel-Fall im Alltag stört.

@@ -49,3 +49,23 @@ Schließt die oben genannte Lücke und sichert alle datenbankverändernden Wartu
   - `test/maint/datenordner-sperre.test.ts` 38/0 (App-Attrappe hält die Datei per PowerShell mit FileShare None; 6 gleichzeitige Starts; Absturz; pid-Wiederverwendung; Zurückspielen);
   - `manuelle-sicherung` 36/0, `changelog-schlankung` 63/0, `a2-stufen` 43/0, `embedding-codec` 28/0;
   - cargo `maintenance_lock`, `instance_lock`, `data_root_move` 56/0.
+
+### Nachtrag P1-Abschluss (01.12.2026)
+
+- **Restlücke Umzug geschlossen:** Steht ein Datenordner-Umzug an, nimmt der Start vor `resolve_with_pending_move` den Wächter `maintenance_lock::guard_pending_move`.
+  - Er belegt die **Quelle** als „App aktiv“, für die Dauer des Umzugs.
+  - Er prüft die Wartungssperre in **Quelle und Ziel**. Bei einer Sperre gibt es keinen Umzug und keinen Start.
+  - Der Wächter wird vor der normalen Datenordner-Sperre freigegeben.
+  - Rust-Test `pending_move_is_guarded_in_source_and_target_and_before_the_move_runs`.
+- **Alle schreibenden Werkzeuge nutzen die gemeinsame Sperre:**
+  - in `scripts/maint/`: `manuelle-sicherung`, `embedding-f16`, `changelog-schlankung`;
+  - `scripts/d4/d4d_changelog_migrate.mjs` (`--execute`);
+  - `scripts/data-fix-v0897.mts` und `scripts/k5-ord2-fix.mts` (`--apply`).
+  - Nur lesend und daher ohne Sperre: `bildmigration-vergleich`, `galerie-wartung-vergleich`, `d4c_changelog_dry_run`.
+  - Ein Quelltext-Pin in `test/maint/datenordner-sperre.test.ts` (48/0) schlägt an, sobald ein neues schreibendes DB-Skript ohne Sperre dazukommt.
+- **Echte App (E2E `ai-opt-ui`, Block P1):**
+  - laufende App hält die Datei;
+  - Sicherung und embedding-f16 werden verweigert;
+  - liegt eine Wartungssperre, beendet sich die App sofort und die DB bleibt byte-gleich;
+  - vier gleichzeitige Starts von App und Werkzeug: es läuft jeweils genau einer weiter;
+  - Recovery: verwaiste Sperre → App startet nicht → das Werkzeug übernimmt und gibt frei → die App startet normal.
