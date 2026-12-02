@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Wrench, FileText } from 'lucide-react';
+import { Wrench, FileText, FileSpreadsheet } from 'lucide-react';
 import { PageLayout } from '@/components/layout/PageLayout';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -19,6 +19,7 @@ import { QuickCustomerModal } from '@/components/customers/QuickCustomerModal';
 import { useRepairStore } from '@/stores/repairStore';
 import { useCustomerStore } from '@/stores/customerStore';
 import { useProductStore } from '@/stores/productStore';
+import { exportRepairsToExcel } from './repair-excel';
 import { useOrderStore } from '@/stores/orderStore';
 import { useInvoiceStore } from '@/stores/invoiceStore';
 import { useSupplierStore } from '@/stores/supplierStore';
@@ -137,6 +138,9 @@ export function RepairList() {
   const { invoices, loadInvoices } = useInvoiceStore();
   const { suppliers, loadSuppliers } = useSupplierStore();
   const [showNew, setShowNew] = useState(false);
+  // REPAIR-EXCEL (v0.8.120) — exportiert genau die gefilterte, sortierte Liste (alle Treffer).
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [excelFehler, setExcelFehler] = useState('');
   // Was beim Anlegen noch fehlt — in der Maske, nicht als stiller Abbruch (Feldbefund: „Create Repair tut nichts").
   const [createHinweis, setCreateHinweis] = useState('');
   const [filterStatus, setFilterStatus] = useListState<RepairStatus | ''>('filterStatus', '');
@@ -568,12 +572,23 @@ export function RepairList() {
                 }}>{sf.label}</button>
             ))}
           </div>
+          <Button variant="secondary" disabled={excelBusy || filtered.length === 0} data-repair-export-excel
+            title={filtered.length === 0 ? 'No repairs to export' : `Export the ${filtered.length} repair(s) shown with the current filters`}
+            onClick={() => {
+              setExcelBusy(true); setExcelFehler('');
+              exportRepairsToExcel(filtered, products, categories)
+                .catch((e) => { console.error('[Repair-Excel]', e); setExcelFehler('Excel export failed: ' + (e instanceof Error ? e.message : String(e))); })
+                .finally(() => setExcelBusy(false));
+            }}>
+            <FileSpreadsheet size={14} /> {excelBusy ? 'Exporting…' : 'Export Excel'}
+          </Button>
           <Button variant="primary" onClick={openNew} data-repair-new>New Repair</Button>
         </div>
       }
     >
       {/* R5C — der Ausgang jeder Handlung dieser Liste, an einer Stelle. */}
       <WriteError text={w.fehler} />
+      <WriteError text={excelFehler} />
       {/* Bulk-Action-Toolbar */}
       {validSelectedIds.size > 0 && (
         <div style={{

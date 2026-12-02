@@ -9,6 +9,7 @@
 //   /repairs/:id  „Edit" → Zahlwege, Kartenart, Kosten, Referenz, Diagnose, Foto → Save → repairs.update
 //   /repairs      Auswahl → „Create Combined Invoice"                                    → repairs.create_invoice
 //   /repairs/:id  „Create Invoice" → Steuer → Nummernart                                 → repairs.create_invoice
+//   /repairs      „Export Excel" (v0.8.120) — Primary und PC2, echte Maus/Tastatur: genau die gefilterte Liste, Fotos, Summe
 //
 // Bewiesen wird: genau EINE Buchung je Handlung, nichts, was der Primary bestimmt, im Rumpf,
 // verlorene Antworten legen nichts doppelt an, ein Fehler mitten in der Rechnung hinterlässt nichts
@@ -23,6 +24,8 @@ import { existsSync, mkdirSync, rmSync, readdirSync, writeFileSync } from 'node:
 import { deflateSync } from 'node:zlib';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import ExcelJS from 'exceljs';
+import { maus, tippe } from './_e2e-mouse.mjs';
 
 const IDENT = 'com.lataif.app.e2e';
 const CLIENT_IDENT = 'com.lataif.app.e2e.client';
@@ -977,6 +980,51 @@ try {
     ok(!!r6 && Number(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM invoices')[0]?.n) === invVorher + 1, 'WIEDERHOLT genau EINE Rechnung');
     ok(/^Repair Service · R5C-0006 · /.test(String(dbQ(BIZ_DB, 'SELECT notes FROM invoices WHERE id = ?', [r6])[0]?.notes)),
       `WIEDERHOLT …fuer genau diese Reparatur, Vermerk einer Reparatur (${dbQ(BIZ_DB, 'SELECT notes FROM invoices WHERE id = ?', [r6])[0]?.notes})`);
+  }
+
+  // ── REPAIR-EXCEL (v0.8.120): Export Excel aus der gefilterten Liste, Primary und PC2 ──
+  {
+    // Der Speichern-Dialog ist nativ: die Testseite fängt nur „Speichern unter" und „Datei schreiben" ab und behält die Bytes.
+    // Tauri-IPC läuft über fetch(http://ipc.localhost/<befehl>) — nur diese zwei Befehle werden beantwortet, alles andere geht durch.
+    const fang = "if(!window.__xl){window.__xl={}; const of=window.fetch; window.fetch=async(...a)=>{ const u=String(a[0]&&a[0].url?a[0].url:a[0]); const ok=(v)=>new Response(JSON.stringify(v),{headers:{'Tauri-Response':'ok','content-type':'application/json'}}); if(/plugin%3Adialog%7Csave/.test(u)){ window.__xl.save=(window.__xl.save||0)+1; return ok('C:/lataif-e2e/repairs.xlsx'); } if(/plugin%3Afs%7Cwrite_file/.test(u)){ const b=a[1]&&a[1].body; const d=b instanceof Uint8Array?b:(b instanceof ArrayBuffer?new Uint8Array(b):(b&&b.buffer?new Uint8Array(b.buffer,b.byteOffset,b.byteLength):null)); window.__xl.bytes=d?Array.from(d):null; return ok(null); } return of(...a); }; } window.__xl.bytes=null; window.__xl.save=0; return 1;";
+    const exportiere = async (c, wer, suche) => {
+      await c.ev(fang);
+      await c.ev("const i=[...document.querySelectorAll('input')].find(x=>/Search by repair/.test(x.placeholder||'')); if(i) i.setAttribute('data-e2e-rsuche','1'); return !!i;");
+      const t = await tippe(c, '[data-e2e-rsuche]', suche);
+      await sleep(1500);
+      const zeilen = JSON.parse(await c.ev("return JSON.stringify([...document.querySelectorAll('[data-repair-row]')].map(e=>e.getAttribute('data-repair-row')));"));
+      const m = await maus(c, '[data-repair-export-excel]');
+      await warteBis(c, "window.__xl && window.__xl.bytes", 60000);
+      const bytes = JSON.parse(await c.ev('return JSON.stringify(window.__xl.bytes||[]);'));
+      const fehler = await fehlerAnzeige(c);
+      ok(t === 'OK' && m === 'OK' && bytes.length > 0 && !fehler, `EXCEL ${wer}: Suche getippt, Knopf mit der Maus, Datei geschrieben (${t}/${m}, ${bytes.length} Byte${fehler ? ', ' + fehler : ''})`);
+      const wb = new ExcelJS.Workbook();
+      if (bytes.length) await wb.xlsx.load(Buffer.from(bytes));
+      const ws = wb.getWorksheet('Repairs');
+      const nummern = zeilen.map((id) => dbQ(BIZ_DB, 'SELECT repair_number AS n FROM repairs WHERE id = ?', [id])[0]?.n);
+      const inDatei = ws ? Array.from({ length: Math.max(0, ws.rowCount - 2) }, (_, i) => ws.getRow(i + 2).getCell(1).value) : [];
+      ok(zeilen.length > 0 && S(inDatei) === S(nummern), `EXCEL ${wer}: genau die ${zeilen.length} gefilterten Reparaturen in Listenreihenfolge (${S(inDatei)})`);
+      const preise = zeilen.map((id) => Number(dbQ(BIZ_DB, 'SELECT charge_to_customer AS c FROM repairs WHERE id = ?', [id])[0]?.c) || 0);
+      const summe = Math.round(preise.reduce((a, b) => a + b, 0) * 1000) / 1000;
+      const last = ws?.getRow(ws.rowCount);
+      ok(last?.getCell(1).value === 'TOTAL' && Number(last?.getCell(5).value) === summe, `EXCEL ${wer}: Gesamtsumme ${summe} BHD (${last?.getCell(5).value})`);
+      const mitFoto = zeilen.filter((id) => Number(dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM media_links WHERE entity_type = 'repair' AND entity_id = ? AND deleted_at IS NULL", [id])[0]?.n) > 0).length;
+      const bilder = ws ? ws.getImages() : [];
+      const exts = bilder.map((b) => b.range.ext);
+      ok(mitFoto > 0 && bilder.length >= mitFoto && exts.every((e) => e.width > 0 && e.height > 0 && Math.max(e.width, e.height) === 110),
+        `EXCEL ${wer}: echte Fotos eingebettet (${bilder.length} Bilder, ${mitFoto} Reparaturen mit Foto im Speicher), einheitliche Kiste ${S(exts)}`);
+      const desc = ws ? Array.from({ length: Math.max(0, ws.rowCount - 2) }, (_, i) => String(ws.getRow(i + 2).getCell(3).value ?? '')) : [];
+      ok(desc.every((d) => !/\n\s*\n/.test(d)) && ws?.getRow(2).getCell(3).alignment?.wrapText === true, `EXCEL ${wer}: Description ohne Leerzeilen, mit Textumbruch`);
+      await tippe(c, '[data-e2e-rsuche]', '');
+      return bytes.length;
+    };
+    client = await lade(client, '/repairs');
+    await warteBis(client, "document.querySelector('[data-repair-export-excel]')", 30000);
+    await exportiere(client, 'PC2', 'R5C PC2');
+    geh(primary, '/repairs'); await sleep(2500);
+    await warteBis(primary, "document.querySelector('[data-repair-export-excel]')", 30000);
+    await exportiere(primary, 'Primary', 'R5C');
+    ok((await treffer(client)).length === 0, 'EXCEL PC2 greift dabei auf keine lokale Datenbank zu');
   }
 
   // ── Der Client besitzt weiterhin nichts ────────────────────────────────
