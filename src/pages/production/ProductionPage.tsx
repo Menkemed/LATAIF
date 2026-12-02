@@ -12,6 +12,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { todayIso, latestBusinessDate } from '@/core/utils/business-date';
 import { SearchMultiSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { NewProductModal } from '@/components/products/NewProductModal';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { useProductionStore } from '@/stores/productionStore';
@@ -219,6 +220,7 @@ export function ProductionPage() {
             <SearchMultiSelect
               label=""
               placeholder="Search inventory..."
+              matchAllWords
               options={availableProducts.map(p => {
                 const res = productReservations.get(p.id);
                 const resHint = res && res.qty > 0
@@ -228,6 +230,7 @@ export function ProductionPage() {
                   id: p.id, label: productDisplayName(p),
                   subtitle: `${fmt(inputValueOf(p))} BHD${resHint}`,
                   meta: p.sku,
+                  searchText: productPickerSearchText(p),
                 };
               })}
               value={selectedInputIds}

@@ -11,6 +11,7 @@ import { bahrainTodayIso } from '@/core/utils/payment-date';
 import { repairCostDatePrompt } from '@/core/repairs/repair-cost-date';
 import { ImageUpload } from '@/components/ui/ImageUpload';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { RepairHoverCard } from '@/components/repairs/RepairHoverCard';
 import { hoverCardPosition } from '@/core/repairs/repair-hover';
@@ -23,7 +24,6 @@ import { useInvoiceStore } from '@/stores/invoiceStore';
 import { useSupplierStore } from '@/stores/supplierStore';
 import { useEmployeeStore } from '@/stores/employeeStore';
 import { matchesDeep } from '@/core/utils/deep-search';
-import { productSearchText } from '@/core/utils/product-format';
 import { formatLotLabel } from '@/core/lots/lot-queries';
 import { useSharedRead } from '@/core/data/shared-read';
 import { productLotsFor, LEERE_LOSE } from '@/core/data/domain-reads';
@@ -252,7 +252,7 @@ export function RepairList() {
         label: productDisplayName(p) || p.id,
         subtitle: (p.sku || '') + resHint,
         meta: `${p.purchasePrice.toLocaleString('en-US')} BHD`,
-        searchText: productSearchText(p),
+        searchText: productPickerSearchText(p),
       };
     }), [products, productReservations]);
 
@@ -1234,6 +1234,7 @@ export function RepairList() {
                 label="OWN PRODUCT FROM INVENTORY"
                 placeholder="Search by brand, name, SKU, reference, attributes..."
                 options={ownProductOptions}
+                matchAllWords
                 value={form.productId || ''}
                 onChange={pid => {
                   const p = products.find(pp => pp.id === pid);

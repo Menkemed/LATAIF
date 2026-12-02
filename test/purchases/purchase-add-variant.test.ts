@@ -386,7 +386,7 @@ const codeOf = async (p: Promise<unknown>): Promise<string> => { try { await p; 
     'H1 kombinierte Suche: „Cartier Love WG", „love 18K WG", Reihenfolge egal — falsche Farbe/Marke nicht');
   const sel = src('src/components/ui/SearchSelect.tsx');
   ok(/matchAllWords\?: boolean/.test(sel) && /words\.every\(\(w\) => h\.includes\(w\)\)/.test(sel) && /matchAllWords onChange/.test(src('src/components/purchases/VariantLine.tsx')),
-    'H2 Auswahl „Variant of existing": jedes Wort für sich (nur dort eingeschaltet; andere Auswahlen unverändert)');
+    'H2 Auswahl „Variant of existing": jedes Wort für sich (seit 02.12. in allen Artikel-Auswahlen, siehe unified-picker-search)');
   const ft = src('src/components/purchases/PurchaseLineDetail.tsx');
   ok(/cardAttributeText\(cat, attrs\)/.test(ft) && !/query\(|getDatabase|fetch|remoteRead/.test(ft), 'H3 Detailzeile: dieselbe Merkmalzeile wie die Collection-Karte, keine Abfrage');
   ok(['src/pages/purchases/PurchaseCreate.tsx', 'src/pages/purchases/PurchaseEdit.tsx', 'src/pages/purchases/PurchaseDetail.tsx']

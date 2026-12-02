@@ -15,6 +15,7 @@ import { useMemo } from 'react';
 import { Trash2, RotateCcw } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { Bhd } from '@/components/ui/Bhd';
 import { useConsignmentStore } from '@/stores/consignmentStore';
 import { useCustomerStore } from '@/stores/customerStore';
@@ -340,7 +341,7 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
   // P5 (E12) — eine Kommissionsgruppe erscheint EINMAL („group × 3 available"); gewählt wird das Stück mit der
   // kleinsten Nummer, die Menge danach im Gruppenblock. Jedes Stück wird eine eigene Zeile (Owner D-P5-3).
   const options = useMemo(() => {
-    const out: Array<{ id: string; label: string; subtitle: string; meta: string }> = [];
+    const out: Array<{ id: string; label: string; subtitle: string; meta: string; searchText: string }> = [];
     const gesehen = new Set<string>();
     for (const c of frei) {
       const prod = products.find((p) => p.id === c.productId);
@@ -355,6 +356,7 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
           label: `${prod ? productDisplayName(prod) : '—'} · group \u00D7 ${n} available`,
           subtitle: `Consignor: ${kName} · agreed ${(c.agreedPrice || 0).toFixed(3)} BHD per piece`,
           meta: commissionModelLabel(c),
+          searchText: prod ? productPickerSearchText(prod) : '',
         });
         continue;
       }
@@ -363,6 +365,7 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
         label: `${c.consignmentNumber} · ${prod ? productDisplayName(prod) : '—'}`,
         subtitle: `Consignor: ${kName} · agreed ${(c.agreedPrice || 0).toFixed(3)} BHD`,
         meta: commissionModelLabel(c),
+        searchText: prod ? productPickerSearchText(prod) : '',
       });
     }
     return out;
@@ -441,7 +444,7 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
           <span style={{ fontSize: 11, color: '#6B7280' }}>Admin / Manager · one purchase per consignor, separate from the customer invoice</span>
         </div>
         <div style={{ maxWidth: 520 }} data-mixed-con-add>
-          <SearchSelect placeholder="Add a consignment item…" options={options} value="" onChange={(id) => { if (id) add(id); }} />
+          <SearchSelect placeholder="Add a consignment item…" options={options} matchAllWords value="" onChange={(id) => { if (id) add(id); }} />
         </div>
         {invoiceGroups.length > 0 && (
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>

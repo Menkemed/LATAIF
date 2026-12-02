@@ -15,6 +15,7 @@ import { ImageUpload } from '@/components/ui/ImageUpload';
 import { SoftWarn } from '@/components/ui/SoftWarn';
 import { validateCpr, validatePhone } from '@/core/contacts/contact-validate';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import { useMediaScope } from '@/hooks/useMediaScope';
@@ -25,7 +26,7 @@ import { useSupplierStore } from '@/stores/supplierStore';
 import { useProductStore } from '@/stores/productStore';
 import { StaffSelect } from '@/components/employees/StaffSelect';
 import type { Product, Supplier } from '@/core/models/types';
-import { getProductSpecs, productSearchText } from '@/core/utils/product-format';
+import { getProductSpecs } from '@/core/utils/product-format';
 import { latestBusinessDate } from '@/core/utils/business-date';
 // CENTRAL-UI-PARITY R2D — die Vorlage kommt aus der gemeinsamen Ladefunktion.
 import { useSharedRead } from '@/core/data/shared-read';
@@ -274,7 +275,7 @@ export function PurchaseCreate() {
         label: productDisplayName(p),
         subtitle: p.sku || undefined,
         meta: `${fmt(p.purchasePrice || 0)} BHD`,
-        searchText: productSearchText(p),
+        searchText: productPickerSearchText(p),
       })),
     [products]);
 
@@ -642,6 +643,7 @@ export function PurchaseCreate() {
                       <SearchSelect
                         placeholder="Pick product..."
                         options={productOptions}
+                        matchAllWords
                         value={l.productId || ''}
                         onChange={pid => pickProductForLine(idx, pid)}
                         renderPreview={id => {

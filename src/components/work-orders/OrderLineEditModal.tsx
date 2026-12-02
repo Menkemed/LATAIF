@@ -9,8 +9,8 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
-import { productSearchText } from '@/core/utils/product-format';
 import { NewProductModal } from '@/components/products/NewProductModal';
 import { WriteError } from '@/components/shared/WriteError';
 import { useProductStore } from '@/stores/productStore';
@@ -64,7 +64,7 @@ export function OrderLineEditModal({ open, line, productLocked, busy = false, su
     id: p.id,
     label: `${productDisplayName(p)}${p.sku ? ' · ' + p.sku : ''}`,
     subtitle: (p.quantity ?? 0) > 0 ? `${p.quantity} auf Lager` : 'ausverkauft',
-    searchText: productSearchText(p),
+    searchText: productPickerSearchText(p),
   })), [products]);
 
   function pickProduct(pid: string) {
@@ -142,6 +142,7 @@ export function OrderLineEditModal({ open, line, productLocked, busy = false, su
                   <SearchSelect
                     placeholder="Produkt waehlen..."
                     options={productOptions}
+                    matchAllWords
                     value={productId}
                     onChange={pickProduct}
                     renderPreview={id => {

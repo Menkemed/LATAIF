@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { workshopOptions, hasSelectableWorkshop, NO_WORKSHOP_HINT, type WorkshopCandidate } from '@/core/repairs/repair-workshop-choice';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
@@ -21,7 +22,7 @@ import { useSupplierStore } from '@/stores/supplierStore';
 import { getSpotPrices, bhdPerGramFine, marketValuePerGram } from '@/core/market/spot-prices';
 import { goldPurity } from '@/core/gold/purity';
 import { vatEngine } from '@/core/tax/vat-engine';
-import { getProductSpecs, productSearchText } from '@/core/utils/product-format';
+import { getProductSpecs } from '@/core/utils/product-format';
 import type { OrderStatus, OrderType, Product } from '@/core/models/types';
 import { Bhd } from '@/components/ui/Bhd';
 import { MaterialsCard, type MaterialLine } from '@/components/work-orders/MaterialsCard';
@@ -186,7 +187,7 @@ export function OrderCreate() {
       id: p.id,
       label: `${productDisplayName(p)}${p.sku ? ' · ' + p.sku : ''}`,
       subtitle: `${fmt(p.plannedSalePrice ?? p.purchasePrice ?? 0)} BHD${resHint}`,
-      searchText: productSearchText(p),
+      searchText: productPickerSearchText(p),
     };
   }), [products, productReservations]);
 
@@ -891,6 +892,7 @@ export function OrderCreate() {
                         <SearchSelect
                           placeholder="Pick product..."
                           options={productOptions}
+                          matchAllWords
                           value={l.productId || ''}
                           onChange={pid => pickProductForLine(idx, pid)}
                           renderPreview={id => {

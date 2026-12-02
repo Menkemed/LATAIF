@@ -13,7 +13,8 @@ import { useSharedWrites } from '@/core/data/shared-write';
 import { modelCompatibilityReason, isSystemArticle, mayJoinModel, PRODUCT_MODELS_GROUP_OP, type GroupInput, type GroupResult } from '@/core/products/product-models';
 import { groupProductsOnPrimary } from '@/core/products/product-models-primary';
 import { candidateOfProduct, modelMembers, sizeOf, summarizeModel, weightOf } from '@/core/products/product-models-view';
-import { matchesDeep } from '@/core/utils/deep-search';
+import { matchesDeepAllWords } from '@/core/utils/deep-search';
+import { karatSearchTerms } from '@/core/products/variant-seed';
 import { productDisplayName } from '@/core/products/display-name';
 import { ProductTitleHover } from '@/components/products/ProductTitleHover';
 import type { Product } from '@/core/models/types';
@@ -52,7 +53,7 @@ export function GroupItemsModal({ open, onClose, initialSelection, targetKey, on
 
   const rows = useMemo(() => {
     const base = products.filter((p) => !isSystemArticle(p.id, p.categoryId || '') && mayJoinModel(String(p.stockStatus)));
-    const hit = q.trim() ? base.filter((p) => matchesDeep(p, q, [categories.find((c) => c.id === p.categoryId)])) : base;
+    const hit = q.trim() ? base.filter((p) => matchesDeepAllWords(p, q, [categories.find((c) => c.id === p.categoryId), productDisplayName(p), ...karatSearchTerms(p)])) : base;
     return hit.map((p) => {
       const inTarget = target ? productModels[p.id] === target : false;
       let reason: string | null = null;

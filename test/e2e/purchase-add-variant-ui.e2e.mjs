@@ -11,6 +11,8 @@
 //   4  Collections: „Add variant" auch für einen Artikel ohne Modell.
 //   6  Echtes Foto: New Item mit Foto + Existing-Zeile (unverändert); PC2 Edit Purchase → Add variant of existing → dasselbe Medium.
 //   7  Kombinierte Suche „Cartier Love WG"; kompakte Detailzeile in New Purchase und Purchase Detail.
+//   8  Gemeinsame Artikelsuche (02.12.): Invoice-Auswahl und Offer-Mehrfachauswahl finden mit „wg cartier love“ bzw.
+//      „rose clou“ dasselbe wie die Collection — echte Maus, echte Tastatur.
 //   5  Je neuem Artikel ein Los; keine lokale Datenbank am PC2; keine Fehlermeldung.
 //
 // PROZESS-ISOLATION: gestartet nur über `spawnTracked`, beendet nur, was dieser Lauf gestartet hat oder was am
@@ -224,6 +226,22 @@ function writePhoto(file, farbe, gross = false) {
   ]));
 }
 
+/** Gemeinsame Artikelsuche: Auswahlfeld mit der Maus öffnen, Suchtext tippen, sichtbare Einträge (ids) lesen. */
+async function pickerSuche(c, triggerAttr, placeholder, text) {
+  await c.ev(`document.querySelectorAll('[data-e2e-ps],[data-e2e-psq]').forEach(e=>{e.removeAttribute('data-e2e-ps');e.removeAttribute('data-e2e-psq');}); const l=[...document.querySelectorAll('[${triggerAttr}=${S(placeholder)}]')]; const e=l[l.length-1]; if(e) e.setAttribute('data-e2e-ps','1'); return 1;`);
+  const r = await maus(c, '[data-e2e-ps]');
+  if (r !== 'OK') return { r, ids: [] };
+  await sleep(500);
+  const f = await c.ev("const i=document.activeElement; if(!i||i.tagName!=='INPUT'||i.placeholder!=='Type to search...') return 'KEIN-FOKUS'; i.setAttribute('data-e2e-psq','1'); return 'OK';");
+  if (f !== 'OK') return { r: f, ids: [] };
+  const t = await tippe(c, '[data-e2e-psq]', text);
+  await sleep(700);
+  const ids = JSON.parse(await c.ev("return JSON.stringify([...document.querySelectorAll('[data-ss-option]')].map(e=>e.getAttribute('data-ss-option')));"));
+  // Schließen wie ein Mensch: noch einmal auf das Auswahlfeld klicken (Escape würde ein umgebendes Fenster schließen).
+  if (await c.ev("return !!document.querySelector('[data-e2e-psq]');")) await maus(c, '[data-e2e-ps]');
+  await sleep(300);
+  return { r: t, ids };
+}
 async function fotoWaehlen(c, file) {
   await c.send('DOM.enable', {});
   const { root } = await c.send('DOM.getDocument', { depth: -1 });
@@ -607,6 +625,23 @@ try {
     await warteBis(primary, q('[data-purchase-line-detail]'), 20000);
     const d = await primary.ev("return [...document.querySelectorAll('[data-purchase-line-detail]')].map(e=>e.textContent.trim()).join(' | ');");
     ok(/Bracelet · 16 · 18K White · 36\.50 g/.test(d), `7 Purchase Detail: kompakte Zeile unter dem Artikelnamen (${d})`);
+  }
+
+  // ── 8 Gemeinsame Artikelsuche in den Auswahlfeldern (wie Collections) ──
+  {
+    const wg = dbQ(BIZ_DB, "SELECT id FROM products WHERE json_extract(attributes, '$.size') = '16' AND id NOT IN ('pv-a','pv-c')")[0]?.id;
+    const pruefe = (name, a, b) => {
+      ok(a.r === 'OK' && a.ids.includes(wg) && !a.ids.includes('pv-a') && !a.ids.includes('pv-c'), `8 ${name}: „wg cartier love" findet das Weißgold-Stück, nicht Gelb/Rosé (${a.r} ${S(a.ids)})`);
+      ok(b.r === 'OK' && b.ids.includes('pv-c') && !b.ids.includes('pv-a') && !b.ids.includes(wg), `8 ${name}: „rose clou" findet nur Juste un Clou (${b.r} ${S(b.ids)})`);
+    };
+    await gehFrisch(primary, '/invoices/new');
+    await warteBis(primary, "document.querySelector('[data-ss-trigger=\"Pick product...\"]')", 20000);
+    pruefe('Invoice', await pickerSuche(primary, 'data-ss-trigger', 'Pick product...', 'wg cartier love'), await pickerSuche(primary, 'data-ss-trigger', 'Pick product...', 'rose clou'));
+    await gehFrisch(primary, '/offers');
+    await warteBis(primary, "document.querySelector('[data-offer-new]')", 20000);
+    await maus(primary, '[data-offer-new]');
+    await warteBis(primary, "document.querySelector('[data-ssm-trigger=\"Search products by brand, name, SKU...\"]')", 10000);
+    pruefe('Offer', await pickerSuche(primary, 'data-ssm-trigger', 'Search products by brand, name, SKU...', 'wg cartier love'), await pickerSuche(primary, 'data-ssm-trigger', 'Search products by brand, name, SKU...', 'rose clou'));
   }
 
   // ── 5 Nichts doppelt gebucht; New Stock unverändert ──

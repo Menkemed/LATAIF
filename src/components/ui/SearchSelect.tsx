@@ -259,9 +259,11 @@ interface SearchMultiSelectProps {
    *  Dropdown wenn der User mit der Maus ueber eine Option faehrt. id ist
    *  die opt.id der gerade gehoverten Zeile. */
   renderPreview?: (id: string) => React.ReactNode;
+  /** Wie bei SearchSelect: jedes Wort der Suche muss vorkommen, in beliebiger Reihenfolge. Ohne: wie bisher. */
+  matchAllWords?: boolean;
 }
 
-export function SearchMultiSelect({ label, placeholder = 'Search and select...', options, value, onChange, disabled, renderPreview }: SearchMultiSelectProps) {
+export function SearchMultiSelect({ label, placeholder = 'Search and select...', options, value, onChange, disabled, renderPreview, matchAllWords }: SearchMultiSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -274,7 +276,7 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
   const selectedOptions = options.filter(o => value.includes(o.id));
 
   const filtered = query
-    ? options.filter(o => `${o.label} ${o.subtitle || ''} ${o.meta || ''} ${o.searchText || ''}`.toLowerCase().includes(query.toLowerCase())).slice(0, 100)
+    ? options.filter(o => textMatches(`${o.label} ${o.subtitle || ''} ${o.meta || ''} ${o.searchText || ''}`, query, matchAllWords)).slice(0, 100)
     : options.slice(0, 100);
 
   useEffect(() => {
@@ -311,6 +313,7 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
           minHeight: 40,
         }}
         onClick={() => { if (!disabled) { setOpen(!open); setQuery(''); setTimeout(() => inputRef.current?.focus(), 50); } }}
+        data-ssm-trigger={placeholder || label || ''}
       >
         {selectedOptions.length > 0 ? (
           <div className="flex flex-wrap gap-1">
@@ -372,6 +375,7 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
                     background: sel ? 'rgba(15,15,16,0.06)' : (hoveredId === opt.id ? 'rgba(15,15,16,0.04)' : 'transparent'),
                   }}
                   onClick={() => toggle(opt.id)}
+                  data-ss-option={opt.id}
                   onMouseEnter={() => setHoveredId(opt.id)}
                   onMouseLeave={() => setHoveredId(prev => prev === opt.id ? null : prev)}
                 >

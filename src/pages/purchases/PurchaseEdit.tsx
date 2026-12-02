@@ -23,6 +23,7 @@ import { Card } from '@/components/ui/Card';
 import { Bhd } from '@/components/ui/Bhd';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { StaffSelect } from '@/components/employees/StaffSelect';
 import { IdentityPhotoField } from '@/components/identity/IdentityPhotoField';
 import { NewProductModal } from '@/components/products/NewProductModal';
@@ -172,7 +173,7 @@ export function PurchaseEdit() {
   // Teil 2 — dieselbe Artikelauswahl wie beim Anlegen (ohne Reparatur-Service und Edelmetall-Systemartikel).
   const addProductOptions = useMemo(() => products
     .filter((p) => !(p.categoryId || '').startsWith('cat-repair-service') && !(p.categoryId || '').startsWith('cat-bulk-metal') && !p.id.startsWith('bulk-'))
-    .map((p) => ({ id: p.id, label: productDisplayName(p), subtitle: p.sku || undefined, meta: `${fmt(p.purchasePrice || 0)} BHD` })), [products]);
+    .map((p) => ({ id: p.id, label: productDisplayName(p), subtitle: p.sku || undefined, meta: `${fmt(p.purchasePrice || 0)} BHD`, searchText: productPickerSearchText(p) })), [products]);
 
   // ── Was sich geändert hat → das Formular für die Hausfolge ──
   const geaendert = useMemo(() => {
@@ -482,7 +483,7 @@ export function PurchaseEdit() {
                       NEW LINE {i + 1} · {r.mode === 'existing' ? 'EXISTING ITEM' : r.variant ? 'VARIANT OF EXISTING' : 'NEW ITEM'}
                     </label>
                     {r.mode === 'existing' ? (
-                      <SearchSelect placeholder="Pick item..." options={addProductOptions} value={r.productId ?? ''}
+                      <SearchSelect placeholder="Pick item..." options={addProductOptions} matchAllWords value={r.productId ?? ''}
                         onChange={(pid) => {
                           const picked = products.find((x) => x.id === pid);
                           updateAdd(r.key, { productId: pid, unitPrice: r.unitPrice || String(picked?.purchasePrice ?? '') });

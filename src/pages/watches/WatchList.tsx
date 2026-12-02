@@ -332,7 +332,7 @@ export function WatchList() {
     if (searchQuery) {
       // PURCHASE ADD VARIANT — Karat & Color auch als Kurzform (18K WG, WG) suchbar, nur zur Laufzeit, nie gespeichert.
       // …und kombiniert: „Cartier Love WG" — jedes Wort für sich (matchesDeepAllWords).
-      r = r.filter(p => matchesDeepAllWords(p, searchQuery, [categories.find(c => c.id === p.categoryId), ...karatSearchTerms(p)]));
+      r = r.filter(p => matchesDeepAllWords(p, searchQuery, [categories.find(c => c.id === p.categoryId), productDisplayName(p), ...karatSearchTerms(p)]));
     }
     if (filterCategory) r = r.filter(p => p.categoryId === filterCategory);
     // Plan §Production-History (2026-05-18): Consumed-Items haben Sonderbehandlung.

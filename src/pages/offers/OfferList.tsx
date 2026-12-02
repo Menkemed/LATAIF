@@ -8,6 +8,7 @@ import { StatusDot } from '@/components/ui/StatusDot';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect, SearchMultiSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { QuickCustomerModal } from '@/components/customers/QuickCustomerModal';
 import { useOfferStore } from '@/stores/offerStore';
 import { useCustomerStore } from '@/stores/customerStore';
@@ -100,6 +101,7 @@ export function OfferList() {
       id: p.id, label: productDisplayName(p),
       subtitle: `${fmt(p.plannedSalePrice || p.purchasePrice)} BHD${resHint}`,
       meta: p.sku,
+      searchText: productPickerSearchText(p),
     };
   }), [products, productReservations]);
 
@@ -284,6 +286,7 @@ export function OfferList() {
             label="ITEMS"
             placeholder="Search products by brand, name, SKU..."
             options={productOptions}
+            matchAllWords
             value={selectedProductIds}
             onChange={setSelectedProductIds}
           />

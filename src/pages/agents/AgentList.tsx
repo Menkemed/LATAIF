@@ -9,6 +9,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { todayIso, latestBusinessDate } from '@/core/utils/business-date';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productMatchesQuery } from '@/core/products/product-search';
 import { PhoneInput } from '@/components/ui/PhoneInput';
 import { DuplicateWarningBanner } from '@/components/contacts/DuplicateWarningBanner';
 import { findSimilarContacts } from '@/core/contacts/duplicate-check';
@@ -20,7 +21,6 @@ import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { PrintItemsFilterModal } from '@/components/print/PrintItemsFilterModal';
 import { runApprovalPrint } from '@/core/pdf/agent-print-helpers';
 import { approvalPrintImageUrl, exportApprovalsToExcel } from './approval-excel';
-import { productSearchText } from '@/core/utils/product-format';
 import type { ItemListFilter } from '@/core/pdf/itemListPdf';
 import { useAgentStore } from '@/stores/agentStore';
 import { useProductStore } from '@/stores/productStore';
@@ -144,9 +144,8 @@ export function AgentList() {
   // Deep-Match über Brand / Name / SKU / Condition + alle Attribut-Werte —
   // key-agnostisch via productSearchText (gleiche Suche wie Sales/Order/Purchase).
   const filteredTransferProducts = useMemo(() => {
-    const q = transferSearch.trim().toLowerCase();
-    if (!q) return availableProducts;
-    return availableProducts.filter(p => productSearchText(p).includes(q));
+    if (!transferSearch.trim()) return availableProducts;
+    return availableProducts.filter(p => productMatchesQuery(p, transferSearch));
   }, [availableProducts, transferSearch]);
 
   // Owner 14.11.2026 — ein Stück an- oder abwählen (höchstens TRANSFER_BATCH_MAX); der Preis ist mit dem geplanten

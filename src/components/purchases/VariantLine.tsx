@@ -7,14 +7,14 @@
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import type { Category, Product } from '@/core/models/types';
 import { productDisplayName } from '@/core/products/display-name';
 import { isSystemArticle, mayJoinModel, type VariantIntent } from '@/core/products/product-models';
 import { loadVariantGallery } from '@/core/products/product-models-primary';
 import { modelMembers } from '@/core/products/product-models-view';
-import { sameKarat, variantSeed, karatSearchTerms } from '@/core/products/variant-seed';
-import { productSearchText } from '@/core/utils/product-format';
+import { sameKarat, variantSeed } from '@/core/products/variant-seed';
 
 /** Die Variante einer Zeile. photo: 'auto' = Bild des Originals übernehmen, solange Karat & Color gleich ist. */
 export interface VariantDraft { anchorId: string; modelKey: string | null; label: string; excludeIds: string[]; photo: 'auto' | 'yes' | 'no' }
@@ -23,7 +23,7 @@ export interface VariantDraft { anchorId: string; modelKey: string | null; label
 export function variantAnchorOptions(products: readonly Product[]) {
   return products
     .filter((p) => String(p.sourceType || 'OWN').toUpperCase() === 'OWN' && !isSystemArticle(p.id, p.categoryId || '') && mayJoinModel(String(p.stockStatus)))
-    .map((p) => ({ id: p.id, label: productDisplayName(p), subtitle: p.sku || undefined, searchText: [productSearchText(p), ...karatSearchTerms(p)].join(' ') }));
+    .map((p) => ({ id: p.id, label: productDisplayName(p), subtitle: p.sku || undefined, searchText: productPickerSearchText(p) }));
 }
 
 export function makeVariantDraft(anchor: Product, products: readonly Product[], models: Readonly<Record<string, string>>): VariantDraft {

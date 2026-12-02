@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import { useMediaScope } from '@/hooks/useMediaScope';
@@ -23,7 +24,7 @@ import { calcInvoiceLine, toInvoiceLine, unitNetKeepingGross } from '@/core/invo
 import { OVERPAY_CHOICE_REQUIRED, REFUND_PAYOUT_METHODS, type OverpayChoice, type RefundPayoutMethod } from '@/core/invoices/invoice-refund';
 import { formatLotLabel, type StockLot } from '@/core/lots/lot-queries';
 import { Bhd } from '@/components/ui/Bhd';
-import { getProductSpecs, productSearchText } from '@/core/utils/product-format';
+import { getProductSpecs } from '@/core/utils/product-format';
 import { checkEditReason, EDIT_REASON_REQUIRED_MESSAGE } from '@/core/invoices/edit-reason';
 import { keptLineLotShortMessage } from '@/core/invoices/edit-lines';
 import { useSharedRead } from '@/core/data/shared-read';
@@ -145,7 +146,7 @@ function productOptionOf(
     label: productDisplayName(p),
     subtitle: `${fmt(p.plannedSalePrice ?? p.purchasePrice ?? 0)} BHD · stock ${stock}${resHint}${suffix}`,
     meta: p.sku,
-    searchText: productSearchText(p),
+    searchText: productPickerSearchText(p),
   };
 }
 
@@ -1055,6 +1056,7 @@ export function InvoiceCreate() {
                       <SearchSelect
                         placeholder="Pick product..."
                         options={productOptionsForLine(l)}
+                        matchAllWords
                         value={l.productId}
                         onChange={pid => pickProductForLine(idx, pid)}
                         disabled={!!l.returnedQty || !!l.restOf}
