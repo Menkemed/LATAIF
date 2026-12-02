@@ -1666,6 +1666,17 @@ E2E   r5c-billable 27/0 (fertig und abgeholt abgerechnet, empfangen/in Arbeit/zu
 Registry 107 · Matrix 27 / 0 / 11 / 2
 ```
 
+**Stand v0.8.120 (02.12.2026):** Die Prüfungen sind an das Kostenzeilen-Modell (Owner 12.11.) angepasst. Beim Anlegen
+wird die Werkstattgebühr eine offene Werkstattzeile, und `internal_cost` bleibt 0. „INTERNAL PAID FROM“ gibt es nur bei
+Alt-Kopfkosten; mit Zeilen reist `internalPaidFrom` nicht mit und bleibt leer, die Werkstatt wird über ihre
+Verbindlichkeit bezahlt. Marge = Kundenpreis − (Kopfkosten + offene Zeilen). Neu ist der Block EXCEL (Repair List →
+Export Excel, Primary und PC2). Karte (Amex) → Bar → Karte: Amex-Gebühr 2,5 % storniert, Normal-Gebühr 2,2 % gebucht,
+CARD_CLEARING netto, Soll = Haben.
+
+```
+E2E   r5c-repair-parity 130/0 (inkl. EXCEL Primary + PC2)
+```
+
 ## R5D — Agenten-Transfer: anlegen, umwandeln, gesammelt umwandeln (12.09.2026)
 
 ### Befund

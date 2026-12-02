@@ -34,6 +34,12 @@ Stand: 29.10.2026. Grundlage: die vom Owner freigegebene Vorschau „Repair UI R
 - Mit Werkstattgebühr wie bisher (`workshop_supplier_id` + Gebühr → `createRepair` legt die Werkstattzeile an).
 - Ohne Gebühr wird die Werkstatt nur eingeplant. Damit bucht eine später eingetragene Schätzung bei „ready" keine Werkstattgebühr.
 
+**Repair List → Export Excel** (v0.8.120, `core/repairs/repair-workbook.ts`, `pages/repairs/repair-excel.ts`; nur lesend):
+
+- Exportiert genau die gefilterte, sortierte Liste (Filter, Suche, Datumsbereich, Sortierung).
+- Spalten: No. (Reparaturnummer), Image (Titelbild aus dem CAS-Speicher, sonst das Bild des verknüpften eigenen Artikels, auf 360 px verkleinert, in einer einheitlichen Kiste von 110 px ohne Verzerrung), Description (alle Beschreibungsfelder ohne Doppel oder Leerzeilen), Issue (dazu eine abweichende Diagnose), Price (`chargeToCustomer` in BHD, sonst leer) und eine Zeile TOTAL.
+- Primary: lokale Verknüpfung und geprüfter Rohweg. PC2: `repairs.get` und `/api/media`. Kein neuer Fernbefehl.
+
 ## Was unverändert blieb
 
 - **Gespeicherter `repair_type`**: Er bestimmt weiter den Statusweg („Sent to workshop") und die bestehende Kostenregel. Er wird beim Anlegen aus „Wer arbeitet?" gesetzt und durch Zeilen nur hochgestuft (wie bisher). Er wird nie zurückgestuft und an der Detailseite nicht mehr von Hand gewählt.
