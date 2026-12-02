@@ -442,7 +442,8 @@ async function bearbeiten(c) {
   const r = [
     await setByLabel(c, 'ACTUAL COST (BHD)', '55'),
     await setByLabel(c, 'CHARGE TO CUSTOMER (BHD)', '150'),
-    await clickText(c, 'Benefit'), // die ERSTE Gruppe: womit das Haus seine Kosten bezahlt hat
+    // REPAIR-REDESIGN (Owner 12.11.) — „INTERNAL PAID FROM" gibt es nur noch bei Alt-Kopfkosten; mit Kostenzeilen wird
+    // die Werkstatt über ihre Zeile/Verbindlichkeit bezahlt. Hier also nur der Kundenzahlweg.
     await clickText(c, 'Card'),
   ];
   await sleep(300);
@@ -667,8 +668,8 @@ try {
       `CREATE Filiale, Nummer, Gutschein und Anfangsstatus bestimmt der Primary (${pc2Kunde?.repair_number}/${pc2Kunde?.status})`);
     ok(pc2Kunde?.item_brand === 'Rolex' && pc2Kunde?.item_model === 'Submariner' && pc2Kunde?.item_reference === '116610LN'
       && pc2Kunde?.item_serial === 'Z12345' && pc2Kunde?.item_description === 'Kratzer am Glas' && pc2Kunde?.staff_id === 'r5c-emp'
-      && Number(pc2Kunde?.charge_to_customer) === 90 && Number(pc2Kunde?.internal_cost) === 30 && pc2Kunde?.tax_scheme === 'ZERO',
-      'CREATE jede Eingabe der Maske steht in der Zeile — die eigenen Kosten aus der geteilten Ableitung');
+      && Number(pc2Kunde?.charge_to_customer) === 90 && Number(pc2Kunde?.internal_cost) === 0 && pc2Kunde?.tax_scheme === 'ZERO',
+      `CREATE jede Eingabe der Maske steht in der Zeile — keine Kopfkosten, die Werkstattgebühr ist die Werkstattzeile (internal_cost ${pc2Kunde?.internal_cost})`);
     // MEDIA-REPAIR (20.09.) — das Foto liegt im Medienkern, verknüpft mit der Reparatur; die alte Spalte bleibt leer.
     ok(JSON.parse(String(pc2Kunde?.images || '[]')).length === 0 && fotos(pc2Kunde?.id) === 1, `CREATE das Foto hängt an der Reparatur (Medienkern: ${fotos(pc2Kunde?.id)})`);
     const zeilen = dbQ(BIZ_DB, 'SELECT supplier_id, cost_amount FROM repair_lines WHERE repair_id = ?', [pc2Kunde?.id]);
@@ -792,7 +793,7 @@ try {
     const p = up[0]?.payload || {};
     // REPAIR-REDESIGN — mit Kostenzeilen ist Actual Cost deren Summe und an der Maske gesperrt: es reist dann NICHT mit.
     const mitZeilen = Number(dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM repair_lines WHERE repair_id = ? AND status = 'OPEN'", [pc2Kunde?.id])[0]?.n || 0) > 0;
-    ok(typeof p.expectedRevision === 'number' && p.customerPaidFrom === 'card' && p.customerCardBrand === 'amex' && p.internalPaidFrom === 'benefit'
+    ok(typeof p.expectedRevision === 'number' && p.customerPaidFrom === 'card' && p.customerCardBrand === 'amex' && (mitZeilen ? !('internalPaidFrom' in p) : p.internalPaidFrom === 'benefit')
       && (mitZeilen ? !('actualCost' in p) : p.actualCost === 55) && p.chargeToCustomer === 150 && p.itemReference === '116500' && p.diagnosis === 'Glas gesprungen',
       `EDIT Fassung, Zahlwege, Kartenart, Kosten, Referenz und Diagnose reisen mit; Actual ${mitZeilen ? 'aus den Zeilen, gesperrt' : 'von Hand'} (${Object.keys(p).join(',')})`);
     ok(!('margin' in p) && !('internalCost' in p) && !('customerPaidAmount' in p) && !('taxScheme' in p) && !S(p).includes('base64'),
@@ -801,11 +802,14 @@ try {
       `EDIT das vorhandene Foto nach seiner Stelle, das neue als Ablagekennung (${S(p.photos)})`);
     await spuelen(primary);
     const z = dbQ(BIZ_DB, 'SELECT * FROM repairs WHERE id = ?', [pc2Kunde?.id])[0] || {};
-    ok(z.customer_paid_from === 'card' && z.customer_card_brand === 'amex' && z.internal_paid_from === 'benefit',
-      'EDIT die Zahlwege stehen in der Zeile');
+    ok(z.customer_paid_from === 'card' && z.customer_card_brand === 'amex' && (mitZeilen ? !z.internal_paid_from : z.internal_paid_from === 'benefit'),
+      `EDIT die Zahlwege stehen in der Zeile (${z.customer_paid_from}/${z.customer_card_brand}/${z.internal_paid_from})`);
     ok(z.customer_payment_status === 'PAID' && Number(z.customer_paid_amount) === 150 && !!z.customer_payment_ledger_id,
       `EDIT die Kundenzahlung ist vom Haus gebucht (${z.customer_payment_status}/${z.customer_paid_amount})`);
-    ok(Math.abs(Number(z.margin) - (150 - Number(z.internal_cost))) < 0.001, `EDIT die Marge rechnet der Primary (${z.margin})`);
+    // Marge = Kundenpreis − (eigene Kopfkosten + offene Kostenzeilen), wie `repairMargin`/`repairCostParts`.
+    const zeilenSumme = Number(dbQ(BIZ_DB, "SELECT COALESCE(SUM(cost_amount),0) AS s FROM repair_lines WHERE repair_id = ? AND status = 'OPEN'", [pc2Kunde?.id])[0]?.s || 0);
+    ok(Math.abs(Number(z.margin) - (150 - Number(z.internal_cost || 0) - zeilenSumme)) < 0.001,
+      `EDIT die Marge rechnet der Primary (${z.margin} = 150 − ${Number(z.internal_cost || 0)} − Zeilen ${zeilenSumme})`);
     ok(fotos(z.id) === 2 && z.item_reference === '116500' && z.item_description === 'Glas neu' && z.diagnosis === 'Glas gesprungen',
       'EDIT Foto, Referenz, Beschreibung und Diagnose stehen in der Zeile');
     ok(/CardFee|card/i.test(ausgaben(pc2Kunde?.id)), `EDIT die Kartengebuehr ist gebucht (${ausgaben(pc2Kunde?.id)})`);
