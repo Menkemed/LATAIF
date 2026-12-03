@@ -40,6 +40,7 @@ import { createOrderOnPrimary } from '@/core/orders/order-house';
 import { productDisplayName } from '@/core/products/display-name';
 // v0.8.87 — Kartenarten aus der EINEN Quelle (Normal / Amex / Debit).
 import { CARD_BRANDS } from '@/core/finance/card-fees';
+import { customerFullName } from '@/core/customers/customer-name';
 
 type Scheme = 'auto' | 'VAT_10' | 'ZERO' | 'MARGIN';
 
@@ -172,7 +173,7 @@ export function OrderCreate() {
   const customer = useMemo(() => customers.find(c => c.id === customerId), [customers, customerId]);
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id,
-    label: `${c.firstName} ${c.lastName}${c.company ? ` — ${c.company}` : ''}`,
+    label: `${customerFullName(c)}${c.company ? ` — ${c.company}` : ''}`,
     subtitle: c.phone,
   })), [customers]);
   // v0.6.9 — Soft-Reservation: Stuecke die schon in anderen offenen Orders versprochen sind.
@@ -404,7 +405,7 @@ export function OrderCreate() {
             {customer && (
               <div style={{ padding: '12px 14px', background: '#FFFFFF', border: '1px solid #E5E9EE', borderRadius: 8 }}>
                 <span style={{ fontSize: 11, color: '#6B7280', display: 'block', marginBottom: 4 }}>SELECTED</span>
-                <div style={{ fontSize: 14, color: '#0F0F10' }}>{customer.firstName} {customer.lastName}</div>
+                <div style={{ fontSize: 14, color: '#0F0F10' }}>{customerFullName(customer)}</div>
                 {customer.phone && (
                   <div className="flex items-center gap-1" style={{ marginTop: 4, fontSize: 12, color: '#6B7280' }}>
                     <Phone size={11} /> {customer.phone}

@@ -45,6 +45,7 @@ import { saveCustomerUpdate } from '@/core/customers/customer-save';
 import { intentOf } from '@/core/identity/identity-save';
 import { productDisplayLines } from '@/core/products/display-name';
 import { LinkSupplierClientModal, UnlinkSupplierClientModal } from '@/components/suppliers/LinkSupplierClientModal';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmtDate(iso?: string | null): string {
   if (!iso) return '\u2014';
@@ -168,7 +169,7 @@ export function CustomerDetail() {
       const byPhone = frei.find(s => norm(s.phone) === phoneA);
       if (byPhone) return byPhone;
     }
-    const fullName = `${customer.firstName} ${customer.lastName}`.trim().toLowerCase();
+    const fullName = customerFullName(customer).toLowerCase();
     return fullName ? frei.find(s => (s.name || '').trim().toLowerCase() === fullName) : undefined;
   }, [customer, suppliers, linkedSupplier]);
 
@@ -234,7 +235,6 @@ export function CustomerDetail() {
     if (!id || !customer) return;
     const errs: Record<string, string> = {};
     if (!form.firstName?.trim()) errs.firstName = 'Required';
-    if (!form.lastName?.trim()) errs.lastName = 'Required';
     setEditErrors(errs);
     // OPENING BALANCES — „Save" speichert nur die Kontaktdaten; eine begonnene Eröffnungsposition wird nie mitgespeichert.
     if (Object.keys(errs).length === 0 && openingDirty && !(await window.confirm(
@@ -398,7 +398,7 @@ export function CustomerDetail() {
                 </div>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="flex items-center gap-3" style={{ flexWrap: 'wrap' }}>
-                    <h1 className="font-display" style={{ fontSize: 26, color: '#0F0F10', lineHeight: 1.1 }}>{customer.firstName} {customer.lastName}</h1>
+                    <h1 className="font-display" style={{ fontSize: 26, color: '#0F0F10', lineHeight: 1.1 }}>{customerFullName(customer)}</h1>
                     <VIPBadge level={customer.vipLevel} />
                   </div>
                   <div style={{ marginTop: 6 }}>
@@ -561,7 +561,7 @@ export function CustomerDetail() {
                     onChange={e => { setForm({ ...form, firstName: e.target.value }); if (editErrors.firstName) setEditErrors({ ...editErrors, firstName: '' }); }} />
                 </div>
                 <div id="field-lastName">
-                  <Input required label="LAST NAME" value={form.lastName || ''} error={editErrors.lastName}
+                  <Input label="LAST NAME" value={form.lastName || ''} error={editErrors.lastName}
                     onChange={e => { setForm({ ...form, lastName: e.target.value }); if (editErrors.lastName) setEditErrors({ ...editErrors, lastName: '' }); }} />
                 </div>
                 <Input label="COMPANY" value={form.company || ''} onChange={e => setForm({ ...form, company: e.target.value })} />
@@ -1200,7 +1200,7 @@ export function CustomerDetail() {
         type="follow_up"
         allowTypeChange
         customerId={customer.id}
-        customerName={`${customer.firstName} ${customer.lastName}`}
+        customerName={customerFullName(customer)}
         customerPhone={customer.phone}
         customerWhatsapp={customer.whatsapp}
       />
@@ -1226,7 +1226,7 @@ export function CustomerDetail() {
 
       <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete Client" width={400}>
         <p style={{ fontSize: 14, color: '#4B5563', marginBottom: 20 }}>
-          Delete <strong style={{ color: '#0F0F10' }}>{customer.firstName} {customer.lastName}</strong>? This cannot be undone.
+          Delete <strong style={{ color: '#0F0F10' }}>{customerFullName(customer)}</strong>? This cannot be undone.
         </p>
         <div className="flex justify-end gap-3">
           <Button variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
@@ -1237,7 +1237,7 @@ export function CustomerDetail() {
       {showSettle && (
         <CustomerSettlementModal
           customerId={customer.id}
-          customerName={`${customer.firstName} ${customer.lastName}`.trim()}
+          customerName={customerFullName(customer)}
           onClose={() => setShowSettle(false)}
           onDone={() => { setBalanceTick((v) => v + 1); loadInvoices(); loadCustomers(); }}
         />

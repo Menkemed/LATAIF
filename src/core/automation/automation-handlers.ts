@@ -11,6 +11,7 @@ import { trackProductRow } from '../lots/lot-queries';
 import { trackChange } from '../sync/sync-service';   // sync-only (kein Audit) — Auto-Completion-Side-Effects (Orders/Repairs)
 import type { DomainEvent, TaskType, TaskPriority } from '../models/types';
 import { productDisplayName } from '../products/display-name.ts';
+import { customerFullName } from '../customers/customer-name.ts';
 
 function getBranchId(): string {
   try { return currentBranchId(); } catch { return 'branch-main'; }
@@ -207,7 +208,7 @@ eventBus.on('order.arrived', (event: DomainEvent) => {
 eventBus.on('customer.dormant', (event: DomainEvent) => {
   insertTask({
     title: 'Reactivate dormant customer',
-    description: `Customer ${event.payload.firstName || ''} ${event.payload.lastName || ''} has been marked dormant. Reach out with new arrivals or special offers.`,
+    description: `Customer ${customerFullName(event.payload)} has been marked dormant. Reach out with new arrivals or special offers.`,
     type: 'reactivation',
     priority: 'low',
     dueAt: addDays(3),

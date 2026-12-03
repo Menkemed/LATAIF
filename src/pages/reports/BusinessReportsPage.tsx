@@ -29,6 +29,7 @@ import { useScrapTradeStore } from '@/stores/scrapTradeStore';
 import { useSharedRead } from '@/core/data/shared-read';
 import { receivableRowsFor, lotAggregatesFor } from '@/core/data/domain-reads';
 import { partnerOpenRows } from '@/core/partners/partner-open-balances';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -690,7 +691,7 @@ export function BusinessReportsPage() {
         <select value={customerFilter} onChange={e => setCustomerFilter(e.target.value)}
           style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
           <option value="">All customers</option>
-          {customers.map(c => <option key={c.id} value={c.id}>{c.firstName} {c.lastName}</option>)}
+          {customers.map(c => <option key={c.id} value={c.id}>{customerFullName(c)}</option>)}
         </select>
         <select value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)}
           style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>

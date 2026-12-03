@@ -30,6 +30,7 @@ import {
 import { productDisplayName } from '@/core/products/display-name';
 import { computeAgentTransferSale } from '@/core/agent/economics';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 
 // Display-Status (User-Spec: Transfer ↔ Invoice synchron). Wenn der Transfer
@@ -160,7 +161,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
 
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id,
-    label: `${c.firstName} ${c.lastName}${c.company ? ` — ${c.company}` : ''}`.trim(),
+    label: `${customerFullName(c)}${c.company ? ` — ${c.company}` : ''}`.trim(),
     subtitle: c.phone || c.email || undefined,
   })), [customers]);
 

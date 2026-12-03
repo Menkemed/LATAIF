@@ -21,6 +21,7 @@ import { IdentityPhotoField } from '@/components/identity/IdentityPhotoField';
 import { saveCustomerCreate } from '@/core/customers/customer-save';
 import { intentOf } from '@/core/identity/identity-save';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 
 const BRANDS = ['Rolex', 'Patek Philippe', 'Audemars Piguet', 'Richard Mille', 'Vacheron Constantin', 'A. Lange & Sohne', 'Omega', 'Cartier'];
@@ -71,7 +72,8 @@ export function CustomerList() {
   // Domaenenfunktion, am Client die vorhandene geprueste Fernbuchung. Die Maske daneben ist
   // dieselbe, die Pruefung ist dieselbe — nur der Weg zur Wahrheit unterscheidet sich.
   async function handleCreate() {
-    if (!form.firstName || !form.lastName) return;
+    // Nachname optional (03.12.2026) — nur der Vorname ist Pflicht.
+    if (!form.firstName?.trim()) return;
     setSaveError('');
     // MEDIA-IDENTITY §2 — Anlegen mit oder ohne Ausweisdokument, in EINER Speicherfolge. Ohne
     // Foto ist der Normalfall und kostet nichts: `intentOf(undefined)` heisst „nichts zu tun".
@@ -177,7 +179,7 @@ export function CustomerList() {
                 {`${(c.firstName || '').charAt(0)}${(c.lastName || '').charAt(0)}`.toUpperCase() || '?'}
               </div>
               <div style={{ minWidth: 0, overflow: 'hidden' }}>
-                <div style={{ fontSize: 14, color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.firstName} {c.lastName}</div>
+                <div style={{ fontSize: 14, color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{customerFullName(c)}</div>
                 {c.company && <div style={{ fontSize: 11, color: '#6B7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.company}</div>}
               </div>
             </div>
@@ -224,7 +226,7 @@ export function CustomerList() {
           )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
             <Input required label="FIRST NAME" placeholder="Ahmed" value={form.firstName || ''} onChange={e => setForm({ ...form, firstName: e.target.value })} />
-            <Input required label="LAST NAME" placeholder="Al-Khalifa" value={form.lastName || ''} onChange={e => setForm({ ...form, lastName: e.target.value })} />
+            <Input label="LAST NAME" placeholder="Al-Khalifa" value={form.lastName || ''} onChange={e => setForm({ ...form, lastName: e.target.value })} />
           </div>
           <Input label="COMPANY" placeholder="Company name" value={form.company || ''} onChange={e => setForm({ ...form, company: e.target.value })} />
           <div>

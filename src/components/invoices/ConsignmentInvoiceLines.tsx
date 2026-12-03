@@ -30,6 +30,7 @@ import type { ConsignorPurchaseTaxScheme } from '@/core/consignment/consignment-
 import { productDisplayName } from '@/core/products/display-name';
 import { pickAvailablePieces, pieceLabel, groupStatusLine, summarizeGroup } from '@/core/consignment/consignment-group';
 import type { Consignment, Purchase } from '@/core/models/types';
+import { customerFullName } from '@/core/customers/customer-name';
 
 /** Was der Mensch je Kommissionsartikel eingibt. */
 export interface ConsignmentDraft {
@@ -100,7 +101,7 @@ export function useConsignmentInvoiceRows(
     return {
       draft: d, con,
       label: prod ? productDisplayName(prod) : (con?.consignmentNumber ?? d.consignmentId),
-      consignorName: consignor ? `${consignor.firstName} ${consignor.lastName}`.trim() : '—',
+      consignorName: consignor ? customerFullName(consignor) : '—',
       price, econ,
       net: a ? a.calc.netAmount : 0,
       vat: a ? a.calc.vatAmount : 0,
@@ -182,7 +183,7 @@ export function useConsignmentCorrectionPlan(
   const { customers } = useCustomerStore();
   const { expenses } = useExpenseStore();
   return useMemo(() => {
-    const name = (id: string): string => { const k = customers.find((x) => x.id === id); return k ? `${k.firstName} ${k.lastName}`.trim() : '—'; };
+    const name = (id: string): string => { const k = customers.find((x) => x.id === id); return k ? customerFullName(k) : '—'; };
     const ofCon = (cid: string): Purchase | undefined => purchases
       .filter((p) => p.status !== 'CANCELLED' && (p.sourceConsignmentId === cid || p.lines.some((l) => l.sourceConsignmentId === cid)))
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).pop();
@@ -346,7 +347,7 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
     for (const c of frei) {
       const prod = products.find((p) => p.id === c.productId);
       const k = customers.find((x) => x.id === c.consignorId);
-      const kName = k ? `${k.firstName} ${k.lastName}`.trim() : '—';
+      const kName = k ? customerFullName(k) : '—';
       if (c.groupId) {
         if (gesehen.has(c.groupId)) continue;
         gesehen.add(c.groupId);

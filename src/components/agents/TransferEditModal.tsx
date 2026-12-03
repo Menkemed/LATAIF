@@ -25,6 +25,7 @@ import {
 } from '@/core/agents/transfer-rules';
 import { editTransferOnPrimary, removeTransferOnPrimary, type TransferRemoved } from '@/core/agents/transfer-house';
 import type { AgentTransfer } from '@/core/models/types';
+import { customerFullName } from '@/core/customers/customer-name';
 
 interface Props {
   transfer: AgentTransfer;
@@ -64,7 +65,7 @@ export function TransferEditModal({ transfer: t, onClose, onDone, startWithRemov
   const datumGesperrt = transferEditBlocker(zustand, { transferredAt: '2000-01-01' });
 
   const kundenOptionen = useMemo(() => customers.map((c) => ({
-    id: c.id, label: `${c.firstName} ${c.lastName}${c.company ? ` — ${c.company}` : ''}`.trim(), subtitle: c.phone || c.email || undefined,
+    id: c.id, label: `${customerFullName(c)}${c.company ? ` — ${c.company}` : ''}`.trim(), subtitle: c.phone || c.email || undefined,
   })), [customers]);
 
   // Nur, was sich geändert hat — sonst wäre ein unverändertes Feld eine Änderung (und eine Sperre).

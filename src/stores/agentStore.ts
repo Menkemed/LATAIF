@@ -13,6 +13,7 @@ import { trackChange } from '@/core/sync/sync-service';
 import { logAuditOrThrow } from '@/core/audit/audit-log';
 // CONSIGNMENT-AGENT — Kommissionsware gehört nicht auf den Agentenweg; die Herkunft kommt aus der Kommission.
 import { CONSIGNMENT_NOT_TRANSFERABLE, belongsToConsignment, ownershipAfterAgent } from '@/core/consignment/consignment-sale-link';
+import { customerFullName } from '../core/customers/customer-name.ts';
 
 /**
  * STOCK-LOT-INTEGRITY — was die Rechnungszeile eines Agentenvorgangs NICHT noch einmal nehmen darf.
@@ -993,7 +994,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
     const customer = useCustomerStore.getState().customers.find(c => c.id === customerId);
     if (!customer) throw new Error('Customer not found.');
-    const fullName = `${customer.firstName || ''} ${customer.lastName || ''}`.trim()
+    const fullName = customerFullName(customer)
       || customer.firstName || customer.lastName || 'Client';
     return get().createAgent({
       name: fullName,

@@ -33,6 +33,7 @@ import { dashboardExtrasFor } from '@/core/data/page-reads';
 import { ledgerBalancesFor, receivableRowsFor, LEERE_SALDEN } from '@/core/data/domain-reads';
 import { lotAggregatesFor } from '@/core/data/domain-reads';
 import { productDisplayName, productDisplayLines } from '@/core/products/display-name';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function getGreeting(): string {
   const h = new Date().getHours();
@@ -426,7 +427,7 @@ export function Dashboard() {
   const topClientsList = useMemo<TopProductItem[]>(() =>
     topClients.slice(0, 5).map(c => ({
       id: c.id,
-      name: `${c.firstName} ${c.lastName}`,
+      name: customerFullName(c),
       subtitle: c.company || `${c.finalCount} purchases`,
       price: c.revenue,
     })),
@@ -983,7 +984,7 @@ export function Dashboard() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span style={{ fontSize: 14, color: '#0F0F10' }}>{c.firstName} {c.lastName}</span>
+                      <span style={{ fontSize: 14, color: '#0F0F10' }}>{customerFullName(c)}</span>
                       <VIPBadge level={c.vipLevel} />
                     </div>
                     <span style={{ fontSize: 11, color: '#6B7280' }}>{c.finalCount} purchases</span>

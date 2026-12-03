@@ -44,6 +44,7 @@ import { saveSupplierActive, saveSupplierUpdate } from '@/core/masterdata/master
 import { PAYABLES_OP } from '@/core/payables/payables-house';
 import { saveSupplierRefund, saveSupplierCreditRepayment } from '@/core/payables/payables-save';
 import { IdentityPhotoField } from '@/components/identity/IdentityPhotoField';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -178,7 +179,7 @@ export function SupplierDetail() {
       if (byPhone) return byPhone;
     }
     const fullName = (supplier.name || '').trim().toLowerCase();
-    return fullName ? customers.find(c => `${c.firstName} ${c.lastName}`.trim().toLowerCase() === fullName) : undefined;
+    return fullName ? customers.find(c => customerFullName(c).toLowerCase() === fullName) : undefined;
   }, [supplier, customers]);
   // V3 — „Link to Client": eine Rolle je Kunde. Hat der mögliche Treffer schon einen Lieferanten, gibt es dort keinen Link-Knopf.
   const possibleCustomerHasRole = useMemo(
@@ -479,7 +480,7 @@ export function SupplierDetail() {
                 </div>
                 <div>
                   <div style={{ fontSize: 13, color: '#0F0F10', fontWeight: 500 }}>
-                    Linked Client {'·'} {linkedCustomer.firstName} {linkedCustomer.lastName}
+                    Linked Client {'·'} {customerFullName(linkedCustomer)}
                   </div>
                   <div style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>
                     Separate client account {'—'} not netted with this supplier's balance.
@@ -521,7 +522,7 @@ export function SupplierDetail() {
               title="Same phone or name — not linked. Link the two roles to see the balance here."
             >
               <div style={{ fontSize: 12, color: '#6B7280' }}>
-                Possible match {'·'} client {'“'}{possibleCustomer.firstName} {possibleCustomer.lastName}{'”'} (same phone or name, not linked {'—'} no balance shown)
+                Possible match {'·'} client {'“'}{customerFullName(possibleCustomer)}{'”'} (same phone or name, not linked {'—'} no balance shown)
               </div>
               <div style={{ fontSize: 11, color: '#9CA3AF' }}>View Client {'↗'}</div>
             </button>

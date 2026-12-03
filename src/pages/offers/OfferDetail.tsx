@@ -33,6 +33,7 @@ import {
 import type { OfferTargetStatus } from '@/core/offers/offer-rules';
 import { aiTextLocked, AI_TEXT_ON_PRIMARY } from '@/core/ai/ai-availability';
 import { productDisplayName } from '@/core/products/display-name';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -72,7 +73,7 @@ export function OfferDetail() {
   const filteredCustomers = useMemo(() => {
     if (!customerSearch) return customers.slice(0, 10);
     const q = customerSearch.toLowerCase();
-    return customers.filter(c => `${c.firstName} ${c.lastName} ${c.company || ''}`.toLowerCase().includes(q));
+    return customers.filter(c => `${customerFullName(c)} ${c.company || ''}`.toLowerCase().includes(q));
   }, [customers, customerSearch]);
 
   const availableProducts = useMemo(() => {
@@ -171,7 +172,7 @@ export function OfferDetail() {
       number: offer.offerNumber,
       date: offer.createdAt?.split('T')[0] || '',
       subtitle: offer.validUntil ? `Valid until ${offer.validUntil}` : undefined,
-      customer: customer ? { name: `${customer.firstName} ${customer.lastName}`, company: customer.company, phone: customer.phone } : undefined,
+      customer: customer ? { name: customerFullName(customer), company: customer.company, phone: customer.phone } : undefined,
       type: 'offer',
       sections: [
         { title: 'Items', lines },
@@ -298,7 +299,7 @@ export function OfferDetail() {
         <div className="animate-fade-in" style={{ marginBottom: 40 }}>
           <span className="text-overline">{offer.offerNumber}</span>
           <h1 className="font-display" style={{ fontSize: 32, color: '#0F0F10', marginTop: 4, lineHeight: 1.2 }}>
-            {customer ? `${customer.firstName} ${customer.lastName}` : 'Unknown Client'}
+            {customer ? customerFullName(customer) : 'Unknown Client'}
           </h1>
           {customer?.company && (
             <span style={{ fontSize: 13, color: '#4B5563', display: 'block', marginTop: 4 }}>{customer.company}</span>
@@ -428,7 +429,7 @@ export function OfferDetail() {
                 {renderField('Tax Scheme', offer.taxScheme === 'MARGIN' ? 'Margin Scheme' : offer.taxScheme === 'VAT_10' ? 'Standard VAT' : 'Exempt')}
                 {renderField(
                   'Client',
-                  customer ? `${customer.firstName} ${customer.lastName}` : '—',
+                  customer ? customerFullName(customer) : '—',
                   bearbeiten ? (
                     <div style={{ width: 200 }}>
                       <input
@@ -446,7 +447,7 @@ export function OfferDetail() {
                               background: shownCustomerId === c.id ? 'rgba(15,15,16,0.06)' : 'transparent',
                               color: shownCustomerId === c.id ? '#0F0F10' : '#4B5563',
                             }}>
-                            {c.firstName} {c.lastName}
+                            {customerFullName(c)}
                           </div>
                         ))}
                       </div>
@@ -489,7 +490,7 @@ export function OfferDetail() {
                           return { brand: p?.brand || '', name: p?.name || '', price: Number.isFinite(price) ? price : 0 };
                         });
                         const text = await ai.generateOfferText({
-                          customerName: customer ? `${customer.firstName} ${customer.lastName}` : 'Customer',
+                          customerName: customer ? customerFullName(customer) : 'Customer',
                           items, total: shownTotal,
                         });
                         setDraft(d => d ? { ...d, notes: text } : d);
@@ -530,7 +531,7 @@ export function OfferDetail() {
             onClose={() => setShowFollowUp(false)}
             type="follow_up"
             customerId={customer.id}
-            customerName={`${customer.firstName} ${customer.lastName}`}
+            customerName={customerFullName(customer)}
             customerPhone={customer.phone}
             customerWhatsapp={customer.whatsapp}
             productImage={firstProduct?.images?.[0]}

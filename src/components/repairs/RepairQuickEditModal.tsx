@@ -44,6 +44,7 @@ import { repairHeaderCostState, repairHeaderFeeKept } from '@/core/repairs/repai
 import { bahrainTodayIso } from '@/core/utils/payment-date';
 import { REPAIR_WORK_TYPES } from '@/core/models/types';
 import type { Repair, RepairLine, RepairStatus, RepairWorkType } from '@/core/models/types';
+import { customerFullName } from '@/core/customers/customer-name';
 
 const fmt = (v: number | null | undefined): string => (Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
 const wort = (t: string): string => t.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
@@ -314,7 +315,7 @@ export function RepairQuickEditModal({ repairId, onClose }: { repairId: string |
               </div>
               <RepairTypeConflictNote ws={quelle} compact />
               <div style={{ fontSize: 12, color: '#4B5563', marginTop: 2 }}>
-                {customer ? `${customer.firstName} ${customer.lastName}`.trim() : '—'} · {repairItemDisplayName(rep) || '—'}
+                {customer ? customerFullName(customer) : '—'} · {repairItemDisplayName(rep) || '—'}
               </div>
               <div style={{ fontSize: 12, color: '#0F0F10', marginTop: 2 }}><span style={{ color: '#4B5563' }}>Issue:</span> {rep.issueDescription || '—'}</div>
               <div style={{ fontSize: 11, color: '#4B5563', marginTop: 2 }} data-quick-work-source-text>{repairWorkSourceText(quelle, nameOf)}</div>

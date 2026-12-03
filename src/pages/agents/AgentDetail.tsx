@@ -19,6 +19,7 @@ import { Bhd } from '@/components/ui/Bhd';
 import { runApprovalPrint } from '@/core/pdf/agent-print-helpers';
 import { approvalPrintImageUrl, exportApprovalsToExcel } from './approval-excel';
 import type { ItemListFilter } from '@/core/pdf/itemListPdf';
+import { customerFullName } from '@/core/customers/customer-name';
 
 
 export function AgentDetail() {
@@ -117,7 +118,7 @@ export function AgentDetail() {
             {linkedCustomer && (
               <button onClick={() => navigate(`/clients/${linkedCustomer.id}`)}
                 className="cursor-pointer" style={{ marginTop: 6, background: 'none', border: 'none', color: '#0F0F10', fontSize: 12, padding: 0 }}>
-                Linked customer: {linkedCustomer.firstName} {linkedCustomer.lastName} →
+                Linked customer: {customerFullName(linkedCustomer)} →
               </button>
             )}
           </div>

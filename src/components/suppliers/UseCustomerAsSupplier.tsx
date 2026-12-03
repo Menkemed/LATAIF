@@ -16,6 +16,7 @@ import { useSharedWrite, fehlertext } from '@/core/data/shared-write';
 import { saveSupplierFromCustomer, saveSupplierLinkToCustomer } from '@/core/masterdata/masterdata-save';
 import { supplierSeedFromCustomer, supplierLinkCandidates, type LinkCandidateReason } from '@/core/masterdata/masterdata-rules';
 import type { Customer } from '@/core/models/types';
+import { customerFullName } from '@/core/customers/customer-name';
 
 const WARUM: Record<LinkCandidateReason, string> = {
   created_from_this_customer: 'created from this customer (consignment)',
@@ -102,7 +103,7 @@ export function UseCustomerAsSupplier({ onDone, onCancel }: {
               <button key={c.id} type="button" data-customer-pick={c.id}
                 onClick={() => { setPicked(c); setTrotzdemNeu(false); }}
                 style={{ textAlign: 'left', padding: '8px 10px', border: '1px solid #E5E9EE', borderRadius: 6, background: 'transparent', cursor: 'pointer' }}>
-                <div style={{ fontSize: 14, color: '#0F0F10' }}>{c.firstName} {c.lastName}{c.company ? ` · ${c.company}` : ''}</div>
+                <div style={{ fontSize: 14, color: '#0F0F10' }}>{customerFullName(c)}{c.company ? ` · ${c.company}` : ''}</div>
                 <div style={{ fontSize: 11, color: '#6B7280' }}>{c.phone || c.whatsapp || c.email || ''}</div>
               </button>
             ))}
@@ -112,7 +113,7 @@ export function UseCustomerAsSupplier({ onDone, onCancel }: {
       ) : schonLieferant ? (
         <div data-customer-already-supplier>
           <p style={{ fontSize: 13, color: '#0F0F10' }}>
-            {picked.firstName} {picked.lastName} is already a supplier: <strong>{schonLieferant.name}</strong>.
+            {customerFullName(picked)} is already a supplier: <strong>{schonLieferant.name}</strong>.
           </p>
           <div className="flex justify-end gap-3" style={{ paddingTop: 12 }}>
             <Button variant="ghost" onClick={() => setPicked(null)}>Choose another</Button>
@@ -122,7 +123,7 @@ export function UseCustomerAsSupplier({ onDone, onCancel }: {
       ) : kandidaten.length > 0 && !trotzdemNeu ? (
         <div data-supplier-link-candidates>
           <p style={{ fontSize: 13, color: '#0F0F10', marginBottom: 8 }}>
-            An existing supplier may already be {picked.firstName} {picked.lastName}. Link it — its purchases and payables stay exactly as they are — or create a new supplier.
+            An existing supplier may already be {customerFullName(picked)}. Link it — its purchases and payables stay exactly as they are — or create a new supplier.
           </p>
           {kandidaten.map((k) => (
             <div key={k.supplier.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 10px', border: '1px solid #E5E9EE', borderRadius: 6, marginBottom: 6 }}>

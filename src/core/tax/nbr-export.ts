@@ -15,6 +15,7 @@ import * as XLSX from 'xlsx';
 import type { Invoice, Customer, Product } from '@/core/models/types';
 import { productDisplayName } from '../products/display-name.ts';
 import { finalizationDate } from '../invoices/finalization-date.ts';
+import { customerFullName } from '../customers/customer-name.ts';
 
 type AOA = (string | number | null)[][];
 
@@ -49,7 +50,7 @@ function productLabel(products: Product[], productId: string, line?: { descripti
 
 function customerLabel(c: Customer | undefined): string {
   if (!c) return '';
-  const base = `${c.firstName} ${c.lastName}`.trim();
+  const base = customerFullName(c);
   return c.company ? `${base} (${c.company})` : base;
 }
 

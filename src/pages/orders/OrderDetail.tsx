@@ -70,6 +70,7 @@ import { creditPaidFor } from '@/core/data/domain-reads';
 import { productDisplayName } from '@/core/products/display-name';
 // v0.8.87 — Kartenarten aus der EINEN Quelle (Normal / Amex / Debit).
 import { CARD_BRANDS } from '@/core/finance/card-fees';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number | undefined | null): string {
   if (v === undefined || v === null) return '0.000';
@@ -409,7 +410,7 @@ export function OrderDetail() {
       date: orderDateOf(order) || new Date().toISOString().split('T')[0],
       subtitle: 'Order confirmation / quotation',
       customer: customer
-        ? { name: `${customer.firstName} ${customer.lastName}`, company: customer.company, phone: customer.phone }
+        ? { name: customerFullName(customer), company: customer.company, phone: customer.phone }
         : undefined,
       type: 'receipt',
       sections: [
@@ -456,7 +457,7 @@ export function OrderDetail() {
       number: `${order.orderNumber}-${p.id.slice(0, 6).toUpperCase()}`,
       date: p.paidAt,
       subtitle: `Receipt for payment on order ${order.orderNumber}`,
-      customer: customer ? { name: `${customer.firstName} ${customer.lastName}`, company: customer.company, phone: customer.phone } : undefined,
+      customer: customer ? { name: customerFullName(customer), company: customer.company, phone: customer.phone } : undefined,
       type: 'receipt',
       sections: [
         { title: 'Order', lines: [
@@ -911,7 +912,7 @@ export function OrderDetail() {
             {customer && (
               <div style={{ marginTop: 16, padding: '12px 14px', background: '#FFFFFF', borderRadius: 8, border: '1px solid #E5E9EE' }}>
                 <span style={{ fontSize: 12, color: '#6B7280', display: 'block', marginBottom: 4 }}>Customer</span>
-                <span style={{ fontSize: 14, color: '#0F0F10' }}>{customer.firstName} {customer.lastName}</span>
+                <span style={{ fontSize: 14, color: '#0F0F10' }}>{customerFullName(customer)}</span>
                 {customer.company && (
                   <span style={{ fontSize: 12, color: '#6B7280', display: 'block', marginTop: 2 }}>{customer.company}</span>
                 )}
@@ -1992,7 +1993,7 @@ export function OrderDetail() {
           onClose={() => setShowMessage(false)}
           type="order_arrived"
           customerId={customer.id}
-          customerName={`${customer.firstName} ${customer.lastName}`}
+          customerName={customerFullName(customer)}
           customerPhone={customer.phone}
           customerWhatsapp={customer.whatsapp}
           productImage={linkedProduct?.images?.[0]}

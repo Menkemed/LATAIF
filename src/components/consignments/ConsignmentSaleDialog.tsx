@@ -31,6 +31,7 @@ import { consignmentLineAmounts, consignmentVatShortfall, consignorLotCost, type
 import { productDisplayName } from '@/core/products/display-name';
 import { expandGroupSelection, summarizeGroup, groupStatusLine, pieceLabel } from '@/core/consignment/consignment-group';
 import type { TaxScheme } from '@/core/models/types';
+import { customerFullName } from '@/core/customers/customer-name';
 
 type Method = 'cash' | 'bank_transfer' | 'card' | 'benefit';
 
@@ -141,7 +142,7 @@ export function ConsignmentSaleDialog({ open, consignmentIds, onClose, onSold }:
     return {
       c, price, econ, scheme, vat, prod,
       label: prod ? productDisplayName(prod) : c.consignmentNumber,
-      consignorName: consignor ? `${consignor.firstName} ${consignor.lastName}`.trim() : '—',
+      consignorName: consignor ? customerFullName(consignor) : '—',
       needsAck: price > 0 && econ.belowFloor,
       vatShortfall: price > 0 ? consignmentVatShortfall(econ, scheme as SaleScheme, vat) : null,
     };
@@ -299,7 +300,7 @@ export function ConsignmentSaleDialog({ open, consignmentIds, onClose, onSold }:
             <SearchSelect
               label="BUYER"
               placeholder="Search clients..."
-              options={customers.map((c) => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subtitle: c.company, meta: c.phone }))}
+              options={customers.map((c) => ({ id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone }))}
               value={buyerId}
               onChange={(id) => setBuyerId(id)}
             />

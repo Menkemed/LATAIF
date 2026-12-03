@@ -34,6 +34,7 @@ import {
 } from './remote-create-support';
 import { applyIdentityDocument, ingestIdentityPhoto, IdentityMediaError } from '@/core/identity/identity-media';
 import { assertCustomerVatIdentityUnchanged, VatPeriodFiled } from '@/core/tax/vat-period-lock';
+import { customerFullName } from '../customers/customer-name.ts';
 
 export const OP_CUSTOMERS_CREATE = 'customers.create';
 export const OP_CUSTOMERS_UPDATE = 'customers.update';
@@ -245,7 +246,7 @@ export async function runCustomerCreate(
     if (mediaId) ausweis(() => applyIdentityDocument('customer', created.id, mediaId, { bumpOwner: false }));
     const result: CustomerCommandResult = {
       customerId: created.id,
-      name: `${created.firstName} ${created.lastName}`.trim(),
+      name: customerFullName(created),
     };
     return result;
   });

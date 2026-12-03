@@ -34,6 +34,7 @@ import { createInvoiceOnPrimary, invoiceCreatePaymentsBody, MAX_CREATE_PAYMENTS,
 import { editInvoiceOnPrimary } from '@/core/invoices/invoice-edit-house';
 // v0.8.87 — Kartenarten (Normal / Amex / Debit) und die Datumsregel aus je EINER Quelle.
 import { CARD_BRAND_OPTIONS, cardFeeConfigured, computeCardFee, type CardBrand } from '@/core/finance/card-fees';
+import { customerFullName } from '@/core/customers/customer-name';
 
 const DEBIT_FEE_MISSING = 'Debit card fee is not set yet. Enter it in Settings → Tax / VAT → Card Processing Fee (0 % is allowed).';
 import { businessDateIssue, latestBusinessDate } from '@/core/utils/business-date';
@@ -329,7 +330,7 @@ export function InvoiceCreate() {
   const customer = useMemo(() => customers.find(c => c.id === customerId), [customers, customerId]);
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id,
-    label: `${c.firstName} ${c.lastName}${c.company ? ` — ${c.company}` : ''}`,
+    label: `${customerFullName(c)}${c.company ? ` — ${c.company}` : ''}`,
     subtitle: c.phone,
   })), [customers]);
   // v0.6.9 — Reservierungen vorberechnen (Soft-Warnung im Picker).
@@ -691,7 +692,7 @@ export function InvoiceCreate() {
         }
         const nameOf = (id: string) => {
           const c = customers.find(x => x.id === id);
-          return c ? `${c.firstName} ${c.lastName}`.trim() || c.company || id : id;
+          return c ? customerFullName(c) || c.company || id : id;
         };
         // `await`: in der App ersetzt das Tauri-Dialog-Plugin `window.confirm` durch eine async
         // Fassung — ohne `await` wäre das Versprechen immer „ja", ein Abbrechen wirkungslos.
@@ -972,7 +973,7 @@ export function InvoiceCreate() {
             {customer && (
               <div style={{ padding: '12px 14px', background: '#FFFFFF', border: '1px solid #E5E9EE', borderRadius: 8 }}>
                 <span style={{ fontSize: 11, color: '#6B7280', display: 'block', marginBottom: 4 }}>SELECTED</span>
-                <div style={{ fontSize: 14, color: '#0F0F10' }}>{customer.firstName} {customer.lastName}</div>
+                <div style={{ fontSize: 14, color: '#0F0F10' }}>{customerFullName(customer)}</div>
                 {customer.phone && (
                   <div className="flex items-center gap-1" style={{ marginTop: 4, fontSize: 12, color: '#6B7280' }}>
                     <Phone size={11} /> {customer.phone}

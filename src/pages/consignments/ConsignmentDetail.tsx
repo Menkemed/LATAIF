@@ -47,6 +47,7 @@ import { saveSupplierCreditRepayment, viaWrites } from '@/core/payables/payables
 import { latestBusinessDate } from '@/core/utils/business-date';
 import { productDisplayName } from '@/core/products/display-name';
 import { summarizeGroup, groupStatusLine, pieceLabel } from '@/core/consignment/consignment-group';
+import { customerFullName } from '@/core/customers/customer-name';
 
 const REFUND_LABEL: Record<ReturnRefundMethod, string> = {
   cash: 'Cash', bank: 'Bank Transfer', card: 'Card', benefit: 'Benefit', credit: 'Store Credit', other: 'Other',
@@ -431,7 +432,7 @@ export function ConsignmentDetail() {
   }
 
   const consignorName = consignor
-    ? `${consignor.firstName} ${consignor.lastName}`
+    ? customerFullName(consignor)
     : '\u2014';
 
   const productLabel = product
@@ -815,7 +816,7 @@ export function ConsignmentDetail() {
             {buyer && (
               <div className="flex justify-between" style={{ fontSize: 13, marginTop: 8 }}>
                 <span style={{ color: '#6B7280' }}>Buyer</span>
-                <span style={{ color: '#0F0F10' }}>{buyer.firstName} {buyer.lastName}</span>
+                <span style={{ color: '#0F0F10' }}>{customerFullName(buyer)}</span>
               </div>
             )}
 
@@ -1168,7 +1169,7 @@ export function ConsignmentDetail() {
               return (
                 <div key={c.id} className="flex justify-between" style={{ padding: '8px 12px', fontSize: 12, borderBottom: '1px solid #F0F2F5' }}>
                   <span><span className="font-mono" style={{ color: '#6B7280', marginRight: 8 }}>{c.consignmentNumber}</span>{p ? productDisplayName(p) : '—'}</span>
-                  <span style={{ color: '#6B7280' }}>{k ? `${k.firstName} ${k.lastName}` : '—'} · <Bhd v={c.salePrice || 0}/> BHD{c.status === 'returned' ? ' · returned' : ''}</span>
+                  <span style={{ color: '#6B7280' }}>{k ? customerFullName(k) : '—'} · <Bhd v={c.salePrice || 0}/> BHD{c.status === 'returned' ? ' · returned' : ''}</span>
                 </div>
               );
             })}
@@ -1211,7 +1212,7 @@ export function ConsignmentDetail() {
         {[...new Set(saleGroup.filter(c => c.invoiceId && (c.consignorSide?.paid ?? 0) > 0.0005).map(c => c.consignorId))].map(cid => {
           const seine = saleGroup.filter(c => c.invoiceId && c.consignorId === cid && (c.consignorSide?.paid ?? 0) > 0.0005);
           const k = customers.find(x => x.id === cid);
-          const name = `${k ? `${k.firstName} ${k.lastName}`.trim() : 'The consignor'}${saleGroup.length > 1 ? ` (${seine.map(c => c.consignmentNumber).join(', ')})` : ''}`;
+          const name = `${k ? customerFullName(k) : 'The consignor'}${saleGroup.length > 1 ? ` (${seine.map(c => c.consignmentNumber).join(', ')})` : ''}`;
           const erste = seine[0];
           return (
             <div key={cid} style={{ marginBottom: 12 }}>

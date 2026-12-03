@@ -25,6 +25,7 @@ import { productDisplayName } from '@/core/products/display-name';
 // CONSIGNMENT MULTI-SALE — mehrere Artikel dieses Einlieferers in EINEM Verkauf (derselbe Dialog wie überall).
 import { ConsignmentSaleDialog } from '@/components/consignments/ConsignmentSaleDialog';
 import { consignorOpenFor } from '@/core/consignment/consignor-side';
+import { customerFullName } from '@/core/customers/customer-name';
 
 export function ConsignorDetail() {
   const { id } = useParams<{ id: string }>();
@@ -85,7 +86,7 @@ export function ConsignorDetail() {
       const byPhone = suppliers.find(s => norm(s.phone) === phoneA);
       if (byPhone) return byPhone;
     }
-    const fullName = `${customer.firstName} ${customer.lastName}`.trim().toLowerCase();
+    const fullName = customerFullName(customer).toLowerCase();
     return suppliers.find(s => (s.name || '').trim().toLowerCase() === fullName);
   }, [customer, suppliers]);
 
@@ -113,7 +114,7 @@ export function ConsignorDetail() {
     );
   }
 
-  const fullName = `${customer.firstName} ${customer.lastName}`.trim() || '(unnamed)';
+  const fullName = customerFullName(customer) || '(unnamed)';
 
   return (
     <div className="app-content" style={{ background: '#FFFFFF' }}>

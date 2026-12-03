@@ -41,6 +41,7 @@ import { createTransferOnPrimary, createTransfersOnPrimary } from '@/core/agents
 import { saveAgentUpdate } from '@/core/masterdata/masterdata-save';
 import { productDisplayName } from '@/core/products/display-name';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 
 /** Owner 14.11.2026 — ein gewähltes Stück der Mehrfachauswahl: eigener Preis, auf Wunsch eigenes Modell / eigener Anteil. */
@@ -134,7 +135,7 @@ export function AgentList() {
   // Customer-Optionen für Edit-Agent + New-Transfer-Modal
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id,
-    label: `${c.firstName} ${c.lastName}${c.company ? ` — ${c.company}` : ''}`.trim(),
+    label: `${customerFullName(c)}${c.company ? ` — ${c.company}` : ''}`.trim(),
     subtitle: c.phone || c.email || undefined,
   })), [customers]);
 

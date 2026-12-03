@@ -10,6 +10,7 @@ import { useInvoiceStore } from '@/stores/invoiceStore';
 import { Bhd } from '@/components/ui/Bhd';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -99,7 +100,7 @@ export function CreditNoteList() {
                   <ExternalLink size={10} style={{ opacity: 0.5 }} />
                 </span>
                 <span style={{ fontSize: 12, color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {cust ? `${cust.firstName} ${cust.lastName}`.trim() || cust.company || '\u2014' : '\u2014'}
+                  {cust ? customerFullName(cust) || cust.company || '\u2014' : '\u2014'}
                 </span>
                 <span className="font-mono" style={{ fontSize: 13, color: !cancelled && cn.cashRefundAmount > 0 ? '#DC2626' : '#6B7280', textAlign: 'right', textDecoration: cancelled ? 'line-through' : undefined }}><Bhd v={cn.cashRefundAmount}/></span>
                 <span className="font-mono" style={{ fontSize: 13, color: !cancelled && cn.receivableCancelAmount > 0 ? '#FF8730' : '#6B7280', textAlign: 'right', textDecoration: cancelled ? 'line-through' : undefined }}><Bhd v={cn.receivableCancelAmount}/></span>

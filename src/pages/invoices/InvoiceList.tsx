@@ -27,6 +27,7 @@ import { businessDateIssue, latestBusinessDate, todayIso } from '@/core/utils/bu
 import { WriteError } from '@/components/shared/WriteError';
 import { invoiceListExtrasFor } from '@/core/data/page-reads';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '\u2014';
@@ -148,7 +149,7 @@ export function InvoiceList() {
   const customerFilterName = useMemo(() => {
     if (!customerFilter) return '';
     const c = customers.find(cc => cc.id === customerFilter);
-    return c ? `${c.firstName} ${c.lastName}`.trim() || c.company || '' : '';
+    return c ? customerFullName(c) || c.company || '' : '';
   }, [customerFilter, customers]);
   // Staff-Filter (?staff=:employeeId).
   const staffFilter = searchParams.get('staff') || '';
@@ -208,7 +209,7 @@ export function InvoiceList() {
   function handleExportCsv() {
     const rows = invoices.map(inv => {
       const c = customers.find(x => x.id === inv.customerId);
-      const customerName = c ? `${c.firstName} ${c.lastName}${c.company ? ' (' + c.company + ')' : ''}` : '';
+      const customerName = c ? `${customerFullName(c)}${c.company ? ' (' + c.company + ')' : ''}` : '';
       return {
         invoice_number: inv.invoiceNumber,
         // FINAL-INVOICE-DATE — dasselbe Datum wie Liste, Detailseite und PDF.
@@ -453,7 +454,7 @@ export function InvoiceList() {
               {inv.butterfly && <span title="Butterfly (excluded from NBR export)" style={{ fontSize: 12 }}>&#x1F98B;</span>}
             </span>
             <span style={{ fontSize: 13, color: '#0F0F10', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {customer ? `${customer.firstName} ${customer.lastName}`.trim() || customer.company || '—' : '—'}
+              {customer ? customerFullName(customer) || customer.company || '—' : '—'}
             </span>
             <span className="font-mono" style={{ fontSize: 12, color: '#4B5563', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {customer?.phone || customer?.whatsapp || '\u2014'}
@@ -530,7 +531,7 @@ export function InvoiceList() {
                     </div>
                     <div className="flex justify-between">
                       <span style={{ fontSize: 13, color: '#0F0F10' }}>
-                        {customer ? `${customer.firstName} ${customer.lastName}` : '—'}
+                        {customer ? customerFullName(customer) : '—'}
                       </span>
                       <span className="font-mono" style={{ fontSize: 14, color: '#0F0F10' }}><Bhd v={offer.total}/> BHD</span>
                     </div>
@@ -616,7 +617,7 @@ export function InvoiceList() {
                     <span className="font-mono" style={{ color: '#0F0F10', minWidth: 110 }}>{formatInvoiceDisplayShort(inv)}</span>
                     <span style={{ color: '#6B7280', minWidth: 72 }} title="Finalisiert am (Tag der Vollzahlung)">{invoiceFinalizationDate(inv, nbrPaymentsByInvoice.get(inv.id)).split('T')[0]}</span>
                     <span style={{ color: '#0F0F10', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {cust ? `${cust.firstName} ${cust.lastName}` : '—'}
+                      {cust ? customerFullName(cust) : '—'}
                       {cust?.personalId && <span style={{ color: '#6B7280', marginLeft: 6 }}>({cust.personalId})</span>}
                     </span>
                     <span className="font-mono" style={{ color: '#4B5563', minWidth: 90, textAlign: 'right' }}>{inv.grossAmount.toFixed(2)}</span>

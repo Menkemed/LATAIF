@@ -19,6 +19,7 @@ import { formatProductMultiLine, getProductSpecs } from '@/core/utils/product-fo
 import { Bhd } from '@/components/ui/Bhd';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { productDisplayName } from '@/core/products/display-name';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -77,7 +78,7 @@ export function CreditNoteDetail() {
       number: cn.creditNoteNumber,
       date: fmtDate(cn.issuedAt),
       subtitle: `Reference Invoice: ${inv ? formatInvoiceDisplayShort(inv) : cn.invoiceId}`,
-      customer: cust ? { name: `${cust.firstName} ${cust.lastName}`.trim(), company: cust.company, phone: cust.phone } : undefined,
+      customer: cust ? { name: customerFullName(cust), company: cust.company, phone: cust.phone } : undefined,
       type: 'credit_note', // eigener Type: Header-Label "CREDIT NOTE", orange Akzentfarbe
       sections: [
         ...(itemLines.length > 0 ? [{ title: 'Returned Items', lines: itemLines }] : []),
@@ -264,7 +265,7 @@ export function CreditNoteDetail() {
                 <span className="text-overline" style={{ marginBottom: 16, display: 'block' }}>CUSTOMER</span>
                 <Link to={`/clients/${cust.id}`} className="cursor-pointer"
                   style={{ fontSize: 14, color: '#0F0F10', textDecoration: 'none', display: 'block', marginBottom: 4 }}>
-                  {cust.firstName} {cust.lastName}
+                  {customerFullName(cust)}
                 </Link>
                 {cust.company && <div style={{ fontSize: 12, color: '#6B7280' }}>{cust.company}</div>}
                 {cust.phone && <div style={{ fontSize: 12, color: '#6B7280', marginTop: 4 }}>{cust.phone}</div>}

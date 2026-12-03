@@ -27,6 +27,7 @@ import { useCustomerStore } from '@/stores/customerStore';
 import { useSupplierStore } from '@/stores/supplierStore';
 import type { ScrapTrade, ScrapPaymentMethod } from '@/core/models/types';
 import type { ScrapTradeInput, ScrapTradeLineInput, ScrapTradePaymentInput } from '@/stores/scrapTradeStore';
+import { customerFullName } from '@/core/customers/customer-name';
 
 interface ScrapTradeFormProps {
   initial?: ScrapTrade;
@@ -120,7 +121,7 @@ export function ScrapTradeForm({ initial, submitLabel, onSubmit, onCancel, disab
 
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id,
-    label: `${c.firstName} ${c.lastName}`.trim() || '(unnamed)',
+    label: customerFullName(c) || '(unnamed)',
     subtitle: c.phone || c.email || '',
     meta: c.customerType || '',
   })), [customers]);

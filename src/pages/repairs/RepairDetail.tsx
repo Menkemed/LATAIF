@@ -89,6 +89,7 @@ import { productDisplayName, brandModelHidden } from '@/core/products/display-na
 import { repairItemDisplayName } from '@/core/products/display-name';
 import { StonesEditor } from '@/components/products/StonesEditor';
 import { readStones, stonesApply } from '@/core/products/stones';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -705,7 +706,7 @@ export function RepairDetail() {
       number: repair.repairNumber,
       date: repair.receivedAt?.split('T')[0] || '',
       subtitle: `Status: ${repair.status.replace('_', ' ')}`,
-      customer: customer ? { name: `${customer.firstName} ${customer.lastName}`, phone: customer.phone } : undefined,
+      customer: customer ? { name: customerFullName(customer), phone: customer.phone } : undefined,
       type: 'voucher',
       sections: [
         { title: 'Voucher Code', lines: [{ label: 'Present this code at pickup', value: repair.voucherCode, bold: true }] },
@@ -1026,7 +1027,7 @@ export function RepairDetail() {
               <div style={{ marginTop: 20, borderTop: '1px solid #E5E9EE', paddingTop: 16 }}>
                 <span className="text-overline" style={{ marginBottom: 8, display: 'block' }}>CUSTOMER</span>
                 <span style={{ fontSize: 15, color: '#0F0F10' }}>
-                  {customer ? `${customer.firstName} ${customer.lastName}` : repair.customerId}
+                  {customer ? customerFullName(customer) : repair.customerId}
                 </span>
                 {customer?.phone && (
                   <span style={{ fontSize: 13, color: '#6B7280', display: 'block', marginTop: 4 }}>{customer.phone}</span>
@@ -1794,7 +1795,7 @@ export function RepairDetail() {
                             fontSize: 12,
                           }}>
                             <div>
-                              <span style={{ color: '#0F0F10' }}>{customer ? `${customer.firstName} ${customer.lastName}` : '—'}</span>
+                              <span style={{ color: '#0F0F10' }}>{customer ? customerFullName(customer) : '—'}</span>
                               <span className="font-mono" style={{ color: '#8A7548', marginLeft: 10 }}>
                                 {remaining.toFixed(3)}g {gc.karat}
                               </span>
@@ -1831,7 +1832,7 @@ export function RepairDetail() {
           onClose={() => setShowMessage(false)}
           type="repair_ready"
           customerId={customer.id}
-          customerName={`${customer.firstName} ${customer.lastName}`}
+          customerName={customerFullName(customer)}
           customerPhone={customer.phone}
           customerWhatsapp={customer.whatsapp}
           productImage={fotos[0]?.url || product?.images?.[0]}
@@ -1848,14 +1849,14 @@ export function RepairDetail() {
           <div data-repair-change-customer-dialog style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <p style={{ fontSize: 13, color: '#4B5563' }}>
               Repair <strong style={{ color: '#0F0F10' }}>{repair.repairNumber}</strong> is currently assigned to{' '}
-              <strong style={{ color: '#0F0F10' }}>{customer ? `${customer.firstName} ${customer.lastName}` : repair.customerId}</strong>.
+              <strong style={{ color: '#0F0F10' }}>{customer ? customerFullName(customer) : repair.customerId}</strong>.
               Number, details, photos, history and status stay as they are.
             </p>
             <SearchSelect
               label="CORRECT CLIENT"
               placeholder="Search clients..."
               options={customers.filter((c) => c.id !== repair.customerId).map((c) => ({
-                id: c.id, label: `${c.firstName} ${c.lastName}`.trim() || c.id, subtitle: c.phone || undefined,
+                id: c.id, label: customerFullName(c) || c.id, subtitle: c.phone || undefined,
               }))}
               value={kundeWechsel.customerId}
               onChange={(cid) => setKundeWechsel({ ...kundeWechsel, customerId: cid || '' })}

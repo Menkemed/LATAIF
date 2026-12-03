@@ -10,6 +10,7 @@ import {
   type ItemListRow,
 } from '@/core/pdf/itemListPdf';
 import { productDisplayName } from '../products/display-name.ts';
+import { customerFullName } from '../customers/customer-name.ts';
 
 /** Baut eine kompakte Specs-Zeile aus allen ausgefuellten Kategorie-Attributen. */
 function buildSpecsLine(product: Product | undefined, categories: Category[]): string | undefined {
@@ -96,7 +97,7 @@ export function buildConsignorPrintGroup({ consignor, consignments, products, ca
   if (totalSold > 0) summaryParts.push(`Sold: ${fmt3(totalSold)} BHD`);
   if (totalPayout > 0) summaryParts.push(`Payout: ${fmt3(totalPayout)} BHD`);
 
-  const fullName = `${consignor.firstName} ${consignor.lastName}`.trim() || '(unnamed)';
+  const fullName = customerFullName(consignor) || '(unnamed)';
   const contactBits = [consignor.company, consignor.phone, consignor.email].filter(Boolean) as string[];
 
   return {

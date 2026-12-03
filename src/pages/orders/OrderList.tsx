@@ -20,6 +20,7 @@ import { WriteError } from '@/components/shared/WriteError';
 import { orderPaidTotalsFor } from '@/core/data/page-reads';
 import { orderDateOf } from '@/core/orders/order-edit';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '—';
@@ -121,7 +122,7 @@ export function OrderList() {
   const custMap = useMemo(() => {
     const m = new Map<string, { name: string; phone?: string }>();
     customers.forEach(c => {
-      const fullName = `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.company || '—';
+      const fullName = customerFullName(c) || c.company || '—';
       m.set(c.id, { name: fullName, phone: c.phone || c.whatsapp });
     });
     return m;

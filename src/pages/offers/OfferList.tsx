@@ -28,6 +28,7 @@ import type { OfferTargetStatus } from '@/core/offers/offer-rules';
 import type { Offer } from '@/core/models/types';
 import { productDisplayName } from '@/core/products/display-name';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -89,7 +90,7 @@ export function OfferList() {
   }, [offers, filterStatus, searchQuery, customers, products]);
 
   const customerOptions = useMemo(() => customers.map(c => ({
-    id: c.id, label: `${c.firstName} ${c.lastName}`, subtitle: c.company, meta: c.phone,
+    id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone,
   })), [customers]);
 
   const productOptions = useMemo(() => products.filter(p => p.stockStatus === 'in_stock').map(p => {
@@ -226,7 +227,7 @@ export function OfferList() {
           >
             <span className="font-mono" style={{ fontSize: 12, color: '#0F0F10' }}>{offer.offerNumber}</span>
             <span style={{ fontSize: 13, color: '#0F0F10' }}>
-              {customer ? `${customer.firstName} ${customer.lastName}` : '—'}
+              {customer ? customerFullName(customer) : '—'}
             </span>
             <span style={{ fontSize: 13, color: '#4B5563' }}>{offer.lines.length} items</span>
             <span className="font-mono" style={{ fontSize: 14, color: '#0F0F10' }}><Bhd v={offer.total}/> BHD</span>

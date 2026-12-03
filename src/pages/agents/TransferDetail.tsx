@@ -32,6 +32,7 @@ import { TransferEditModal } from '@/components/agents/TransferEditModal';
 import {
   canUndoTransferConvert, convertTransferOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
 } from '@/core/agents/transfer-house';
+import { customerFullName } from '@/core/customers/customer-name';
 
 type TransferDisplayStatus = 'transferred' | 'unpaid' | 'partial' | 'settled' | 'returned' | 'cancelled';
 
@@ -78,7 +79,7 @@ export function TransferDetail() {
 
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id,
-    label: `${c.firstName} ${c.lastName}${c.company ? ` — ${c.company}` : ''}`.trim(),
+    label: `${customerFullName(c)}${c.company ? ` — ${c.company}` : ''}`.trim(),
     subtitle: c.phone || c.email || undefined,
   })), [customers]);
 
@@ -364,7 +365,7 @@ export function TransferDetail() {
                           textDecoration: 'underline', textDecorationStyle: 'dotted', textUnderlineOffset: 3,
                         }}
                       >
-                        {linkedCustomer.firstName} {linkedCustomer.lastName}
+                        {customerFullName(linkedCustomer)}
                         {linkedCustomer.company ? ` — ${linkedCustomer.company}` : ''}
                       </button>
                     ) : (

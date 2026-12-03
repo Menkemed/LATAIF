@@ -52,6 +52,7 @@ import { StonesEditor } from '@/components/products/StonesEditor';
 import { editableAttributes } from '@/core/products/field-contract';
 import { normalizeStoneAttributes, mergeAiAttributes } from '@/core/products/stones';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 // SQLite gibt fehlende REAL-Spalten als JS-`null` zurück, nicht `undefined`.
 // fmt darf nicht crashen — sonst killt eine NULL-Spalte den ganzen Render.
@@ -268,7 +269,7 @@ export function ConsignmentList() {
     const q = search.trim().toLowerCase();
     if (!q) return list;
     return list.filter(a => {
-      const name = a.customer ? `${a.customer.firstName} ${a.customer.lastName}`.toLowerCase() : '';
+      const name = a.customer ? customerFullName(a.customer).toLowerCase() : '';
       const comp = (a.customer?.company || '').toLowerCase();
       const phone = (a.customer?.phone || '').toLowerCase();
       return name.includes(q) || comp.includes(q) || phone.includes(q);
@@ -643,7 +644,7 @@ export function ConsignmentList() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 20 }}>
             {consignorAggregates.map(agg => {
               const fullName = agg.customer
-                ? `${agg.customer.firstName} ${agg.customer.lastName}`.trim() || '(unnamed)'
+                ? customerFullName(agg.customer) || '(unnamed)'
                 : '(deleted customer)';
               const isActive = agg.items > 0;
               return (
@@ -732,7 +733,7 @@ export function ConsignmentList() {
                         </button>
                       </td>
                       <td style={{ padding: '14px 18px', fontSize: 13, color: '#0F0F10' }}>
-                        {gCust ? `${gCust.firstName} ${gCust.lastName}` : '\u2014'}
+                        {gCust ? customerFullName(gCust) : '\u2014'}
                       </td>
                       <td style={{ padding: '14px 18px' }}>
                         <span style={{ fontSize: 13, color: '#0F0F10' }}>{gProd ? productDisplayName(gProd) : '\u2014'}</span>
@@ -766,7 +767,7 @@ export function ConsignmentList() {
                 const con = row.con;
                 const cust = getCustomer(con.consignorId);
                 const prod = getProduct(con.productId);
-                const custName = cust ? `${cust.firstName} ${cust.lastName}` : '\u2014';
+                const custName = cust ? customerFullName(cust) : '\u2014';
                 const prodLabel = prod ? productDisplayName(prod) : '\u2014';
 
                 return (
@@ -912,7 +913,7 @@ export function ConsignmentList() {
             <SearchSelect
               label="CONSIGNOR"
               placeholder="Search clients..."
-              options={customers.map(c => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subtitle: c.company, meta: c.phone }))}
+              options={customers.map(c => ({ id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone }))}
               value={form.consignorId}
               onChange={id => setForm({ ...form, consignorId: id })}
             />
@@ -1463,7 +1464,7 @@ export function ConsignmentList() {
               }}>
                 <div className="flex justify-between" style={{ marginBottom: 8 }}>
                   <span style={{ color: '#6B7280' }}>Consignor</span>
-                  <span style={{ color: '#0F0F10' }}>{cust ? `${cust.firstName} ${cust.lastName}` : '\u2014'}</span>
+                  <span style={{ color: '#0F0F10' }}>{cust ? customerFullName(cust) : '\u2014'}</span>
                 </div>
                 <div className="flex justify-between">
                   <span style={{ color: '#6B7280' }}>Payout Amount</span>

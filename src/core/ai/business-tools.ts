@@ -19,6 +19,7 @@ import { isClientMode } from '@/core/bridge/client-mode';
 import { currentBranchId } from '@/core/db/helpers';
 import type { Invoice, Customer, Product } from '@/core/models/types';
 import { productDisplayName } from '../products/display-name.ts';
+import { customerFullName } from '../customers/customer-name.ts';
 
 // ── Renderable block types (return shape) ───────────────────
 
@@ -46,7 +47,7 @@ function fmt(n: number, decimals = 3): string {
   return n.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 function pct(n: number): string { return `${(n).toFixed(1)}%`; }
-function name(c?: Customer): string { return c ? `${c.firstName} ${c.lastName}`.trim() || c.company || '—' : '—'; }
+function name(c?: Customer): string { return c ? customerFullName(c) || c.company || '—' : '—'; }
 function inRange(iso: string | undefined, days: number): boolean {
   if (!iso) return false;
   const t = new Date(iso).getTime();

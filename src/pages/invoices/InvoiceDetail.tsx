@@ -5,6 +5,7 @@ import { ArrowLeft, Edit3, XCircle, CreditCard, Printer, Download, Table, Extern
 import { useGoBack } from '@/hooks/useGoBack';
 import { useReturnToList } from '@/hooks/useListNav';
 import { productDisplayName } from '@/core/products/display-name';
+import { customerFullName } from '@/core/customers/customer-name';
 
 // Butterfly icon as inline SVG — renders reliably in all webviews (no emoji font dependency).
 const Butterfly = ({ size = 14, style }: { size?: number; style?: React.CSSProperties }) => (
@@ -782,7 +783,7 @@ export function InvoiceDetail() {
             <h1 className="font-display" style={{ fontSize: 32, color: '#0F0F10', marginTop: 4, lineHeight: 1.2 }}>{formatInvoiceDisplayShort(invoice)}</h1>
             {customer && (
               <span style={{ fontSize: 15, color: '#4B5563', display: 'block', marginTop: 8 }}>
-                {customer.firstName} {customer.lastName}{customer.company ? ` \u2014 ${customer.company}` : ''}
+                {customerFullName(customer)}{customer.company ? ` \u2014 ${customer.company}` : ''}
               </span>
             )}
             <div className="flex items-center gap-4" style={{ marginTop: 12, flexWrap: 'wrap' }}>
@@ -1604,7 +1605,7 @@ export function InvoiceDetail() {
         <div className="receipt-meta">
           <div><span>Invoice:</span><span>{formatInvoiceDisplayShort(invoice)}</span></div>
           <div><span>Date:</span><span>{fmtDate(belegDatum.date)}</span></div>
-          {customer && <div><span>Client:</span><span>{customer.firstName} {customer.lastName}</span></div>}
+          {customer && <div><span>Client:</span><span>{customerFullName(customer)}</span></div>}
         </div>
         <div className="receipt-lines">
           {invoice.lines.map(line => {

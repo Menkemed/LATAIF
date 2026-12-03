@@ -29,6 +29,7 @@ import { WriteError } from '@/components/shared/WriteError';
 import { DebtAssignClient } from '@/components/debts/DebtAssignClient';
 import type { DebtView } from '@/stores/debtStore';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -242,7 +243,7 @@ export function DebtsPage() {
         remaining,
         daysOverdue,
         bucket: bucketFor(daysOverdue),
-        customerName: cust ? `${cust.firstName} ${cust.lastName}`.trim() : (d.counterparty || '—'),
+        customerName: cust ? customerFullName(cust) : (d.counterparty || '—'),
       };
     });
     const finalRows = overdueOnly ? rows.filter(x => x.daysOverdue > 0 && isOpen(x.debt)) : rows;
@@ -646,11 +647,11 @@ export function DebtsPage() {
             <SearchSelect
               label="CLIENT *"
               placeholder="Search and select a client (required)"
-              options={customers.map(c => ({ id: c.id, label: `${c.firstName} ${c.lastName}`, subtitle: c.company, meta: c.phone }))}
+              options={customers.map(c => ({ id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone }))}
               value={form.customerId}
               onChange={id => {
                 const c = customers.find(cc => cc.id === id);
-                setForm(f => ({ ...f, customerId: id, counterparty: c ? `${c.firstName} ${c.lastName}`.trim() : f.counterparty }));
+                setForm(f => ({ ...f, customerId: id, counterparty: c ? customerFullName(c) : f.counterparty }));
               }}
             />
             <span style={{ fontSize: 11, color: '#6B7280', marginTop: 4, display: 'block' }}>
@@ -700,7 +701,7 @@ export function DebtsPage() {
       </Modal>
 
       {/* Debt Detail Modal */}
-      <Modal open={!!detailId} onClose={() => setDetailId(null)} title={detail ? `${detail.direction === 'we_lend' ? 'We Lent' : 'We Borrowed'} — ${detailCustomer ? detailCustomer.firstName + ' ' + detailCustomer.lastName : detail.counterparty}` : ''} width={620}>
+      <Modal open={!!detailId} onClose={() => setDetailId(null)} title={detail ? `${detail.direction === 'we_lend' ? 'We Lent' : 'We Borrowed'} — ${detailCustomer ? customerFullName(detailCustomer) : detail.counterparty}` : ''} width={620}>
         {detail && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxHeight: '70vh', overflowY: 'auto' }}>
             {/* Summary */}

@@ -15,6 +15,7 @@ import { hydrateFromPrimary } from '@/core/data/primary-source';
 // Zustand: am Primary aus der eigenen Sitzung, aus der Ferne aus dem geprueften Absender.
 import { localReadContext, type BusinessReadContext } from '@/core/data/read-context';
 import { assertCustomerVatIdentityUnchanged } from '@/core/tax/vat-period-lock';
+import { customerFullName } from '../core/customers/customer-name.ts';
 
 interface CustomerStore {
   customers: Customer[];
@@ -54,8 +55,8 @@ function rowToCustomer(row: Record<string, unknown>): Customer {
   return {
     revision: Number(row.revision ?? 1),
     id: row.id as string,
-    firstName: row.first_name as string,
-    lastName: row.last_name as string,
+    firstName: (row.first_name as string | null) ?? '',
+    lastName: (row.last_name as string | null) ?? '',
     company: row.company as string | undefined,
     phone: row.phone as string | undefined,
     whatsapp: row.whatsapp as string | undefined,
@@ -155,7 +156,7 @@ export const useCustomerStore = create<CustomerStore>((set, get) => ({
 
     saveDatabase();
     trackInsert('customers', id, { firstName: customer.firstName, lastName: customer.lastName, phone: customer.phone, email: customer.email });
-    eventBus.emit('customer.created', 'customer', id, { name: `${customer.firstName} ${customer.lastName}` });
+    eventBus.emit('customer.created', 'customer', id, { name: customerFullName(customer) });
     get().loadCustomers();
     return customer;
   },
@@ -187,7 +188,8 @@ export const useCustomerStore = create<CustomerStore>((set, get) => ({
       const col = fieldMap[key];
       if (col) {
         fields.push(`${col} = ?`);
-        values.push(val ?? null);
+        // Name-Spalten sind NOT NULL: ein geleerter (optionaler) Nachname wird '' — nie NULL.
+        values.push(col === 'first_name' || col === 'last_name' ? String(val ?? '') : (val ?? null));
       }
     }
 

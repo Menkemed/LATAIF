@@ -62,6 +62,7 @@ import { IN_HOUSE_COST_PLACEHOLDER } from '@/core/repairs/repair-line-view';
 import { hasSelectableWorkshop, NO_WORKSHOP_HINT, workshopOptions } from '@/core/repairs/repair-workshop-choice';
 import { normalizeStoneAttributes, stonesApply } from '@/core/products/stones';
 import { useListState } from '@/hooks/useListNav';
+import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -293,12 +294,12 @@ export function RepairList() {
   }, [searchParams, setSearchParams]);
 
   const customerOptions = useMemo(() => customers.map(c => ({
-    id: c.id, label: `${c.firstName} ${c.lastName}`, subtitle: c.company, meta: c.phone,
+    id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone,
   })), [customers]);
 
   const getCustomerName = (id: string) => {
     const c = customers.find(c => c.id === id);
-    return c ? `${c.firstName} ${c.lastName}` : '—';
+    return c ? customerFullName(c) : '—';
   };
 
   // R5C — dieselbe Regel wie der Store und der Fernbefehl (`repairInvoiceBlocker`).
@@ -1660,7 +1661,7 @@ export function RepairList() {
                 <div style={{ padding: '10px 14px', background: '#F7F5EE', borderRadius: 8, fontSize: 12 }}>
                   <div className="flex justify-between" style={{ marginBottom: 4 }}>
                     <span style={{ color: '#6B7280' }}>Client</span>
-                    <span style={{ color: '#0F0F10' }}>{c ? `${c.firstName} ${c.lastName}` : '—'}</span>
+                    <span style={{ color: '#0F0F10' }}>{c ? customerFullName(c) : '—'}</span>
                   </div>
                   <div className="flex justify-between" style={{ marginBottom: 4 }}>
                     <span style={{ color: '#6B7280' }}>Repairs</span>
