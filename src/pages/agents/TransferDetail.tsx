@@ -26,7 +26,10 @@ import { useCustomerStore } from '@/stores/customerStore';
 import { useInvoiceStore } from '@/stores/invoiceStore';
 import type { AgentTransfer, Invoice } from '@/core/models/types';
 import { useSharedWrites, fehlertext, nichtAmClient } from '@/core/data/shared-write';
-import { canConvertTransfer, transferBillTo, transferConvertBody } from '@/core/agents/transfer-rules';
+import { canConvertTransfer, transferBillTo, transferConvertBody, transferICollectedBlocker } from '@/core/agents/transfer-rules';
+import { computeAgentShare } from '@/core/agents/agent-share';
+import { AgentCollectionChoice, AgentDeductCheckboxes, type DeductFlags } from '@/components/agents/AgentCollectionFields';
+import { AgentSharePanel } from '@/components/agents/AgentSharePanel';
 import { WriteError } from '@/components/shared/WriteError';
 import { TransferEditModal } from '@/components/agents/TransferEditModal';
 import {
@@ -92,6 +95,11 @@ export function TransferDetail() {
   const [convertCustomerId, setConvertCustomerId] = useState('');
   const [convertMode, setConvertMode] = useState<'existing' | 'auto'>('existing');
   const [convertError, setConvertError] = useState('');
+  // v0.8.121 — „I collected from customer" und die beiden Abzüge (vorbelegt vom Transfer).
+  const [convertCollection, setConvertCollection] = useState<'AGENT' | 'CUSTOMER'>('AGENT');
+  const [convertFlags, setConvertFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
+  const [convertAgentCustomerId, setConvertAgentCustomerId] = useState('');
+  const [soldFlags, setSoldFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
   // Owner 14.11.2026 — „Edit" und „Remove" im gemeinsamen Fenster (TransferEditModal); `'remove'` öffnet es dort.
   const [editOpen, setEditOpen] = useState<false | 'edit' | 'remove'>(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -135,23 +143,31 @@ export function TransferDetail() {
       if (match) initialCustomerId = match.id;
     }
     setConvertCustomerId(initialCustomerId);
+    setConvertAgentCustomerId(initialCustomerId);
     setConvertMode('existing');
     setConvertError('');
+    setConvertCollection('AGENT');
+    setConvertFlags({ deductVat: transfer?.deductVat === true, deductCardFees: transfer?.deductCardFees === true });
     setConvertOpen(true);
   }
 
   async function handleConvertConfirm() {
     if (!agent) { setConvertError('Agent not found.'); return; }
-    const billTo = transferBillTo(convertMode, convertCustomerId);
-    if (!billTo) { setConvertError('Please pick a customer or choose auto-create.'); return; }
+    const iCollected = convertCollection === 'CUSTOMER';
+    const billTo = transferBillTo(iCollected ? 'existing' : convertMode, convertCustomerId);
+    if (!billTo) { setConvertError(iCollected ? 'Please pick the end customer who bought the item.' : 'Please pick a customer or choose auto-create.'); return; }
+    if (iCollected && agent.customerId && convertCustomerId === agent.customerId) {
+      setConvertError('"I collected from customer" bills the END customer — not the agent. Pick the buyer.'); return;
+    }
+    const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const t = transfer!;
     if (w.remote && !t.revision) {
       setConvertError(fehlertext(nichtAmClient('creating this invoice (no revision loaded)')));
       return;
     }
     const r = await w.save('transfers.convert_to_invoice', {
-      local: () => convertTransferOnPrimary(t.id, billTo),
-      remote: () => transferConvertBody({ id: t.id, revision: t.revision }, billTo),
+      local: () => convertTransferOnPrimary(t.id, billTo, collection),
+      remote: () => transferConvertBody({ id: t.id, revision: t.revision }, billTo, collection),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertOpen(false);
@@ -172,10 +188,11 @@ export function TransferDetail() {
     const fassung = fassungVon('marking this transfer sold');
     if (fassung === null) return;
     if (!await w.ok('transfers.mark_sold', {
-      local: () => { markTransferSold(t.id, soldPrice, undefined, soldAck); return {}; },
+      local: () => { markTransferSold(t.id, soldPrice, undefined, soldAck, soldFlags); return {}; },
       remote: () => ({
         transferId: t.id, salePrice: soldPrice, expectedRevision: fassung,
         ...(soldAck ? { acknowledgeBelowPrice: true } : {}),
+        deductVat: soldFlags.deductVat, deductCardFees: soldFlags.deductCardFees,
       }),
     })) return;
     setSoldOpen(false); setSoldAck(false);
@@ -267,7 +284,7 @@ export function TransferDetail() {
           <div className="flex flex-wrap gap-2">
             {transfer.status === 'transferred' && (
               <>
-                <Button variant="primary" onClick={() => { w.clear(); setSoldPrice(transfer.agentPrice); setSoldOpen(true); }}
+                <Button variant="primary" onClick={() => { w.clear(); setSoldPrice(transfer.agentPrice); setSoldFlags({ deductVat: transfer.deductVat === true, deductCardFees: transfer.deductCardFees === true }); setSoldOpen(true); }}
                   data-transfer-detail-sold>
                   Mark as Sold
                 </Button>
@@ -412,6 +429,9 @@ export function TransferDetail() {
             </div>
           )}
         </Card>
+
+        {/* v0.8.121 — Agentenanteil („I collected from customer") bzw. die Abzüge für später. */}
+        <AgentSharePanel transfer={transfer} />
       </div>
 
       {/* Sold Modal */}
@@ -440,6 +460,7 @@ export function TransferDetail() {
                 placeholder="Actually sold — may differ"
                 value={soldPrice || ''}
                 onChange={e => { setSoldPrice(Number(e.target.value)); setSoldAck(false); }} />
+              <AgentDeductCheckboxes value={soldFlags} onChange={setSoldFlags} />
 
               {/* Live-Vorschau */}
               {soldPrice > 0 && (
@@ -493,6 +514,40 @@ export function TransferDetail() {
       {/* Convert Modal */}
       <Modal open={convertOpen} onClose={() => setConvertOpen(false)} title="Create Invoice from Transfer" width={460}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {(() => {
+            const iBlock = transferICollectedBlocker(transfer);
+            return (
+              <AgentCollectionChoice value={convertCollection} disabledCustomer={!!iBlock} disabledReason={iBlock?.message}
+                onChange={(v) => {
+                  setConvertCollection(v); setConvertError('');
+                  setConvertCustomerId(v === 'CUSTOMER' ? '' : convertAgentCustomerId);
+                  if (v === 'CUSTOMER') setConvertMode('existing');
+                }} />
+            );
+          })()}
+          {convertCollection === 'CUSTOMER' ? (() => {
+            const sale = transfer.actualSalePrice || 0;
+            const preview = computeAgentShare({ settlementModel: transfer.settlementModel, ourPrice: transfer.agentPrice || 0,
+              shopPct: transfer.excessSplitPct, invoiceGross: sale, invoiceVat: 0, cardFees: 0, deductVat: false, deductCardFees: false });
+            return (
+              <div data-i-collected-summary style={{ padding: '10px 14px', background: '#F7F5EE', borderRadius: 8, fontSize: 12 }}>
+                <div className="flex justify-between" style={{ marginBottom: 4 }}>
+                  <span style={{ color: '#6B7280' }}>Customer invoice (full sale price)</span>
+                  <span className="font-mono" style={{ color: '#0F0F10' }}><Bhd v={sale}/> BHD</span>
+                </div>
+                <div className="flex justify-between">
+                  <span style={{ color: '#6B7280' }}>Agent share {preview.model === 'full' ? '(full model — none)' : `(${preview.agentPct}% of the excess, before deductions)`}</span>
+                  <span className="font-mono" style={{ color: '#0F0F10' }}><Bhd v={preview.share}/> BHD</span>
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <AgentDeductCheckboxes compact value={convertFlags} onChange={setConvertFlags} />
+                </div>
+                <div style={{ marginTop: 6, color: '#6B7280', fontSize: 11 }}>
+                  The agent share is owed from the moment the invoice is created and follows the invoice (VAT, card fees, returns).
+                </div>
+              </div>
+            );
+          })() : (
           <div style={{ padding: '10px 14px', background: '#F7F5EE', borderRadius: 8, fontSize: 12 }}>
             <div className="flex justify-between" style={{ marginBottom: 4 }}>
               <span style={{ color: '#6B7280' }}>Transfer</span>
@@ -507,9 +562,10 @@ export function TransferDetail() {
               <span className="font-mono" style={{ color: '#0F0F10' }}><Bhd v={transfer.settlementAmount || 0}/> BHD</span>
             </div>
           </div>
+          )}
           <div>
-            <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>BILL TO</span>
-            <div className="flex gap-2" style={{ marginBottom: 10 }}>
+            <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>{convertCollection === 'CUSTOMER' ? 'END CUSTOMER' : 'BILL TO'}</span>
+            {convertCollection !== 'CUSTOMER' && <div className="flex gap-2" style={{ marginBottom: 10 }}>
               {(['existing', 'auto'] as const).map(m => (
                 <button key={m} onClick={() => setConvertMode(m)}
                   className="cursor-pointer rounded transition-all"
@@ -519,8 +575,8 @@ export function TransferDetail() {
                     background: convertMode === m ? 'rgba(15,15,16,0.06)' : 'transparent',
                   }}>{m === 'existing' ? 'Pick existing customer' : 'Auto-create from agent'}</button>
               ))}
-            </div>
-            {convertMode === 'existing' ? (
+            </div>}
+            {convertCollection === 'CUSTOMER' || convertMode === 'existing' ? (
               <SearchSelect
                 placeholder="Search customers…"
                 options={customerOptions}

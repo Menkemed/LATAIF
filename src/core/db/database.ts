@@ -2822,6 +2822,46 @@ function runMigrations(database: Database): void {
       product_id TEXT PRIMARY KEY,
       model_key TEXT NOT NULL
     ) WITHOUT ROWID`,
+    // AGENT SALE „I collected from customer" (Owner 03.12.2026, v0.8.121) — je Transfer die Abrechnungsart und die zwei
+    // Abzüge (Deduct VAT / Deduct Credit Card Fees, Standard aus). Keine Zeile = „Agent collected" wie bisher, ohne Abzüge.
+    // `invoice_id` = die Kundenrechnung bei „I collected" (bleibt nach „Undo convert" stehen, damit der Anteil sicher auf
+    // 0 zurückgeht). Nur am Primary, nicht im Abgleichsvertrag (wie product_models): PC2 liest über `store.agents.get`.
+    `CREATE TABLE IF NOT EXISTS agent_transfer_collection (
+      transfer_id TEXT PRIMARY KEY,
+      branch_id TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'AGENT' CHECK (mode IN ('AGENT', 'CUSTOMER')),
+      deduct_vat INTEGER NOT NULL DEFAULT 0,
+      deduct_card_fees INTEGER NOT NULL DEFAULT 0,
+      invoice_id TEXT,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_transfer_collection_invoice ON agent_transfer_collection(invoice_id)`,
+    // Die Bewegungen des Agentenanteils: SHARE (Anteil bzw. Differenz, vorzeichenbehaftet, nie geändert), PAYMENT (Pay agent
+    // share), REPAYMENT (Rückzahlung einer Überzahlung), OFFSET (manuelle Verrechnung mit einer offenen Agent-collected-
+    // Forderung, `target_transfer_id`). Storno einer Auszahlung/Verrechnung setzt reversed_at (kein Löschen). Buchung
+    // je Zeile: Quelle 'AGENT_SHARE'. Nur am Primary.
+    `CREATE TABLE IF NOT EXISTS agent_share_movements (
+      id TEXT PRIMARY KEY,
+      branch_id TEXT NOT NULL,
+      transfer_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('SHARE', 'PAYMENT', 'REPAYMENT', 'OFFSET')),
+      amount REAL NOT NULL,
+      method TEXT,
+      occurred_at TEXT NOT NULL,
+      target_transfer_id TEXT,
+      basis TEXT,
+      note TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT,
+      reversed_at TEXT,
+      reversed_by TEXT,
+      reverse_reason TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_share_movements_transfer ON agent_share_movements(transfer_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_share_movements_agent ON agent_share_movements(agent_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_share_movements_target ON agent_share_movements(target_transfer_id)`,
   ];
   for (const sql of migrations) {
     try { database.run(sql); } catch (err) {

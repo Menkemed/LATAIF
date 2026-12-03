@@ -167,6 +167,9 @@ export const OPERATION_PERMISSIONS: Readonly<Record<string, PermissionRule | nul
   // Owner 14.11.2026 — „Remove" (Primary == PC2): dasselbe Tor wie am Primary — das Fenster „Edit Transfer" (TransferTable,
   // TransferDetail) hat kein Rechte-Tor, also auch hier keins; das Haus verlangt Grund und Fassung.
   'transfers.remove': null,
+  // v0.8.121 — „I collected from customer": wie die übrigen Transfer-Handlungen ohne eigenes Recht (TransferTable/AgentDetail).
+  'transfers.set_collection': null,
+  'agents.share_movement': null,
 
   // ── Rückgabe ────────────────────────────────────────────────────────────
   // BEFUND: „Create Return" in `InvoiceDetail` ist NICHT rechtegeschützt (nur zustandsgeprüft),

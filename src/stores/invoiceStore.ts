@@ -78,6 +78,8 @@ import { hydrateFromPrimary } from '@/core/data/primary-source';
 import { localReadContext, type BusinessReadContext } from '@/core/data/read-context';
 // CENTRAL-UI-PARITY R6E — die Umwandlung Angebot → Rechnung lebt in der Hausfolge des Angebots.
 import { convertOfferToInvoiceInHouse, offerAction } from '@/core/offers/offer-house';
+// v0.8.121 — der Haken des Agentenanteils („I collected from customer") hört auf jede Rechnungs-, Zahlungs- und Gebührenbuchung.
+import '@/core/agents/agent-share';
 
 /**
  * VAT-CONSISTENCY (v0.8.99) — eine neu geschriebene Margin-Zeile (keine Bulk-Zeile) trägt die Margen-VAT ihres

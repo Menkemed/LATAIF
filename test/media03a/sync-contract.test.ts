@@ -64,7 +64,8 @@ const source = (t: string) => [S.has(t) ? 'schema.sql' : null, D.has(t) ? 'datab
 // CUSTOMER ACCOUNT B1: +1 (party_offsets, synced) → 65.
 // v0.8.101 S5: +1 primary-only table (customer_credit_offsets) → 66.
 // ARTIKELVARIANTEN: +1 primary-only table (product_models) → 67.
-ok(b2de48.size === 67, `b2de48 (database.ts ∪ migration.ts CREATE TABLE) = 67 (got ${b2de48.size})`);
+// v0.8.121 I COLLECTED: +2 primary-only tables (agent_transfer_collection, agent_share_movements) → 69.
+ok(b2de48.size === 69, `b2de48 (database.ts ∪ migration.ts CREATE TABLE) = 69 (got ${b2de48.size})`);
 // POST-PARITY R7A (PP-10) — production_inputs/production_outputs sind jetzt synchronisiert → 52.
 // BULK METAL V1 — bulk_lot_movements reist mit seinem Lot → 54.
 // STOCK-ADJUSTMENT Phase 1 — stock_adjustments reist zum Spiegel → 55.
@@ -112,8 +113,11 @@ const EXPECT_B2DE_ONLY = [
   'customer_credit_refunds',
   // ARTIKELVARIANTEN: Modell-Zuordnung je Artikel — primary-only like vat_filings; PC2 reads it via store.products.get.
   'product_models',
+  // v0.8.121 I COLLECTED: Abrechnungsart + Abzüge je Transfer und die Bewegungen des Agentenanteils — primary-only like
+  // item_partner_movements; PC2 reads them via store.agents.get.
+  'agent_transfer_collection', 'agent_share_movements',
 ].sort();
-ok(JSON.stringify(b2deOnly) === JSON.stringify(EXPECT_B2DE_ONLY), `b2de48 − sync50 is the 22 non-synced local/control tables (got ${JSON.stringify(b2deOnly)})`);
+ok(JSON.stringify(b2deOnly) === JSON.stringify(EXPECT_B2DE_ONLY), `b2de48 − sync50 is the 24 non-synced local/control tables (got ${JSON.stringify(b2deOnly)})`);
 for (const t of b2deOnly) {
   ok(b2de48.has(t) && !sync50.has(t), `${t}: declared in ${source(t)}, control-plane/local — scanned for identifier grammar but intentionally not synced`);
 }
@@ -128,7 +132,7 @@ const inter = [...sync50].filter((t) => b2de48.has(t));
 // CUSTOMER ACCOUNT B1: party_offsets is declared in database.ts and synced → 45.
 ok(inter.length === 45, `sync50 ∩ b2de48 = 45 (got ${inter.length})`);
 ok(inter.length + syncOnly.length === 60, 'intersection + sync-only accounts for all 60 sync tables');
-ok(inter.length + b2deOnly.length === 67, 'intersection + b2de-only accounts for all 67 B2DE4 tables');
+ok(inter.length + b2deOnly.length === 69, 'intersection + b2de-only accounts for all 69 B2DE4 tables');
 
 // ── B2DE4 is a documented grammar subset, not the sync schema ──
 // (its scan excludes schema.sql on purpose; that is WHY 15 real sync tables are absent from it)

@@ -22,8 +22,10 @@ import { Bhd } from '@/components/ui/Bhd';
 import { useSharedWrites, nichtAmClient, fehlertext } from '@/core/data/shared-write';
 import { WriteError } from '@/components/shared/WriteError';
 import {
-  canCombineTransfer, canConvertTransfer, transferBillTo, transferConvertBody, transferConvertManyBody,
+  canCombineTransfer, canConvertTransfer, transferBillTo, transferConvertBody, transferConvertManyBody, transferICollectedBlocker,
 } from '@/core/agents/transfer-rules';
+import { computeAgentShare } from '@/core/agents/agent-share';
+import { AgentCollectionChoice, AgentDeductCheckboxes, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 import {
   canUndoTransferConvert, convertTransferOnPrimary, convertTransfersOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
 } from '@/core/agents/transfer-house';
@@ -49,6 +51,13 @@ function deriveTransferDisplayStatus(t: AgentTransfer, invoice?: Invoice): Trans
   // Owner 14.11.2026 — ein per „Remove" stornierter Verkauf bleibt als Beleg stehen.
   if (t.status === 'cancelled') return 'cancelled';
   if (t.status === 'transferred') return 'transferred';
+  // v0.8.121 — „I collected": der Stand des Agentenanteils (wir schulden), nicht der Zahlungsstand der Kundenrechnung.
+  if (t.collectionMode === 'CUSTOMER' && t.invoiceId && t.agentShare) {
+    const s = t.agentShare;
+    if (Math.abs(s.outstanding) <= 0.0005) return 'settled';
+    if (s.paid + s.offset > 0.0005) return 'partial';
+    return 'unpaid';
+  }
   if (t.invoiceId && invoice) {
     const paid = invoice.paidAmount || 0;
     const gross = invoice.grossAmount || 0;
@@ -106,12 +115,13 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
 
   /** R4C.2 — verkauft. Der Preis unter „Our Price" braucht die ausdrueckliche Bestaetigung — dieselbe wie auf der
    *  Detailseite (Checkbox im Dialog); ohne sie lehnten beide Rechner den Verkauf aus der Liste immer ab. */
-  async function transferVerkauft(transferId: string, salePrice: number, ack: boolean): Promise<boolean> {
+  async function transferVerkauft(transferId: string, salePrice: number, ack: boolean, flags?: DeductFlags): Promise<boolean> {
     const fassung = fassungVon(transferId, 'marking this transfer sold');
     if (fassung === null) return false;
     if (!await w.ok('transfers.mark_sold', {
-      local: () => { markTransferSold(transferId, salePrice, undefined, ack); return {}; },
-      remote: () => ({ transferId, salePrice, expectedRevision: fassung, ...(ack ? { acknowledgeBelowPrice: true } : {}) }),
+      local: () => { markTransferSold(transferId, salePrice, undefined, ack, flags); return {}; },
+      remote: () => ({ transferId, salePrice, expectedRevision: fassung, ...(ack ? { acknowledgeBelowPrice: true } : {}),
+        ...(flags ? { deductVat: flags.deductVat, deductCardFees: flags.deductCardFees } : {}) }),
     })) return false;
     loadTransfers();
     return true;
@@ -141,12 +151,17 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
   const [soldModal, setSoldModal] = useState<string | null>(null);
   const [soldPrice, setSoldPrice] = useState(0);
   const [soldAck, setSoldAck] = useState(false);
+  const [soldFlags, setSoldFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
 
   // Convert (single)
   const [convertModal, setConvertModal] = useState<string | null>(null);
   const [convertCustomerId, setConvertCustomerId] = useState<string>('');
   const [convertMode, setConvertMode] = useState<'existing' | 'auto'>('existing');
   const [convertError, setConvertError] = useState('');
+  // v0.8.121 — wer hat kassiert, und die beiden Abzüge (vorbelegt vom Transfer).
+  const [convertCollection, setConvertCollection] = useState<'AGENT' | 'CUSTOMER'>('AGENT');
+  const [convertFlags, setConvertFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
+  const [convertAgentCustomerId, setConvertAgentCustomerId] = useState('');
 
   // Bulk Convert (Combined Invoice — User-Spec)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -293,8 +308,11 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
       if (match) initialCustomerId = match.id;
     }
     setConvertCustomerId(initialCustomerId);
+    setConvertAgentCustomerId(initialCustomerId);
     setConvertMode('existing');
     setConvertError('');
+    setConvertCollection('AGENT');
+    setConvertFlags({ deductVat: t.deductVat === true, deductCardFees: t.deductCardFees === true });
     setConvertModal(transferId);
   }
 
@@ -305,13 +323,18 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     const agent = agents.find(a => a.id === t.agentId);
     if (!agent) { setConvertError('Agent not found.'); return; }
     // R5D — dieselbe Wahl wie bei der Sammelrechnung: gewählter Kunde oder neu aus dem Agenten.
-    const billTo = transferBillTo(convertMode, convertCustomerId);
-    if (!billTo) { setConvertError('Please pick a customer or choose auto-create.'); return; }
+    const iCollected = convertCollection === 'CUSTOMER';
+    const billTo = transferBillTo(iCollected ? 'existing' : convertMode, convertCustomerId);
+    if (!billTo) { setConvertError(iCollected ? 'Please pick the end customer who bought the item.' : 'Please pick a customer or choose auto-create.'); return; }
+    if (iCollected && agent.customerId && convertCustomerId === agent.customerId) {
+      setConvertError('"I collected from customer" bills the END customer — not the agent. Pick the buyer.'); return;
+    }
     const fassung = fassungVon(t.id, 'creating this invoice');
     if (fassung === null) return;
+    const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const r = await w.save('transfers.convert_to_invoice', {
-      local: () => convertTransferOnPrimary(t.id, billTo),
-      remote: () => transferConvertBody({ id: t.id, revision: fassung }, billTo),
+      local: () => convertTransferOnPrimary(t.id, billTo, collection),
+      remote: () => transferConvertBody({ id: t.id, revision: fassung }, billTo, collection),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertModal(null);
@@ -399,7 +422,12 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
           : (t.settlementStatus === 'paid'
             ? (t.settlementAmount ?? amount)
             : (t.settlementStatus === 'partial' ? (t.settlementPaidAmount || 0) : 0));
-        const outstanding = Math.max(0, amount - paid);
+        // v0.8.121 — „I collected from customer": die Kundenrechnung gehört dem Endkunden; aus Sicht des Agenten zeigt die
+        // Zeile den Agentenanteil (wir schulden), nicht die Rechnung — Forderung und Verbindlichkeit nie vermischt.
+        const iCol = t.collectionMode === 'CUSTOMER' && !!t.invoiceId && !!t.agentShare;
+        const shareAmount = iCol ? (t.agentShare?.share ?? 0) : amount;
+        const sharePaid = iCol ? ((t.agentShare?.paid ?? 0) + (t.agentShare?.offset ?? 0) - (t.agentShare?.repaid ?? 0)) : paid;
+        const outstanding = iCol ? (t.agentShare?.outstanding ?? 0) : Math.max(0, amount - paid);
         const date = (t.transferredAt || t.createdAt || '').split('T')[0];
         const docLabel = linkedInvoice ? `${t.transferNumber} → ${formatInvoiceDisplayShort(linkedInvoice)}` : t.transferNumber;
         const openTarget = `/transfers/${t.id}`;
@@ -425,6 +453,12 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             <span className="font-mono" style={{ fontSize: 11, color: '#715DE3', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
               title={`Open ${linkedInvoice ? 'invoice' : 'approval'}`}>
               {docLabel}
+              {iCol && (
+                <span data-transfer-i-collected title="I collected from customer — amounts show the agent share"
+                  style={{ display: 'block', fontSize: 10, color: '#6B7280' }}>
+                  I collected
+                </span>
+              )}
             </span>
             {showAgentColumn && (
               <span style={{ fontSize: 12, color: '#0F0F10' }}>{agent?.name || '—'}</span>
@@ -433,14 +467,18 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
               {product ? productDisplayName(product) : '—'}
             </span>
             <span className="font-mono" style={{ fontSize: 12, color: '#4B5563' }} title="Originally agreed price (Our Price)"><Bhd v={t.agentPrice || 0}/></span>
-            <span className="font-mono" style={{ fontSize: 12, color: '#0F0F10' }}><Bhd v={amount}/></span>
-            <span className="font-mono" style={{ fontSize: 12, color: paid > 0 ? '#7EAA6E' : '#6B7280' }}><Bhd v={paid}/></span>
-            <span className="font-mono" style={{ fontSize: 12, color: outstanding > 0 ? '#AA6E6E' : '#6B7280' }}><Bhd v={outstanding}/></span>
+            <span className="font-mono" style={{ fontSize: 12, color: '#0F0F10' }}
+              title={iCol ? 'Agent share (we owe the agent) — the customer invoice is on the invoice page' : undefined}><Bhd v={shareAmount}/></span>
+            <span className="font-mono" style={{ fontSize: 12, color: sharePaid > 0 ? '#7EAA6E' : '#6B7280' }}
+              title={iCol ? 'Paid to the agent or offset against an agent receivable' : undefined}><Bhd v={sharePaid}/></span>
+            <span className="font-mono" style={{ fontSize: 12, color: Math.abs(outstanding) > 0.0005 ? '#AA6E6E' : '#6B7280' }}
+              title={iCol ? (outstanding < 0 ? 'Reclaim — the agent owes this back' : 'Still owed to the agent') : undefined}
+              data-transfer-row-outstanding><Bhd v={outstanding}/></span>
             <StatusDot status={deriveTransferDisplayStatus(t, linkedInvoice)} />
             <div className="flex gap-1 flex-wrap" onClick={e => e.stopPropagation()}>
               {t.status === 'transferred' && (
                 <>
-                  <button data-transfer-sold onClick={() => { setSoldModal(t.id); setSoldPrice(t.agentPrice); setSoldAck(false); }}
+                  <button data-transfer-sold onClick={() => { setSoldModal(t.id); setSoldPrice(t.agentPrice); setSoldAck(false); setSoldFlags({ deductVat: t.deductVat === true, deductCardFees: t.deductCardFees === true }); }}
                     className="cursor-pointer" style={{ padding: '3px 8px', fontSize: 11, border: '1px solid #7EAA6E', color: '#7EAA6E', borderRadius: 4, background: 'none' }}>Sold</button>
                   <button data-transfer-return onClick={() => void transferZurueck(t.id)} disabled={w.busy}
                     className="cursor-pointer" style={{ padding: '3px 8px', fontSize: 11, border: '1px solid #6B7280', color: '#6B7280', borderRadius: 4, background: 'none' }}>Return</button>
@@ -509,6 +547,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             placeholder="Actually sold — may differ"
             value={soldPrice || ''}
             onChange={e => { setSoldPrice(Number(e.target.value)); setSoldAck(false); }} />
+          <AgentDeductCheckboxes value={soldFlags} onChange={setSoldFlags} />
           {(() => {
             // Dieselbe Unter-Preis-Warnung wie auf der Detailseite (nur split): ohne Bestätigung kein Verkauf.
             const t = soldModal ? findTransfer(soldModal) : undefined;
@@ -538,7 +577,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   <Button variant="ghost" onClick={() => { setSoldModal(null); setSoldAck(false); }}>Cancel</Button>
                   <Button variant="primary" onClick={() => {
                     if (soldModal && soldPrice > 0) {
-                      void transferVerkauft(soldModal, soldPrice, needsAck && soldAck).then((gut) => { if (gut) { setSoldModal(null); setSoldAck(false); } });
+                      void transferVerkauft(soldModal, soldPrice, needsAck && soldAck, soldFlags).then((gut) => { if (gut) { setSoldModal(null); setSoldAck(false); } });
                     }
                   }} disabled={soldPrice <= 0 || (needsAck && !soldAck) || w.busy} data-transfer-sold-confirm>Confirm Sale</Button>
                 </div>
@@ -558,8 +597,42 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             if (!t) return null;
             const agent = agents.find(a => a.id === t.agentId);
             const settlement = t.settlementAmount || 0;
+            const iCollected = convertCollection === 'CUSTOMER';
+            const iBlock = transferICollectedBlocker(t);
+            const sale = t.actualSalePrice || 0;
+            const preview = computeAgentShare({ settlementModel: t.settlementModel, ourPrice: t.agentPrice || 0, shopPct: t.excessSplitPct,
+              invoiceGross: sale, invoiceVat: 0, cardFees: 0, deductVat: false, deductCardFees: false });
             return (
               <>
+                <AgentCollectionChoice value={convertCollection} disabledCustomer={!!iBlock} disabledReason={iBlock?.message}
+                  onChange={(v) => {
+                    setConvertCollection(v); setConvertError('');
+                    // Die Kundenrechnung geht an den Endkunden — nicht an den Agenten.
+                    setConvertCustomerId(v === 'CUSTOMER' ? '' : convertAgentCustomerId);
+                    if (v === 'CUSTOMER') setConvertMode('existing');
+                  }} />
+                {iCollected ? (
+                  <div data-i-collected-summary style={{ padding: '10px 14px', background: '#F7F5EE', borderRadius: 8, fontSize: 12 }}>
+                    <div className="flex justify-between" style={{ marginBottom: 4 }}>
+                      <span style={{ color: '#6B7280' }}>Transfer</span>
+                      <span className="font-mono" style={{ color: '#0F0F10' }}>{t.transferNumber}</span>
+                    </div>
+                    <div className="flex justify-between" style={{ marginBottom: 4 }}>
+                      <span style={{ color: '#6B7280' }}>Customer invoice (full sale price)</span>
+                      <span className="font-mono" style={{ color: '#0F0F10' }}><Bhd v={sale}/> BHD</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span style={{ color: '#6B7280' }}>Agent share {preview.model === 'full' ? '(full model — none)' : `(${preview.agentPct}% of the excess, before deductions)`}</span>
+                      <span className="font-mono" style={{ color: '#0F0F10' }}><Bhd v={preview.share}/> BHD</span>
+                    </div>
+                    <div style={{ marginTop: 8 }}>
+                      <AgentDeductCheckboxes compact value={convertFlags} onChange={setConvertFlags} />
+                    </div>
+                    <div style={{ marginTop: 6, color: '#6B7280', fontSize: 11 }}>
+                      The agent share is owed from the moment the invoice is created and follows the invoice (VAT, card fees, returns).
+                    </div>
+                  </div>
+                ) : (<>
                 <div style={{ padding: '10px 14px', background: '#F7F5EE', borderRadius: 8, fontSize: 12 }}>
                   <div className="flex justify-between" style={{ marginBottom: 4 }}>
                     <span style={{ color: '#6B7280' }}>Transfer</span>
@@ -578,9 +651,10 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   This receivable from the agent is created as a regular invoice.
                   Pick an existing customer or have one auto-created from the agent's data.
                 </p>
+                </>)}
                 <div>
-                  <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>BILL TO</span>
-                  <div className="flex gap-2" style={{ marginBottom: 10 }}>
+                  <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>{iCollected ? 'END CUSTOMER' : 'BILL TO'}</span>
+                  {!iCollected && <div className="flex gap-2" style={{ marginBottom: 10 }}>
                     {(['existing', 'auto'] as const).map(m => (
                       <button key={m} onClick={() => setConvertMode(m)}
                         className="cursor-pointer rounded transition-all"
@@ -590,8 +664,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                           background: convertMode === m ? 'rgba(15,15,16,0.06)' : 'transparent',
                         }}>{m === 'existing' ? 'Pick existing customer' : 'Auto-create from agent'}</button>
                     ))}
-                  </div>
-                  {convertMode === 'existing' ? (
+                  </div>}
+                  {iCollected || convertMode === 'existing' ? (
                     <SearchSelect
                       placeholder="Search customers…"
                       options={customerOptions}

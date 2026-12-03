@@ -54,6 +54,7 @@ export const ACCOUNT_CLASSES: Readonly<Record<LedgerAccount, AccountClassInfo>> 
   EXPENSES_OPERATING: { klass: 'EXPENSE', group: 'EXPENSE' },
   CARD_FEES: { klass: 'EXPENSE', group: 'EXPENSE' },
   PARTNER_ITEM_PROFIT_SHARE: { klass: 'EXPENSE', group: 'EXPENSE' },
+  AGENT_COMMISSION: { klass: 'EXPENSE', group: 'EXPENSE' },
 };
 
 export const GROUP_LABEL: Readonly<Record<AccountGroup, string>> = {

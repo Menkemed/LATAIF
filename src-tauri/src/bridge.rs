@@ -326,6 +326,10 @@ pub const OP_INVOICES_CORRECT_FINAL_DATE: &str = "invoices.correct_final_date";
 pub const OP_PRODUCT_MODELS_GROUP: &str = "product_models.group";
 pub const OP_PRODUCT_MODELS_UNGROUP: &str = "product_models.ungroup";
 pub const OP_PRODUCT_MODELS_MERGE_PHOTOS: &str = "product_models.merge_photos";
+// v0.8.121 — „I collected from customer": Abzuege am Transfer und der Agentenanteil (Auszahlung, Rueckzahlung,
+// manuelle Verrechnung, Storno); geprueft und gespeichert am Primary, Primary == PC2.
+pub const OP_TRANSFERS_SET_COLLECTION: &str = "transfers.set_collection";
+pub const OP_AGENTS_SHARE_MOVEMENT: &str = "agents.share_movement";
 pub const OP_PURCHASE_EDIT_CHECK_GET: &str = "purchase.edit_check.get";
 pub const OP_PAGE_COST_CORRECTIONS_GET: &str = "page.cost_corrections.get";
 // CENTRAL-UI-PARITY R6E — Angebot, Rechnungs-Lebenszyklus, Nachrichtenprotokoll.
@@ -615,6 +619,9 @@ pub const REMOTE_OPS: &[&str] = &[
     OP_PRODUCT_MODELS_GROUP,
     OP_PRODUCT_MODELS_UNGROUP,
     OP_PRODUCT_MODELS_MERGE_PHOTOS,
+    // v0.8.121 — „I collected from customer": Abzuege und Agentenanteil (Primary == PC2).
+    OP_TRANSFERS_SET_COLLECTION,
+    OP_AGENTS_SHARE_MOVEMENT,
     // v0.8.119 — Search by Photo von PC2 (start/status/cancel), KI + Vergleich nur am Primary.
     OP_PRODUCTS_BY_PHOTO_GET,
 ];

@@ -81,6 +81,9 @@ export interface TransferCreateForm {
   staffId?: string;
   settlementModel?: string;
   excessSplitPct?: number;
+  /** v0.8.121 — „I collected": Abzüge vom Agentenanteil (Standard aus). Wirken NUR bei „I collected from customer". */
+  deductVat?: boolean;
+  deductCardFees?: boolean;
 }
 
 export interface TransferCreateInput {
@@ -93,6 +96,8 @@ export interface TransferCreateInput {
   transferredAt?: string;
   notes?: string;
   staffId?: string;
+  deductVat?: boolean;
+  deductCardFees?: boolean;
 }
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
@@ -122,6 +127,8 @@ export function normalizeTransferCreate(form: TransferCreateForm): TransferCreat
     customerId, productId, ourPrice: price, settlementModel: model as TransferSettlementModel,
     returnBy: text(form.returnBy), transferredAt, notes: text(form.notes), staffId: text(form.staffId),
   };
+  if (form.deductVat === true) out.deductVat = true;
+  if (form.deductCardFees === true) out.deductCardFees = true;
   if (model === 'split') {
     const pct = form.excessSplitPct ?? DEFAULT_AGENT_SPLIT_PCT;
     if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < TRANSFER_SPLIT_PCT_MIN || pct > TRANSFER_SPLIT_PCT_MAX) {
@@ -187,6 +194,8 @@ export function transferCreateBody(form: TransferCreateForm): Record<string, unk
   if (input.transferredAt) body.transferredAt = input.transferredAt;
   if (input.notes) body.notes = input.notes;
   if (input.staffId) body.staffId = input.staffId;
+  if (input.deductVat) body.deductVat = true;
+  if (input.deductCardFees) body.deductCardFees = true;
   return body;
 }
 
@@ -246,6 +255,7 @@ export function normalizeTransferBatch(form: TransferBatchForm): TransferCreateI
         customerId: form.customerId, productId: item.productId, ourPrice: item.ourPrice,
         ...transferBatchItemTerms(form, item),
         returnBy: form.returnBy, transferredAt: form.transferredAt, notes: form.notes, staffId: form.staffId,
+        deductVat: form.deductVat, deductCardFees: form.deductCardFees,
       });
     } catch (e) {
       if (e instanceof TransferActionRejected) throw new TransferActionRejected(e.code, `item ${i + 1}: ${e.message}`);
@@ -272,6 +282,8 @@ export function transferBatchBody(form: TransferBatchForm): Record<string, unkno
   if (erstes.transferredAt) body.transferredAt = erstes.transferredAt;
   if (erstes.notes) body.notes = erstes.notes;
   if (erstes.staffId) body.staffId = erstes.staffId;
+  if (erstes.deductVat) body.deductVat = true;
+  if (erstes.deductCardFees) body.deductCardFees = true;
   return body;
 }
 
@@ -487,9 +499,56 @@ export function agentAutoCustomer(agent: AgentContact, combined: boolean): {
 const billToBody = (b: TransferBillTo): Record<string, unknown> =>
   ('autoCustomer' in b ? { autoCustomer: true } : { customerId: b.customerId });
 
-/** Der Rumpf von `transfers.convert_to_invoice` — der Transfer mit seiner gesehenen Fassung. */
-export function transferConvertBody(t: { id: string; revision?: number }, billTo: TransferBillTo): Record<string, unknown> {
-  return { transferId: t.id, expectedRevision: t.revision, ...billToBody(billTo) };
+/** Der Rumpf von `transfers.convert_to_invoice` — der Transfer mit seiner gesehenen Fassung. „Agent collected" schickt
+ *  GENAU den bisherigen Rumpf (ein älterer Primary/PC2 versteht ihn unverändert); nur „I collected" nennt die Wahl. */
+export function transferConvertBody(
+  t: { id: string; revision?: number }, billTo: TransferBillTo, collection?: TransferCollectionChoice,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = { transferId: t.id, expectedRevision: t.revision, ...billToBody(billTo) };
+  if (collection && collection.mode === 'CUSTOMER') {
+    body.collection = 'CUSTOMER';
+    body.deductVat = collection.deductVat === true;
+    body.deductCardFees = collection.deductCardFees === true;
+  }
+  return body;
+}
+
+// ── v0.8.121 — „I collected from customer" ───────────────────────────────────
+
+/** Die Wahl bei „Create Invoice": wer hat kassiert, und welche Abzüge gelten für den Agentenanteil. */
+export interface TransferCollectionChoice {
+  mode: 'AGENT' | 'CUSTOMER';
+  deductVat: boolean;
+  deductCardFees: boolean;
+}
+
+/** Die Abrechnungsarten der Maske. */
+export const TRANSFER_COLLECTION_OPTIONS: ReadonlyArray<{ id: 'AGENT' | 'CUSTOMER'; label: string; hint: string }> = [
+  { id: 'AGENT', label: 'Agent collected', hint: 'The agent collected from the buyer — we invoice our settlement (as before).' },
+  { id: 'CUSTOMER', label: 'I collected from customer', hint: 'We invoice the end customer for the full sale price; the agent share becomes our payable.' },
+];
+
+type ICollectedView = Pick<AgentTransfer, 'status'> & {
+  invoiceId?: string | null; actualSalePrice?: number | null; settlementPaidAmount?: number | null;
+};
+
+/** Warum dieser Transfer NICHT als „I collected" abgerechnet werden kann — `null`, wenn er es kann. */
+export function transferICollectedBlocker(t: ICollectedView, opts: { combined?: boolean; settlementPayments?: number } = {}): { code: string; message: string } | null {
+  if (opts.combined) {
+    return { code: 'I_COLLECTED_NOT_COMBINED', message: '"I collected from customer" is not available for a combined invoice — invoice each transfer on its own' };
+  }
+  if (t.invoiceId) return { code: 'TRANSFER_ALREADY_INVOICED', message: 'this transfer already has an invoice' };
+  if (t.status !== 'sold') {
+    return { code: 'I_COLLECTED_NOT_SOLD', message: `this transfer is "${t.status}" — "I collected from customer" needs a sold transfer that the agent has not settled` };
+  }
+  if (!(Number(t.actualSalePrice ?? 0) > 0)) {
+    return { code: 'I_COLLECTED_NO_SALE_PRICE', message: 'the sale price is not set — record the sale first' };
+  }
+  if (Number(t.settlementPaidAmount ?? 0) > 0.005 || (opts.settlementPayments ?? 0) > 0.005) {
+    return { code: 'I_COLLECTED_AGENT_PAID',
+      message: 'the agent already paid towards this transfer — that money is not a payment by the customer. Reverse the agent settlement first, or use "Agent collected".' };
+  }
+  return null;
 }
 
 /** Der Rumpf von `transfers.convert_many_to_invoice` — jeder Transfer mit SEINER Fassung, in der Reihenfolge der Auswahl. */

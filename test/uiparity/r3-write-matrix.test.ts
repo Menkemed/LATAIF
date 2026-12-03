@@ -202,11 +202,14 @@ const MATRIX: Record<string, Zeile> = {
   'product_models.group': { ui: 'Collection/ProductDetail — Group items: Save model', gleich: true },
   'product_models.ungroup': { ui: 'ProductDetail — Edit group: Remove from model / Dissolve', gleich: true },
   'product_models.merge_photos': { ui: 'ProductDetail — Merge photos: Merge photos / Undo', gleich: true },
+  // v0.8.121 — „I collected from customer" (Primary == PC2): Abzüge am Transfer und der Agentenanteil.
+  'transfers.set_collection': { ui: 'TransferDetail — Agent share: Save deductions', gleich: true },
+  'agents.share_movement': { ui: 'TransferDetail — Agent share: Pay / Offset / Repayment / Reverse', gleich: true },
 };
 
 // ── A — die Matrix ist vollständig ───────────────────────────────────────
 {
-  ok(MUTATIONEN.length === 135, `A 127 Buchungen (v0.8.94 + purchases.correct_payment_date; vierzig + invoices.cancel + elf aus R6C + achtundzwanzig aus R6D + acht aus R6E + vierzehn aus R6F + eins aus R7A (production.complete) + Posteingang + sechs PARTNER-ITEMS + vier BULK METAL V1 + STOCK CORRECTION) (${MUTATIONEN.length})`);
+  ok(MUTATIONEN.length === 137, `A 127 Buchungen (v0.8.94 + purchases.correct_payment_date; vierzig + invoices.cancel + elf aus R6C + achtundzwanzig aus R6D + acht aus R6E + vierzehn aus R6F + eins aus R7A (production.complete) + Posteingang + sechs PARTNER-ITEMS + vier BULK METAL V1 + STOCK CORRECTION) (${MUTATIONEN.length})`);
   const fehlend = MUTATIONEN.filter((m) => !(m in MATRIX));
   ok(fehlend.length === 0, `A jede ist einer sichtbaren Handlung zugeordnet (offen: ${fehlend.join(', ') || 'keine'})`);
   const erfunden = Object.keys(MATRIX).filter((m) => !MUTATIONEN.includes(m));

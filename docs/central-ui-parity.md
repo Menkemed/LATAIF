@@ -4000,3 +4000,21 @@ Beweise: `test/partner-items/partner-purchase.test.ts`, `test/partner-items/part
 Registry 177 → 183 (Buchungen 104 → 110)
 kein Push/Tag/Release
 ```
+
+## v0.8.121 — Agent Sale „I collected from customer" (03.12.2026)
+
+Zwei neue benannte Fernbuchungen mit derselben Hausfolge wie am Primary (`core/agents/agent-share-house.ts`). Beide laufen in der Transaktion des Auftrags und mit dauerhaftem Befehlsnachweis: eine Wiederholung liefert das gespeicherte Ergebnis. Kanonisch: `docs/agent-i-collected-contract.md`.
+
+| Name | Wirkung | Recht |
+|---|---|---|
+| `transfers.set_collection` | Abzüge Deduct VAT / Deduct card fees am Transfer; bei einer „I collected"-Rechnung Neuberechnung (nur Differenz) | wie die Agentenseite (ohne `usePermission`) |
+| `agents.share_movement` | Pay agent share, Rückzahlung, manuelle Verrechnung, Storno mit Grund | dito |
+
+`transfers.create`, `transfers.mark_sold` und `transfers.convert_to_invoice` nehmen optionale Felder an: `deductVat`, `deductCardFees` und `collection: 'CUSTOMER'`. Ein alter PC2 schickt sie nicht und bleibt damit bei „Agent collected".
+
+Beweise: `test/agent-share/i-collected.test.ts`, `test/e2e/agent-i-collected.e2e.mjs`.
+
+```
+Registry 223 → 225 (Buchungen 135 → 137)
+kein Push/Tag/Release
+```

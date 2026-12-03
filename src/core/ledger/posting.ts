@@ -115,7 +115,10 @@ export type LedgerAccount =
   | 'PARTNER_ITEM_BALANCE'
   // PARTNER-ITEMS — der Gewinnanteil des Partners an einem abgerechneten Verkauf (Aufwand, DEBIT-natur;
   // ein Verlustanteil steht im Haben). Der Artikelgewinn selbst bleibt nach den Regeln des ERP gebucht.
-  | 'PARTNER_ITEM_PROFIT_SHARE';
+  | 'PARTNER_ITEM_PROFIT_SHARE'
+  // AGENT SALE „I collected from customer" (Owner 03.12.2026, v0.8.121) — der Anteil des Agenten an einem Verkauf, den
+  // WIR beim Endkunden kassieren (Aufwand, DEBIT-natur). Gegenkonto: COMMISSION_PAYABLE_AGENT (Gegenpartei AGENT).
+  | 'AGENT_COMMISSION';
 
 export type LedgerDirection = 'DEBIT' | 'CREDIT';
 
@@ -198,7 +201,10 @@ export type SourceModule =
   | 'COST_CORRECTION'
   // CUSTOM-ORDER K1 — der Wert einer Goldschuld aus einer Order (Soll INVENTORY / Haben GOLD_LIABILITY),
   // gekeyt auf gold_payables.id. Zurückgedreht über reverseSource, solange nichts davon beglichen ist.
-  | 'GOLD_PAYABLE';
+  | 'GOLD_PAYABLE'
+  // AGENT SALE „I collected" — eine Bewegung des Agentenanteils (Anteil/Differenz, Auszahlung, Rückzahlung,
+  // Verrechnung), gekeyt auf agent_share_movements.id.
+  | 'AGENT_SHARE';
 
 export type CounterpartyType =
   | 'CUSTOMER'
@@ -410,14 +416,35 @@ function assertLedgerHere(): void {
   }
 }
 
+/**
+ * AGENT SALE „I collected" (v0.8.121) — wer wissen muss, dass eine Quelle gebucht oder zurückgedreht wurde (der
+ * Agentenanteil hängt an Rechnung, Zahlung, Kartengebühr und Gutschrift). Der Hörer merkt sich nur etwas vor (am
+ * Ende der äußersten Transaktion, `runAtOuterCommit`) — er bucht nicht selbst mitten in einer fremden Buchung.
+ * Ein Fehler des Hörers bricht die Buchung NICHT ab (sie ist schon geschrieben); er wird gemeldet.
+ */
+export type LedgerSourceListener = (sourceModule: SourceModule, sourceId: string, metadata: ReadonlyArray<Record<string, unknown>>) => void;
+const sourceListeners: LedgerSourceListener[] = [];
+export function onLedgerSourceTouched(listener: LedgerSourceListener): void {
+  if (!sourceListeners.includes(listener)) sourceListeners.push(listener);
+}
+function notifySourceTouched(sourceModule: SourceModule, sourceId: string, metadata: ReadonlyArray<Record<string, unknown>> = []): void {
+  for (const l of sourceListeners) {
+    try { l(sourceModule, sourceId, metadata); }
+    catch (err) { console.error(`[ledger] source listener failed for ${sourceModule}/${sourceId}:`, err); }
+  }
+}
+
 export function postEntries(entries: LedgerEntryInput[], ctx: PostContext): PostingResult {
+  let out: PostingResult;
   try {
     assertLedgerHere();
-    return postEntriesOnce(entries, ctx);
+    out = postEntriesOnce(entries, ctx);
   } catch (err) {
     postFailures++;
     throw err;
   }
+  notifySourceTouched(ctx.sourceModule, ctx.sourceId, entries.map((e) => e.metadata ?? {}));
+  return out;
 }
 
 /** Ein Wächter über eine Handlung: der Rückruf wirft, wenn darin eine Buchung scheiterte — auch eine abgefangene. */
@@ -1219,13 +1246,16 @@ export function reverseSource(
   occurredAt: string,
   opts: ReverseOptions = {},
 ): PostingResult {
+  let out: PostingResult;
   try {
     assertLedgerHere();
-    return reverseSourceOnce(sourceModule, sourceId, occurredAt, opts);
+    out = reverseSourceOnce(sourceModule, sourceId, occurredAt, opts);
   } catch (err) {
     postFailures++;
     throw err;
   }
+  notifySourceTouched(sourceModule, sourceId);
+  return out;
 }
 
 /** P1b — die Buchungstage der noch wirksamen Originale einer Quelle (für die Perioden- und Stichtagsprüfung). */
@@ -1376,13 +1406,19 @@ export function postInvoiceCancelled(invoice: Invoice): PostingResult {
 
 /** R5F.1 — auch ein gescheiterter Transaktions-Storno zählt (er schreibt direkt). */
 export function reverseTransaction(transactionId: string, occurredAt: string): PostingResult {
+  let out: PostingResult;
   try {
     assertLedgerHere();
-    return reverseTransactionOnce(transactionId, occurredAt);
+    out = reverseTransactionOnce(transactionId, occurredAt);
   } catch (err) {
     postFailures++;
     throw err;
   }
+  try {
+    const src = query('SELECT DISTINCT source_module, source_id FROM ledger_entries WHERE transaction_id = ?', [transactionId]);
+    for (const r of src) notifySourceTouched(String(r.source_module) as SourceModule, String(r.source_id));
+  } catch (err) { console.error('[ledger] source lookup after reverseTransaction failed:', err); }
+  return out;
 }
 
 function reverseTransactionOnce(transactionId: string, occurredAt: string): PostingResult {
@@ -2945,6 +2981,70 @@ export function postAgentSettlementPayment(payment: AgentSettlementPaymentLike, 
 
 export function postAgentSettlementPaymentReversed(paymentId: string): PostingResult {
   return reverseSource('AGENT_SETTLEMENT', paymentId, new Date().toISOString());
+}
+
+// ── AGENT SALE „I collected from customer" (Owner 03.12.2026, v0.8.121) ─────────────
+//
+// WIR kassieren beim Endkunden (normale Kundenrechnung über den vollen Verkaufspreis); der Agent hat einen Anteil
+// am Überschuss über Our Price. Dieser Anteil ist Aufwand und Verbindlichkeit gegenüber dem AGENTEN:
+//
+//   SHARE (+x)  DEBIT AGENT_COMMISSION         / CREDIT COMMISSION_PAYABLE_AGENT   (Anteil entsteht / steigt)
+//   SHARE (−x)  DEBIT COMMISSION_PAYABLE_AGENT / CREDIT AGENT_COMMISSION           (Anteil sinkt — nur die Differenz)
+//   PAYMENT     DEBIT COMMISSION_PAYABLE_AGENT / CREDIT CASH|BANK|BENEFIT          (Pay agent share)
+//   REPAYMENT   DEBIT CASH|BANK|BENEFIT        / CREDIT COMMISSION_PAYABLE_AGENT   (Agent zahlt Zuvielgezahltes zurück)
+//   OFFSET      DEBIT COMMISSION_PAYABLE_AGENT / CREDIT ACCOUNTS_RECEIVABLE (Kunde des Agenten) — manuelle Verrechnung
+//               mit einer offenen „Agent collected"-Forderung an denselben Agenten; kein Geldkonto.
+//
+// Ein Soll-Saldo auf COMMISSION_PAYABLE_AGENT (Gegenpartei AGENT) ist eine Rückforderung an den Agenten.
+// Quelle: 'AGENT_SHARE' / agent_share_movements.id; Storno einer Auszahlung/Verrechnung = reverseSource.
+
+export interface AgentShareMovementLike {
+  id: string;
+  agentId: string;
+  transferId: string;
+  kind: 'SHARE' | 'PAYMENT' | 'REPAYMENT' | 'OFFSET';
+  /** SHARE: vorzeichenbehaftet (Differenz). PAYMENT/REPAYMENT/OFFSET: > 0. */
+  amount: number;
+  method?: 'cash' | 'bank' | 'benefit' | null;
+  occurredAt: string;
+  /** OFFSET: die Gegenpartei der verrechneten Forderung (der Kunde des Agenten) und der Vorgang dazu. */
+  receivableCustomerId?: string | null;
+  targetTransferId?: string | null;
+}
+
+export function postAgentShareMovement(m: AgentShareMovementLike): PostingResult | null {
+  const amount = ROUND(Math.abs(m.amount));
+  if (!m.agentId) throw new Error('postAgentShareMovement: agentId required — nothing was booked');
+  const meta = { kind: m.kind, transferId: m.transferId, ...(m.targetTransferId ? { targetTransferId: m.targetTransferId } : {}) };
+  const agentLeg = (account: LedgerAccount, direction: LedgerDirection): LedgerEntryInput => ({
+    account, direction, amount, counterpartyType: 'AGENT', counterpartyId: m.agentId, metadata: meta,
+  });
+  let entries: LedgerEntryInput[];
+  if (m.kind === 'SHARE') {
+    if (amount === 0) return null;
+    entries = m.amount > 0
+      ? [agentLeg('AGENT_COMMISSION', 'DEBIT'), agentLeg('COMMISSION_PAYABLE_AGENT', 'CREDIT')]
+      : [agentLeg('COMMISSION_PAYABLE_AGENT', 'DEBIT'), agentLeg('AGENT_COMMISSION', 'CREDIT')];
+  } else {
+    if (!(amount > 0) || !(m.amount > 0)) throw new Error(`postAgentShareMovement: ${m.kind} amount must be > 0 (got ${m.amount})`);
+    if (m.kind === 'OFFSET') {
+      if (!m.receivableCustomerId) throw new Error('postAgentShareMovement: an offset needs the customer of the receivable — nothing was booked');
+      entries = [
+        agentLeg('COMMISSION_PAYABLE_AGENT', 'DEBIT'),
+        { account: 'ACCOUNTS_RECEIVABLE', direction: 'CREDIT', amount, counterpartyType: 'CUSTOMER', counterpartyId: m.receivableCustomerId,
+          metadata: { ...meta, offset: true, noCash: true } },
+      ];
+    } else {
+      const cashAcc: LedgerAccount | null = m.method === 'cash' ? 'CASH' : m.method === 'bank' ? 'BANK' : m.method === 'benefit' ? 'BENEFIT' : null;
+      if (!cashAcc) throw new Error(`postAgentShareMovement: ${m.kind} needs cash, bank or benefit (got ${String(m.method)})`);
+      const cashLeg: LedgerEntryInput = { account: cashAcc, direction: m.kind === 'PAYMENT' ? 'CREDIT' : 'DEBIT', amount,
+        counterpartyType: 'AGENT', counterpartyId: m.agentId, metadata: { ...meta, method: m.method } };
+      entries = m.kind === 'PAYMENT'
+        ? [agentLeg('COMMISSION_PAYABLE_AGENT', 'DEBIT'), cashLeg]
+        : [cashLeg, agentLeg('COMMISSION_PAYABLE_AGENT', 'CREDIT')];
+    }
+  }
+  return postEntries(entries, { occurredAt: m.occurredAt, sourceModule: 'AGENT_SHARE', sourceId: m.id });
 }
 
 // ── Consignment Payout (Auszahlung an Consignor) ─────────────

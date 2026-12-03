@@ -613,12 +613,20 @@ export interface MarkSoldRequest {
   expectedRevision: number;
   buyerInfo?: string;
   acknowledgeBelowPrice?: boolean;
+  flags?: { deductVat: boolean; deductCardFees: boolean };
 }
 
 export function parseMarkSold(raw: unknown): MarkSoldRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transferId', 'salePrice', 'expectedRevision', 'buyerInfo', 'acknowledgeBelowPrice']);
+  onlyKnownFields(raw, ['transferId', 'salePrice', 'expectedRevision', 'buyerInfo', 'acknowledgeBelowPrice', 'deductVat', 'deductCardFees']);
+  // v0.8.121 — die Abzüge für einen späteren „I collected"-Verkauf; ein alter PC2 schickt sie nicht (dann unverändert).
+  for (const k of ['deductVat', 'deductCardFees'] as const) {
+    if (raw[k] !== undefined && typeof raw[k] !== 'boolean') throw new FinancialPayloadError(`${k} must be true or false`);
+  }
+  const flags = raw.deductVat !== undefined || raw.deductCardFees !== undefined
+    ? { deductVat: raw.deductVat === true, deductCardFees: raw.deductCardFees === true } : undefined;
   return {
+    ...(flags ? { flags } : {}),
     transferId: reqString(raw.transferId, 'transferId'),
     salePrice: positive(raw.salePrice, 'salePrice'),
     expectedRevision: expectedRevisionOf(raw.expectedRevision),
@@ -653,7 +661,7 @@ export function runMarkSold(deps: EngineDeps, identity: CommandIdentity, raw: un
     useAgentStore.getState().loadTransfers();
     try {
       useAgentStore.getState().markTransferSold(
-        req.transferId, req.salePrice, req.buyerInfo, req.acknowledgeBelowPrice,
+        req.transferId, req.salePrice, req.buyerInfo, req.acknowledgeBelowPrice, req.flags,
       );
     } catch (err) {
       if (err instanceof TransferActionRejected) throw new CommandRejected(err.code, err.message);

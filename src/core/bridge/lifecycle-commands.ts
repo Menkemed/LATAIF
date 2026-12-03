@@ -33,7 +33,7 @@ import { nextOrderStatus, isAllowedOrderAdvance } from '@/core/orders/order-stat
 import { repairStatusTargetsOfRow as statusTargetsOfRow } from '@/core/repairs/repair-transition-row';
 import { RepairActionRejected, isRepairTaxScheme, repairInvoiceBlocker } from '@/core/repairs/repair-rules';
 import { REPAIR_LINE_COST_MESSAGE, repairLineCostIssue } from '@/core/repairs/repair-work-source';
-import { TransferActionRejected, transferConvertBlocker, type TransferBillTo } from '@/core/agents/transfer-rules';
+import { TransferActionRejected, transferConvertBlocker, type TransferBillTo, type TransferCollectionChoice } from '@/core/agents/transfer-rules';
 import { convertTransferInHouse, convertTransfersInHouse, type TransferConversion } from '@/core/agents/transfer-house';
 import { VatPeriodFiled } from '@/core/tax/vat-period-lock';
 import { assertHouseBranch } from './remote-create-support';
@@ -1237,15 +1237,37 @@ const billToOf = (b: BillToFields): TransferBillTo =>
 export interface ConvertTransferRequest extends BillToFields {
   transferId: string;
   expectedRevision: number;
+  /** v0.8.121 — nur „I collected from customer" nennt sie; ein alter PC2 schickt sie nicht (= „Agent collected"). */
+  collection?: TransferCollectionChoice;
+}
+
+function optFlag(v: unknown, field: string): boolean {
+  if (v === undefined) return false;
+  if (typeof v !== 'boolean') throw new FinancialPayloadError(`${field} must be true or false`);
+  return v;
+}
+
+/** „collection": fehlt = „Agent collected" (wie bisher); „CUSTOMER" = „I collected from customer" samt den beiden Abzügen. */
+function parseCollection(raw: Record<string, unknown>): TransferCollectionChoice | undefined {
+  if (raw.collection === undefined || raw.collection === 'AGENT') {
+    if (raw.deductVat !== undefined || raw.deductCardFees !== undefined) {
+      throw new FinancialPayloadError('deductVat / deductCardFees apply only to "I collected from customer"');
+    }
+    return undefined;
+  }
+  if (raw.collection !== 'CUSTOMER') throw new FinancialPayloadError('collection must be AGENT or CUSTOMER');
+  return { mode: 'CUSTOMER', deductVat: optFlag(raw.deductVat, 'deductVat'), deductCardFees: optFlag(raw.deductCardFees, 'deductCardFees') };
 }
 
 export function parseConvertTransfer(raw: unknown): ConvertTransferRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transferId', 'customerId', 'autoCustomer', 'expectedRevision']);
+  onlyKnownFields(raw, ['transferId', 'customerId', 'autoCustomer', 'expectedRevision', 'collection', 'deductVat', 'deductCardFees']);
+  const collection = parseCollection(raw);
   return {
     transferId: reqString(raw.transferId, 'transferId'),
     ...parseBillTo(raw),
     expectedRevision: expectedRevisionOf(raw.expectedRevision),
+    ...(collection ? { collection } : {}),
   };
 }
 
@@ -1261,12 +1283,17 @@ const CONVERT_VERDICTS: ReadonlyArray<readonly [RegExp, string]> = [
  * fällt die GETEILTE Regel (`transferConvertBlocker`), die auch die Masken fragen; hier dazu die
  * gesehene Fassung.
  */
-function assertConvertible(t: TransferRef, branchId: string, combined: boolean): Record<string, unknown> {
+function assertConvertible(t: TransferRef, branchId: string, combined: boolean, iCollected = false): Record<string, unknown> {
   const row = query(
     'SELECT id, status, invoice_id, settlement_amount, agent_id FROM agent_transfers WHERE id = ? AND branch_id = ?',
     [t.id, branchId],
   )[0];
   if (!row) throw new CommandRejected('TRANSFER_NOT_FOUND', 'no such transfer in this branch');
+  // „I collected": die eigene Regel (`transferICollectedBlocker`) prüft die Hausfunktion — hier nur die Fassung.
+  if (iCollected) {
+    assertRevision('agent_transfers', t.id, t.expectedRevision, 'TRANSFER_NOT_FOUND');
+    return row;
+  }
   const blocker = transferConvertBlocker({
     status: s(row.status) as never, invoiceId: s(row.invoice_id) || null, settlementAmount: n(row.settlement_amount),
   }, combined);
@@ -1288,14 +1315,14 @@ export function runConvertTransfer(deps: EngineDeps, identity: CommandIdentity, 
   return runRemoteCommand(deps, identity, () => {
     // R5D — Kunde und Rechnung entstehen in der Filiale der Sitzung; also nur für DIESE Filiale.
     assertHouseBranch(identity);
-    assertConvertible({ id: req.transferId, expectedRevision: req.expectedRevision }, identity.branchId, false);
+    assertConvertible({ id: req.transferId, expectedRevision: req.expectedRevision }, identity.branchId, false, req.collection?.mode === 'CUSTOMER');
     let out: TransferConversion;
     try {
       // Dieselbe Folge wie „Create Invoice" am Primary (`convertTransferOnPrimary`): ggf. der neue
       // Kunde aus dem Agenten, dann der Weg des Hauses — eine Rechnung über den Abrechnungsbetrag,
       // die alte Forderung aus dem Verkauf zurückgenommen, bereits gezahlte Abrechnungsbeträge in
       // die Rechnung umgezogen. Alles in DIESER Transaktion.
-      out = convertTransferInHouse(req.transferId, billToOf(req), identity.branchId);
+      out = convertTransferInHouse(req.transferId, billToOf(req), identity.branchId, req.collection);
     } catch (err) {
       throw alsUrteil(err);
     }
@@ -1408,3 +1435,6 @@ registerCommand(OP_TRANSFERS_CONVERT_MANY_TO_INVOICE, {
   kind: 'mutation',
   handler: (p, a?: CommandActor) => execFinancial(runConvertTransfers, OP_TRANSFERS_CONVERT_MANY_TO_INVOICE, p, a),
 });
+// v0.8.121 — „I collected from customer": die Befehle des Agentenanteils gehoeren zu den Transfer-Befehlen (gleiche
+// Gegenstelle); wer die Umwandlung kennt, kennt auch sie.
+import './agent-share-commands';

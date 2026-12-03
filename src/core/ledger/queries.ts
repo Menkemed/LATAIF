@@ -54,6 +54,8 @@ const NATURAL_DEBIT: Set<LedgerAccount> = new Set([
   'PARTNER_ITEM_PROFIT_SHARE',
   // BULK METAL V1 — Bestandsverlust (Schwund, Close Lot): Aufwand.
   'INVENTORY_LOSS',
+  // AGENT SALE „I collected" (v0.8.121) — Anteil des Agenten am selbst kassierten Verkauf (Aufwand).
+  'AGENT_COMMISSION',
 ]);
 
 function naturalSign(account: LedgerAccount): 1 | -1 {

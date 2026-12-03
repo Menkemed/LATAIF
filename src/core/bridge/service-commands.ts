@@ -533,6 +533,16 @@ export interface TransferCreateRequest {
   notes?: string;
   /** R5D — wer das Stück übergeben hat (die Mitarbeiterauswahl der Maske). */
   staffId?: string;
+  /** v0.8.121 — Abzüge für einen späteren „I collected"-Verkauf (Standard aus; ein alter PC2 schickt sie nicht). */
+  deductVat?: boolean;
+  deductCardFees?: boolean;
+}
+
+function deductFlags(raw: Record<string, unknown>): { deductVat?: true; deductCardFees?: true } {
+  for (const k of ['deductVat', 'deductCardFees'] as const) {
+    if (raw[k] !== undefined && typeof raw[k] !== 'boolean') throw new ServicePayloadError(`${k} must be true or false`);
+  }
+  return { ...(raw.deductVat === true ? { deductVat: true as const } : {}), ...(raw.deductCardFees === true ? { deductCardFees: true as const } : {}) };
 }
 
 /**
@@ -552,7 +562,7 @@ export interface TransferCreateRequest {
 export interface TransferBatchRequest { batch: true; form: TransferBatchForm }
 export function parseTransferCreateAny(raw: unknown): TransferCreateRequest | TransferBatchRequest {
   if (!isPlain(raw) || raw.items === undefined) return parseTransferCreate(raw);
-  onlyKnownFields(raw, ['customerId', 'items', 'returnBy', 'notes', 'staffId', 'transferredAt']);
+  onlyKnownFields(raw, ['customerId', 'items', 'returnBy', 'notes', 'staffId', 'transferredAt', 'deductVat', 'deductCardFees']);
   if (!Array.isArray(raw.items)) throw new ServicePayloadError('items must be a list');
   if (raw.items.length === 0 || raw.items.length > TRANSFER_BATCH_MAX) {
     throw new ServicePayloadError(`items must hold 1 to ${TRANSFER_BATCH_MAX} entries`);
@@ -579,6 +589,7 @@ export function parseTransferCreateAny(raw: unknown): TransferCreateRequest | Tr
     customerId: reqString(raw.customerId, 'customerId'), items,
     returnBy: optString(raw.returnBy, 'returnBy'), transferredAt: optString(raw.transferredAt, 'transferredAt'),
     notes: optString(raw.notes, 'notes'), staffId: optString(raw.staffId, 'staffId'),
+    ...deductFlags(raw),
   };
   try {
     normalizeTransferBatch(form);
@@ -591,7 +602,8 @@ export function parseTransferCreateAny(raw: unknown): TransferCreateRequest | Tr
 
 export function parseTransferCreate(raw: unknown): TransferCreateRequest {
   if (!isPlain(raw)) throw new ServicePayloadError('payload must be an object');
-  onlyKnownFields(raw, ['customerId', 'productId', 'agentPrice', 'settlementModel', 'excessSplitPct', 'returnBy', 'notes', 'staffId', 'transferredAt']);
+  onlyKnownFields(raw, ['customerId', 'productId', 'agentPrice', 'settlementModel', 'excessSplitPct', 'returnBy', 'notes', 'staffId', 'transferredAt', 'deductVat', 'deductCardFees']);
+  const flags = deductFlags(raw);
   const model = raw.settlementModel === undefined ? 'full' : String(raw.settlementModel);
   const price = raw.agentPrice;
   if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
@@ -615,11 +627,13 @@ export function parseTransferCreate(raw: unknown): TransferCreateRequest {
       transferredAt: optString(raw.transferredAt, 'transferredAt'),
       notes: optString(raw.notes, 'notes'),
       staffId: optString(raw.staffId, 'staffId'),
+      ...flags,
     });
     return {
       customerId: input.customerId, productId: input.productId, agentPrice: input.ourPrice,
       settlementModel: input.settlementModel, excessSplitPct: input.excessSplitPct,
       returnBy: input.returnBy, transferredAt: input.transferredAt, notes: input.notes, staffId: input.staffId,
+      ...(input.deductVat ? { deductVat: true } : {}), ...(input.deductCardFees ? { deductCardFees: true } : {}),
     };
   } catch (e) {
     if (e instanceof TransferActionRejected) throw new ServicePayloadError(e.message);
@@ -678,6 +692,8 @@ export function runTransferCreate(deps: EngineDeps, identity: CommandIdentity, r
       staffId: req.staffId,
       settlementModel: req.settlementModel,
       excessSplitPct: req.excessSplitPct,
+      deductVat: req.deductVat,
+      deductCardFees: req.deductCardFees,
     }, identity.branchId));
     return transferState(transfer.id) as unknown as Record<string, unknown>;
   });

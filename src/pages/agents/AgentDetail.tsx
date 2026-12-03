@@ -20,13 +20,16 @@ import { runApprovalPrint } from '@/core/pdf/agent-print-helpers';
 import { approvalPrintImageUrl, exportApprovalsToExcel } from './approval-excel';
 import type { ItemListFilter } from '@/core/pdf/itemListPdf';
 import { customerFullName } from '@/core/customers/customer-name';
+import { agentStatementFigures, printAgentStatement } from '@/core/pdf/agent-settlement-statement';
+import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
+import { productDisplayName } from '@/core/products/display-name';
 
 
 export function AgentDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/agents');
-  const { agents, transfers, loadAgents, loadTransfers } = useAgentStore();
+  const { agents, transfers, shareMovements, loadAgents, loadTransfers } = useAgentStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { products, categories, loadProducts, loadCategories } = useProductStore();
   const { invoices, loadInvoices } = useInvoiceStore();
@@ -50,6 +53,12 @@ export function AgentDetail() {
     [transfers, id],
   );
 
+  // v0.8.121 — „I collected from customer": die Kundenrechnung gehört dem Endkunden, nicht dem Agenten. Forderung an den
+  // Agenten und unsere Schuld an ihn (Agentenanteil) stehen GETRENNT.
+  const agentTransfers = useMemo(() => myTransfers.filter(t => !(t.collectionMode === 'CUSTOMER' && t.invoiceId)), [myTransfers]);
+  const share = useMemo(() => agentStatementFigures(myTransfers), [myTransfers]);
+  const hasShare = share.shareRows.length > 0;
+
   const stats = useMemo(() => {
     const activeTransfers = myTransfers.filter(t => t.status === 'transferred');
     // Owner 14.11.2026 — ein stornierter Transfer ist wie ein zurückgegebener wieder im Lager.
@@ -58,10 +67,10 @@ export function AgentDetail() {
       .reduce((s, t) => s + (t.agentPrice || 0), 0);
     // v0.7.22 — "Total Sold" = settlementAmount (was uns zusteht), nicht Brutto-
     // Verkaufspreis. Bei 'split' zählt die Kunden-Marge nicht als unsere Forderung.
-    const totalSold = myTransfers
+    const totalSold = agentTransfers
       .filter(t => t.status === 'sold' || t.status === 'settled')
       .reduce((s, t) => s + ((t.settlementAmount ?? t.actualSalePrice ?? t.agentPrice) || 0), 0);
-    const totalPaid = myTransfers.reduce((s, t) => {
+    const totalPaid = agentTransfers.reduce((s, t) => {
       if (t.invoiceId) {
         const inv = invoices.find(i => i.id === t.invoiceId);
         return s + (inv?.paidAmount || 0);
@@ -77,7 +86,7 @@ export function AgentDetail() {
     const outstanding = Math.max(0, totalSold - totalPaid);
     const isActive = activeTransfers.length > 0;
     return { activeCount: activeTransfers.length, totalGiven, totalSold, totalPaid, outstanding, isActive };
-  }, [myTransfers, invoices]);
+  }, [myTransfers, agentTransfers, invoices]);
 
   if (!agent) {
     return (
@@ -129,6 +138,17 @@ export function AgentDetail() {
             <Button variant="ghost" disabled={excelBusy} onClick={() => setShowExcel(true)}>
               <FileSpreadsheet size={14} /> {excelBusy ? 'Exporting…' : 'Export Excel'}
             </Button>
+            <Button variant="ghost" data-agent-statement-print onClick={() => {
+              try {
+                printAgentStatement({
+                  agent, transfers: myTransfers, movements: shareMovements.filter(m => m.agentId === agent.id),
+                  itemLabel: (t) => { const p = products.find(x => x.id === t.productId); return p ? productDisplayName(p) : ''; },
+                  invoiceLabel: (iid) => { const inv = invoices.find(i => i.id === iid); return inv ? formatInvoiceDisplayShort(inv) : ''; },
+                });
+              } catch (e) { alert('Print failed: ' + (e instanceof Error ? e.message : String(e))); }
+            }}>
+              <Printer size={14} /> Settlement Statement
+            </Button>
             <Button variant="ghost" onClick={() => setShowHistory(true)}>
               <HistoryIcon size={14} /> History
             </Button>
@@ -166,6 +186,29 @@ export function AgentDetail() {
             </div>
           </Card>
         </div>
+
+        {hasShare && (
+          <div data-agent-share-summary style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16, marginTop: -12, marginBottom: 28 }}>
+            <Card>
+              <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Agent owes us (agent collected)</div>
+              <div className="font-display" style={{ fontSize: 20, color: share.receivable > 0 ? '#AA6E6E' : '#6B7280' }}>
+                <Bhd v={share.receivable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+              </div>
+            </Card>
+            <Card>
+              <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>We owe the agent (agent share)</div>
+              <div className="font-display" style={{ fontSize: 20, color: share.payable > 0 ? '#AA6E6E' : '#6B7280' }} data-agent-share-payable>
+                <Bhd v={share.payable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+              </div>
+            </Card>
+            <Card>
+              <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Agent owes back (reclaim)</div>
+              <div className="font-display" style={{ fontSize: 20, color: share.reclaim > 0 ? '#AA6E6E' : '#6B7280' }}>
+                <Bhd v={share.reclaim}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+              </div>
+            </Card>
+          </div>
+        )}
 
         {/* Items / Transfers — geteilte Komponente, gefiltert auf diesen Klient.
             Sync: Wenn der User hier auf "Sold" klickt, wird der Zustand-Store

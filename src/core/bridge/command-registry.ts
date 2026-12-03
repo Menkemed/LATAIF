@@ -206,6 +206,9 @@ export const ALLOWED_MUTATIONS: readonly string[] = [
   // Gruppierung aufheben, „Merge Photos" (gemeinsames bestehendes Bild, Rückgängig). Hausfolge `product-models.ts` —
   // nur die Zuordnung bzw. die Bildverweise; Artikel, Lose und Buchungen bleiben unberührt.
   'product_models.group', 'product_models.ungroup', 'product_models.merge_photos',
+  // v0.8.121 — „I collected from customer": die Abzüge am Transfer (Deduct VAT / Card Fees) und der Agentenanteil
+  // (Pay agent share, Rückzahlung, manuelle Verrechnung, Storno). Hausfolge `agent-share-house.ts`, Primary == PC2.
+  'transfers.set_collection', 'agents.share_movement',
 ];
 
 export interface CommandSpec {

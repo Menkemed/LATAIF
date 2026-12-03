@@ -37,7 +37,7 @@ import { transferItemLabel } from '@/core/agents/transfer-item-label';
 import {
   TransferActionRejected, agentAutoCustomer, normalizeTransferBatch, normalizeTransferCreate, planTransferCreate, transferConvertBlocker,
   transferCorrectionReason, transferEditBlocker, transferRemovePlan,
-  type TransferBatchForm, type TransferBillTo, type TransferCreateForm, type TransferEditPatch, type TransferHousePort,
+  type TransferBatchForm, type TransferBillTo, type TransferCollectionChoice, type TransferCreateForm, type TransferEditPatch, type TransferHousePort,
 } from './transfer-rules';
 
 /** Die Nachschlagestellen des Hauses — immer in der Filiale, deren Bücher dieser Rechner führt. */
@@ -92,6 +92,8 @@ export function createTransferInHouse(form: TransferCreateForm, branchId: string
     staffId: input.staffId,
     settlementModel: input.settlementModel,
     excessSplitPct: input.excessSplitPct,
+    deductVat: input.deductVat,
+    deductCardFees: input.deductCardFees,
   });
 }
 
@@ -132,6 +134,8 @@ export function createTransfersInHouse(form: TransferBatchForm, branchId: string
     staffId: input.staffId,
     settlementModel: input.settlementModel,
     excessSplitPct: input.excessSplitPct,
+    deductVat: input.deductVat,
+    deductCardFees: input.deductCardFees,
   }));
 }
 
@@ -143,7 +147,18 @@ export interface TransferConversion {
 }
 
 /** Die EINE Folge beider Umwandlungen: prüfen, ggf. den Kunden anlegen, dann die Hausfunktion. */
-function umwandeln(ids: readonly string[], billTo: TransferBillTo, branchId: string, combined: boolean): TransferConversion {
+function umwandeln(
+  ids: readonly string[], billTo: TransferBillTo, branchId: string, combined: boolean, collection?: TransferCollectionChoice,
+): TransferConversion {
+  const iCollected = collection?.mode === 'CUSTOMER';
+  if (iCollected && combined) {
+    throw new TransferActionRejected('I_COLLECTED_NOT_COMBINED',
+      '"I collected from customer" is not available for a combined invoice — invoice each transfer on its own');
+  }
+  if (iCollected && 'autoCustomer' in billTo) {
+    // Die Kundenrechnung geht an den ENDKUNDEN — „Auto-create from agent" machte den Agenten zum Rechnungsempfänger.
+    throw new TransferActionRejected('I_COLLECTED_NEEDS_END_CUSTOMER', '"I collected from customer" needs the end customer — pick the client who bought the item');
+  }
   if (ids.length === 0) throw new TransferActionRejected('NO_TRANSFERS_SELECTED', 'no transfers selected');
   if (new Set(ids).size !== ids.length) {
     throw new TransferActionRejected('TRANSFER_LISTED_TWICE', 'a transfer is listed twice');
@@ -155,6 +170,8 @@ function umwandeln(ids: readonly string[], billTo: TransferBillTo, branchId: str
       [id, branchId],
     )[0];
     if (!r) throw new TransferActionRejected('TRANSFER_NOT_FOUND', 'no such transfer in this branch');
+    // „I collected": die eigenen Voraussetzungen prüft die Hausfunktion (verkauft, Preis, keine Agentenzahlung).
+    if (iCollected) return r;
     const blocker = transferConvertBlocker({
       status: String(r.status ?? '') as AgentTransfer['status'],
       invoiceId: r.invoice_id ? String(r.invoice_id) : null,
@@ -202,15 +219,19 @@ function umwandeln(ids: readonly string[], billTo: TransferBillTo, branchId: str
   // Abrechnungsbeträge in die Rechnung umgezogen.
   const invoice = combined
     ? as.convertTransfersToInvoice([...ids], customerId)
-    : as.convertTransferToInvoice(ids[0], customerId);
+    : as.convertTransferToInvoice(ids[0], customerId, iCollected
+      ? { collection: 'CUSTOMER', deductVat: collection?.deductVat === true, deductCardFees: collection?.deductCardFees === true }
+      : undefined);
   buchung();
   abgleich();
   return { invoiceId: invoice.id, customerId, customerCreated };
 }
 
 /** „Create Invoice" eines Transfers (Liste und Detailseite). */
-export function convertTransferInHouse(transferId: string, billTo: TransferBillTo, branchId: string): TransferConversion {
-  return umwandeln([transferId], billTo, branchId, false);
+export function convertTransferInHouse(
+  transferId: string, billTo: TransferBillTo, branchId: string, collection?: TransferCollectionChoice,
+): TransferConversion {
+  return umwandeln([transferId], billTo, branchId, false, collection);
 }
 
 /** „Create Combined Invoice": mehrere verkaufte Transfers EINES Agenten in EINE Rechnung. */
@@ -248,8 +269,10 @@ export function createTransfersOnPrimary(form: TransferBatchForm): Promise<Agent
 }
 
 /** „Create Invoice" am Primary. */
-export function convertTransferOnPrimary(transferId: string, billTo: TransferBillTo): Promise<TransferConversion> {
-  return amPrimary(() => convertTransferInHouse(transferId, billTo, currentBranchId()));
+export function convertTransferOnPrimary(
+  transferId: string, billTo: TransferBillTo, collection?: TransferCollectionChoice,
+): Promise<TransferConversion> {
+  return amPrimary(() => convertTransferInHouse(transferId, billTo, currentBranchId(), collection));
 }
 
 /** „Create Combined Invoice" am Primary. */

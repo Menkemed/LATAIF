@@ -107,7 +107,12 @@ import { localReadContext, type BusinessReadContext } from '@/core/data/read-con
 import { agentUpdateInput } from '@/core/masterdata/masterdata-rules';
 // CENTRAL-UI-PARITY R6E — „Undo convert" storniert die Rechnung über die geteilte Grundlage.
 import { reverseInvoiceInHouse } from '@/core/invoices/invoice-reversal';
-import { TransferActionRejected } from '@/core/agents/transfer-rules';
+import { TransferActionRejected, transferICollectedBlocker } from '@/core/agents/transfer-rules';
+// v0.8.121 — „I collected from customer": Abrechnungsart, Agentenanteil (Abgleich nur der Differenz), Sperren.
+import {
+  readCollection, writeCollection, reconcileAgentShare, shareMovements, shareStateOf, shareStateOfTransfer,
+  assertNoActiveOffsetAgainst, AgentShareRejected, type AgentShareMovement,
+} from '@/core/agents/agent-share';
 import { businessTimestamp, isBusinessDate } from '@/core/utils/business-date';
 
 /** Was „Undo convert" bewirkt hat — die Antwort der Hausfunktion. */
@@ -152,6 +157,56 @@ function verkaufsforderungWiederStellen(transferId: string, occurredAt: string):
   return true;
 }
 
+/**
+ * v0.8.121 — „I collected from customer": normale Kundenrechnung an den ENDKUNDEN über den vollen Verkaufspreis
+ * (Steuerart und Einstand des Artikels wie jede Rechnungszeile — dieselbe Zerlegung wie der bisherige Weg), ohne
+ * Agentenangaben auf der Rechnung. Die Verkaufsforderung an den Agenten (AGENT_TRANSFER_SOLD) wird zurückgenommen —
+ * genau wie bei „Agent collected" —, der Wareneinsatz bucht damit einmal (über die Rechnung). Danach steht die
+ * Abrechnungsart am Transfer und der Agentenanteil wird gebucht (Aufwand an Verbindlichkeit).
+ * Läuft in der Transaktion des Aufrufers; jeder Fehler (auch eine abgefangene Buchung) bricht dort alles ab.
+ */
+function convertICollected(transfer: AgentTransfer, customerId: string, flags: { deductVat: boolean; deductCardFees: boolean }): Invoice {
+  const transferId = transfer.id;
+  const prod = query(`SELECT id, tax_scheme, purchase_price FROM products WHERE id = ?`, [transfer.productId])[0];
+  const scheme = ((prod?.tax_scheme as TaxScheme | undefined) || 'MARGIN') as TaxScheme;
+  const purchasePrice = (prod?.purchase_price as number | undefined) || 0;
+  const rate = scheme === 'ZERO' ? 0 : 10;
+  const gross = Number(query('SELECT actual_sale_price FROM agent_transfers WHERE id = ?', [transferId])[0]?.actual_sale_price ?? 0);
+  if (!(gross > 0)) throw new AgentShareRejected('I_COLLECTED_NO_SALE_PRICE', 'the sale price is not set — record the sale first');
+  const netInput = scheme === 'VAT_10' ? gross / (1 + rate / 100) : gross;
+  const calc = vatEngine.calculateNet(netInput, purchasePrice, scheme, rate);
+  const persistedVat = calc.internalVatAmount ?? calc.vatAmount;
+  const inv = useInvoiceStore.getState();
+  const invoice = inv.createDirectInvoice(
+    customerId,
+    [{
+      productId: transfer.productId,
+      ...agentHeldStock(transferId, transfer.productId),
+      unitPrice: calc.netAmount,
+      purchasePrice,
+      taxScheme: scheme,
+      vatRate: rate,
+      vatAmount: persistedVat,
+      lineTotal: calc.grossAmount,
+    }],
+    // Keine internen Agentenangaben auf der Kundenrechnung.
+    undefined,
+    undefined, undefined, undefined, undefined,
+    { allowWithAgent: true },
+  );
+  useAgentStore.getState().updateTransfer(transferId, { invoiceId: invoice.id });
+  // Die Forderung an den Agenten aus dem Verkauf gibt es nicht mehr — der Kunde schuldet uns jetzt die Rechnung.
+  if (hasLedgerEntries('AGENT_TRANSFER_SOLD', transferId) && !hasReversalFor('AGENT_TRANSFER_SOLD', transferId)) {
+    postAgentTransferSoldReversed(transferId);
+  }
+  writeCollection(transferId, { mode: 'CUSTOMER', deductVat: flags.deductVat, deductCardFees: flags.deductCardFees, invoiceId: invoice.id });
+  // Die Agentenschuld entsteht JETZT, mit der Rechnung — unabhängig von Kundenzahlungen.
+  reconcileAgentShare(transferId);
+  useCustomerStore.getState().loadCustomers();
+  eventBus.emit('agent_transfer.invoice_created', 'agent_transfer', transferId, { invoiceId: invoice.id, collection: 'CUSTOMER' });
+  return invoice;
+}
+
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
   try { fn(); } catch (err) {
@@ -162,6 +217,8 @@ function safePost(label: string, fn: () => void): void {
 interface AgentStore {
   agents: Agent[];
   transfers: AgentTransfer[];
+  /** v0.8.121 — die Bewegungen des Agentenanteils („I collected") dieser Filiale. */
+  shareMovements: AgentShareMovement[];
   loading: boolean;
   loadAgents: () => void;
   loadTransfers: () => void;
@@ -172,14 +229,15 @@ interface AgentStore {
   deleteAgent: (id: string) => void;
   createTransfer: (data: Partial<AgentTransfer>) => AgentTransfer;
   updateTransfer: (id: string, data: Partial<AgentTransfer>) => void;
-  markTransferSold: (id: string, actualPrice: number, buyerInfo?: string, acknowledgeBelowPrice?: boolean) => void;
+  /** v0.8.121 — `flags`: die Abzüge für „I collected" beim Verkauf festlegen (übernimmt sie später „Create Invoice"). */
+  markTransferSold: (id: string, actualPrice: number, buyerInfo?: string, acknowledgeBelowPrice?: boolean, flags?: { deductVat: boolean; deductCardFees: boolean }) => void;
   // Vereinfachtes Approval-Flow (User-Spec): vom Customer ausgehend einen
   // Agent-Account finden oder anlegen. Im neuen Flow ist "Approval" =
   // automatisch erzeugter Account pro Customer beim ersten Transfer.
   findOrCreateAgentForCustomer: (customerId: string) => Agent;
   // Zentrale Transfer-Erzeugung aus Customer-Sicht: legt bei Bedarf den Agent
   // an, dann den Transfer (ohne Commission). Nutzt unter der Haube createTransfer.
-  createTransferForCustomer: (data: { customerId: string; productId: string; ourPrice: number; returnBy?: string; transferredAt?: string; notes?: string; staffId?: string; settlementModel?: 'full' | 'split'; excessSplitPct?: number }) => AgentTransfer;
+  createTransferForCustomer: (data: { customerId: string; productId: string; ourPrice: number; returnBy?: string; transferredAt?: string; notes?: string; staffId?: string; settlementModel?: 'full' | 'split'; excessSplitPct?: number; deductVat?: boolean; deductCardFees?: boolean }) => AgentTransfer;
   markTransferReturned: (id: string) => void;
   // Plan §Agent §4: Teilzahlungen. Wenn amount < settlementAmount → status='partial'.
   markTransferSettled: (id: string, amount?: number, method?: 'cash' | 'bank') => void;
@@ -187,7 +245,9 @@ interface AgentStore {
   // Erzeugt die Invoice mit dem gegebenen Customer, persistiert customerId auf dem Agent,
   // bindet transfer.invoiceId. Ab dann läuft die Bezahlung über die Invoice; markTransferSettled
   // wird in der UI ausgeblendet.
-  convertTransferToInvoice: (transferId: string, customerId: string) => Invoice;
+  // v0.8.121 — `opts.collection = 'CUSTOMER'` („I collected from customer"): Kundenrechnung über den VOLLEN Verkaufspreis,
+  // der Agentenanteil wird Aufwand/Verbindlichkeit. Ohne `opts` exakt wie bisher („Agent collected").
+  convertTransferToInvoice: (transferId: string, customerId: string, opts?: { collection?: 'AGENT' | 'CUSTOMER'; deductVat?: boolean; deductCardFees?: boolean }) => Invoice;
   // Plan §Agent §Convert §Bulk (User-Spec): mehrere sold-Transfers EINES Agents in EINE
   // gemeinsame Multi-Line-Invoice umwandeln. Validiert atomisch: alle sold, kein invoiceId,
   // alle gleicher Agent. Migriert pro Transfer bestehende Settle-Payments in die neue Invoice.
@@ -259,7 +319,7 @@ function rowToTransfer(row: Record<string, unknown>): AgentTransfer {
 }
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
-  agents: [], transfers: [], loading: false,
+  agents: [], transfers: [], shareMovements: [], loading: false,
 
   loadAgents: () => {
     if (hydrateFromPrimary('store.agents.get', (d) => set(d as never))) return;
@@ -431,7 +491,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     get().loadTransfers();
   },
 
-  markTransferSold: (id, actualPrice, buyerInfo, acknowledgeBelowPrice) => {
+  markTransferSold: (id, actualPrice, buyerInfo, acknowledgeBelowPrice, flags) => {
     const transfer = get().getTransfer(id);
     if (!transfer) return;
     // STOCK-LOT-INTEGRITY — nur ein Vorgang, der noch draußen ist, wird verkauft: ein zweiter
@@ -495,6 +555,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     trackProductRow(transfer.productId);   // LAN-Sync Phase 1b
     db.run('UPDATE agent_transfers SET stock_lot_id = ?, stock_taken = 1 WHERE id = ?', [heldLot ? String(heldLot.id) : null, id]);
     trackChange('agent_transfers', id, 'update', {});
+    if (flags) writeCollection(id, { deductVat: flags.deductVat === true, deductCardFees: flags.deductCardFees === true });
     saveDatabase();
 
     // ZIEL.md §3a — Sold-Forderung ans zentrale Ledger.
@@ -524,6 +585,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   markTransferReturned: (id) => {
     const transfer = get().getTransfer(id);
     if (!transfer) return;
+    assertNoActiveOffsetAgainst(id, 'take the item back');
     // AGENT-HANDOFF FINAL — nur ein Vorgang, der noch draußen ist, kommt zurück (wie `transfers.mark_returned` am PC2).
     // Ein verkaufter/abgerechneter/umgewandelter gäbe sonst das Stück zurück, während Zahlung oder Rechnung stehen
     // bleiben. Aus der DATENBANK, nicht aus der geladenen Liste (eine veraltete Maske zeigt noch „transferred").
@@ -562,6 +624,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
     const t = get().getTransfer(id);
     if (!t) return;
+    // v0.8.121 — bei „I collected from customer" zahlt der KUNDE die Rechnung; der Agent schuldet uns nichts.
+    if (readCollection(id).mode === 'CUSTOMER') {
+      throw new AgentShareRejected('I_COLLECTED_NO_AGENT_SETTLEMENT',
+        'this transfer was invoiced as "I collected from customer" — the customer pays the invoice, the agent owes us nothing. Pay the agent share instead.');
+    }
     // CONSIGNMENT-AGENT — ein (Alt-)Agentenverkauf von Kommissionsware wird nicht abgerechnet (kein Geld, keine Buchung).
     assertNotConsignmentAgentSale(t.productId, 'settled');
     const db = getDatabase();
@@ -642,6 +709,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   cancelTransfer: (id, reason) => {
+    assertNoActiveOffsetAgainst(id, 'remove the transfer');
     const transfer = get().getTransfer(id);
     if (!transfer) throw new TransferActionRejected('TRANSFER_NOT_FOUND', 'No such transfer. Nothing was changed.');
     const live = query('SELECT status, invoice_id, settlement_amount FROM agent_transfers WHERE id = ?', [id])[0];
@@ -670,6 +738,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   deleteTransfer: (id, reason) => {
+    assertNoActiveOffsetAgainst(id, 'remove the transfer');
     // AGENT-DELETE-ATOMICITY — EIN Vorgang in der Transaktion des Aufrufers (`deleteTransferOnPrimary`): jeder
     // Schritt streng, jeder Fehler wirft, der Aufrufer nimmt ALLES zurück (Stück, Buchungen, Zahlungen, Protokoll,
     // Sync). Vorher liefen die Stornos in `safePost` ohne Klammer: ein gescheiterter Storno stand nur im Log, das
@@ -735,7 +804,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     get().loadTransfers();
   },
 
-  convertTransferToInvoice: (transferId, customerId) => {
+  convertTransferToInvoice: (transferId, customerId, opts) => {
     const transfer = get().getTransfer(transferId);
     if (!transfer) throw new Error('Transfer not found.');
     if (transfer.status !== 'sold' && transfer.status !== 'settled') {
@@ -745,6 +814,26 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       throw new Error('This transfer was already converted to an invoice.');
     }
     if (!customerId) throw new Error('Customer is required.');
+    // CONSIGNMENT-AGENT / v0.8.121 — eine verrechnete Agent-collected-Forderung wird nicht umgewandelt (die Verrechnung
+    // hängt am Vorgang, nicht an einer Rechnung).
+    assertNoActiveOffsetAgainst(transferId, 'create the invoice');
+    // v0.8.121 — „I collected from customer": WIR haben beim Endkunden kassiert.
+    if (opts?.collection === 'CUSTOMER') {
+      const live = query('SELECT status, invoice_id, actual_sale_price, settlement_paid_amount FROM agent_transfers WHERE id = ?', [transferId])[0];
+      const blocker = transferICollectedBlocker({
+        status: String(live?.status ?? transfer.status) as AgentTransfer['status'],
+        invoiceId: live?.invoice_id ? String(live.invoice_id) : null,
+        actualSalePrice: Number(live?.actual_sale_price ?? 0),
+        settlementPaidAmount: Number(live?.settlement_paid_amount ?? 0),
+      }, { settlementPayments: get().getSettlementPayments(transferId).reduce((s, p) => s + p.amount, 0) });
+      if (blocker) throw new AgentShareRejected(blocker.code, blocker.message);
+      const agentOfTransfer = get().getAgent(transfer.agentId);
+      if (agentOfTransfer?.customerId && agentOfTransfer.customerId === customerId) {
+        throw new AgentShareRejected('I_COLLECTED_BILL_TO_AGENT',
+          'with "I collected from customer" the invoice goes to the END customer, not to the agent — pick the buyer, or use "Agent collected"');
+      }
+      return convertICollected(transfer, customerId, { deductVat: opts.deductVat === true, deductCardFees: opts.deductCardFees === true });
+    }
     // Plan §Agent §Settle+Invoice (User-Spec): bestehende Settle-Payments
     // werden in die neue Invoice migriert (statt zu blocken). Kein Geld-Verlust,
     // keine Doppelbuchung.
@@ -856,6 +945,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
     // Atomische Validation VOR jeder DB-Mutation — sonst halb-konvertierte
     // Invoices wenn ein einzelner Transfer durch ein Race verknallt ist.
+    for (const id of transferIds) assertNoActiveOffsetAgainst(id, 'create the invoice');
     const ts = transferIds.map(id => {
       const t = get().getTransfer(id);
       if (!t) throw new Error(`Transfer ${id} not found.`);
@@ -1009,9 +1099,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     });
   },
 
-  createTransferForCustomer: ({ customerId, productId, ourPrice, returnBy, transferredAt, notes, staffId, settlementModel, excessSplitPct }) => {
+  createTransferForCustomer: ({ customerId, productId, ourPrice, returnBy, transferredAt, notes, staffId, settlementModel, excessSplitPct, deductVat, deductCardFees }) => {
     const agent = get().findOrCreateAgentForCustomer(customerId);
-    return get().createTransfer({
+    const created = get().createTransfer({
       agentId: agent.id,
       productId,
       agentPrice: ourPrice,
@@ -1027,6 +1117,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       commissionRate: 0,
       commissionValue: 0,
     });
+    // v0.8.121 — die Abzüge für einen späteren „I collected"-Verkauf (Standard aus: dann keine Zeile).
+    if (deductVat === true || deductCardFees === true) {
+      writeCollection(created.id, { deductVat: deductVat === true, deductCardFees: deductCardFees === true });
+    }
+    return created;
   },
 
   undoTransferInvoiceConvert: (transferId, branchIdArg) => {
@@ -1045,6 +1140,13 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     if (!t) throw new TransferActionRejected('TRANSFER_NOT_FOUND', 'no such transfer in this branch');
     const invoiceId = String(t.invoice_id ?? '');
     if (!invoiceId) throw new TransferActionRejected('TRANSFER_NOT_CONVERTED', 'This transfer has no linked invoice.');
+    // v0.8.121 — „I collected": nur ohne Auszahlung, Verrechnung oder Rückzahlung des Agentenanteils (sonst stünde Geld an
+    // den Agenten ohne Grund). Der Anteil selbst geht mit der stornierten Rechnung auf 0 zurück (unten).
+    const icollected = readCollection(transferId).mode === 'CUSTOMER';
+    if (icollected && shareStateOfTransfer(transferId).hasSettlement) {
+      throw new AgentShareRejected('I_COLLECTED_SHARE_SETTLED',
+        'the agent share of this transfer was already paid, offset or repaid — reverse that first, then undo the conversion');
+    }
     // Bulk-Convert: mehrere Transfers können auf dieselbe Invoice zeigen — ALLE werden entkoppelt,
     // sonst hingen sie an einer stornierten Rechnung.
     const geteilt = query(
@@ -1097,6 +1199,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     for (const g of geteilt) {
       get().updateTransfer(String(g.id), { invoiceId: undefined });
     }
+    if (icollected) {
+      // Zurück auf „Agent collected" (der Stand vor der Umwandlung) — der Agentenanteil geht als Differenz auf 0.
+      writeCollection(transferId, { mode: 'AGENT', invoiceId: null });
+      reconcileAgentShare(transferId);
+    }
     if (inv) {
       for (const g of geteilt) {
         eventBus.emit('agent_transfer.invoice_undone', 'agent_transfer', String(g.id), { invoiceId });
@@ -1125,7 +1232,28 @@ export function loadAgentsFor(ctx: BusinessReadContext): { agents: Agent[] } {
  * Ausweis, den der Aufrufer mitbringt — am Primary aus der eigenen Sitzung, aus der Ferne aus dem
  * geprueften Absender.
  */
-export function loadAgentTransfersFor(ctx: BusinessReadContext): { transfers: AgentTransfer[] } {
+export function loadAgentTransfersFor(ctx: BusinessReadContext): { transfers: AgentTransfer[]; shareMovements: AgentShareMovement[] } {
   const rows = query('SELECT * FROM agent_transfers WHERE branch_id = ? ORDER BY created_at DESC', [ctx.branchId]);
-  return { transfers: rows.map(rowToTransfer) };
+  // v0.8.121 — Abrechnungsart, Abzüge und Agentenanteil reisen mit (am Primary aus der Datenbank, am PC2 über
+  // `store.agents.get`) — dieselbe Anzeige auf beiden Rechnern. Ältere Clients ignorieren die Zusatzfelder.
+  const movements = shareMovements({ branchId: ctx.branchId });
+  const byTransfer = new Map<string, AgentShareMovement[]>();
+  for (const m of movements) { const l = byTransfer.get(m.transferId) ?? []; l.push(m); byTransfer.set(m.transferId, l); }
+  const offsets = new Map<string, number>();
+  for (const m of movements) {
+    if (m.kind === 'OFFSET' && !m.reversedAt && m.targetTransferId) offsets.set(m.targetTransferId, (offsets.get(m.targetTransferId) ?? 0) + m.amount);
+  }
+  const transfers = rows.map((row) => {
+    const t = rowToTransfer(row);
+    const col = readCollection(t.id);
+    t.collectionMode = col.mode;
+    t.deductVat = col.deductVat;
+    t.deductCardFees = col.deductCardFees;
+    const list = byTransfer.get(t.id);
+    if (col.mode === 'CUSTOMER' || list) t.agentShare = shareStateOf(list ?? []);
+    const off = offsets.get(t.id);
+    if (off) t.agentOffsetReceived = Math.round(off * 1000) / 1000;
+    return t;
+  });
+  return { transfers, shareMovements: movements };
 }
