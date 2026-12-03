@@ -25,7 +25,7 @@ import {
   canCombineTransfer, canConvertTransfer, transferBillTo, transferConvertBody, transferConvertManyBody, transferICollectedBlocker,
 } from '@/core/agents/transfer-rules';
 import { computeAgentShare } from '@/core/agents/agent-share';
-import { AgentCollectionChoice, AgentDeductCheckboxes, type DeductFlags } from '@/components/agents/AgentCollectionFields';
+import { AgentCollectionChoice, AgentDeductCheckboxes, deductFlagsBody, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 import {
   canUndoTransferConvert, convertTransferOnPrimary, convertTransfersOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
 } from '@/core/agents/transfer-house';
@@ -121,7 +121,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     if (!await w.ok('transfers.mark_sold', {
       local: () => { markTransferSold(transferId, salePrice, undefined, ack, flags); return {}; },
       remote: () => ({ transferId, salePrice, expectedRevision: fassung, ...(ack ? { acknowledgeBelowPrice: true } : {}),
-        ...(flags ? { deductVat: flags.deductVat, deductCardFees: flags.deductCardFees } : {}) }),
+        ...(flags ? deductFlagsBody(flags, findTransfer(transferId)?.collectionPlan ?? null) : {}) }),
     })) return false;
     loadTransfers();
     return true;
@@ -311,7 +311,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     setConvertAgentCustomerId(initialCustomerId);
     setConvertMode('existing');
     setConvertError('');
-    setConvertCollection('AGENT');
+    // Die Vormerkung belegt die Wahl vor (änderbar); ohne Vormerkung wie bisher „Agent collected".
+    setConvertCollection(t.collectionPlan === 'CUSTOMER' ? 'CUSTOMER' : 'AGENT');
     setConvertFlags({ deductVat: t.deductVat === true, deductCardFees: t.deductCardFees === true });
     setConvertModal(transferId);
   }
@@ -334,7 +335,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const r = await w.save('transfers.convert_to_invoice', {
       local: () => convertTransferOnPrimary(t.id, billTo, collection),
-      remote: () => transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees }, billTo, collection),
+      remote: () => transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertModal(null);
@@ -478,7 +479,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             <div className="flex gap-1 flex-wrap" onClick={e => e.stopPropagation()}>
               {t.status === 'transferred' && (
                 <>
-                  <button data-transfer-sold onClick={() => { setSoldModal(t.id); setSoldPrice(t.agentPrice); setSoldAck(false); setSoldFlags({ deductVat: t.deductVat === true, deductCardFees: t.deductCardFees === true }); }}
+                  <button data-transfer-sold onClick={() => { setSoldModal(t.id); setSoldPrice(t.agentPrice); setSoldAck(false); setSoldFlags(deductFlagsOf(t)); }}
                     className="cursor-pointer" style={{ padding: '3px 8px', fontSize: 11, border: '1px solid #7EAA6E', color: '#7EAA6E', borderRadius: 4, background: 'none' }}>Sold</button>
                   <button data-transfer-return onClick={() => void transferZurueck(t.id)} disabled={w.busy}
                     className="cursor-pointer" style={{ padding: '3px 8px', fontSize: 11, border: '1px solid #6B7280', color: '#6B7280', borderRadius: 4, background: 'none' }}>Return</button>
@@ -547,7 +548,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             placeholder="Actually sold — may differ"
             value={soldPrice || ''}
             onChange={e => { setSoldPrice(Number(e.target.value)); setSoldAck(false); }} />
-          <AgentDeductCheckboxes value={soldFlags} onChange={setSoldFlags} />
+          <AgentDeductCheckboxes withPlan value={soldFlags} onChange={setSoldFlags} />
           {(() => {
             // Dieselbe Unter-Preis-Warnung wie auf der Detailseite (nur split): ohne Bestätigung kein Verkauf.
             const t = soldModal ? findTransfer(soldModal) : undefined;

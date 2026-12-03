@@ -37,7 +37,7 @@ import {
 } from '@/core/ledger/posting';
 import { DEFAULT_AGENT_SPLIT_PCT } from '@/core/agent/economics';
 import { trackChange } from '@/core/sync/sync-service';
-import { TransferActionRejected } from '@/core/agents/transfer-rules';
+import { TransferActionRejected, plannedForCustomer } from '@/core/agents/transfer-rules';
 import { accountingOpeningDate } from '@/core/accounting/opening-date';
 
 export type CollectionMode = 'AGENT' | 'CUSTOMER';
@@ -64,11 +64,15 @@ export interface TransferCollection {
   deductVat: boolean;
   deductCardFees: boolean;
   invoiceId: string | null;
+  /** Vormerkung der Abrechnungsart (v0.8.121): unabhängig von den Abzügen; null = nicht vorgemerkt (wie bisher). */
+  plannedMode: CollectionMode | null;
 }
+
+export { plannedForCustomer };
 
 export function readCollection(transferId: string): TransferCollection {
   const r = tableReady()
-    ? query('SELECT mode, deduct_vat, deduct_card_fees, invoice_id FROM agent_transfer_collection WHERE transfer_id = ?', [transferId])[0]
+    ? query('SELECT * FROM agent_transfer_collection WHERE transfer_id = ?', [transferId])[0]
     : undefined;
   return {
     transferId,
@@ -76,13 +80,14 @@ export function readCollection(transferId: string): TransferCollection {
     deductVat: Number(r?.deduct_vat ?? 0) === 1,
     deductCardFees: Number(r?.deduct_card_fees ?? 0) === 1,
     invoiceId: r?.invoice_id ? String(r.invoice_id) : null,
+    plannedMode: r?.planned_mode === 'CUSTOMER' ? 'CUSTOMER' : r?.planned_mode === 'AGENT' ? 'AGENT' : null,
   };
 }
 
 /** Schreibt die Zeile (anlegen oder ändern). Nur die genannten Felder ändern sich. */
 export function writeCollection(
   transferId: string,
-  patch: Partial<Pick<TransferCollection, 'mode' | 'deductVat' | 'deductCardFees' | 'invoiceId'>>,
+  patch: Partial<Pick<TransferCollection, 'mode' | 'deductVat' | 'deductCardFees' | 'invoiceId' | 'plannedMode'>>,
   opts: { branchId?: string; userId?: string | null; now?: string } = {},
 ): TransferCollection {
   const cur = readCollection(transferId);
@@ -92,10 +97,11 @@ export function writeCollection(
     deductVat: patch.deductVat ?? cur.deductVat,
     deductCardFees: patch.deductCardFees ?? cur.deductCardFees,
     invoiceId: patch.invoiceId !== undefined ? patch.invoiceId : cur.invoiceId,
+    plannedMode: patch.plannedMode !== undefined ? patch.plannedMode : cur.plannedMode,
   };
   // Nichts geändert ⇒ nichts schreiben (z. B. „Sold" ohne Abzüge: keine leere Zeile, keine Schreiblast).
   if (next.mode === cur.mode && next.deductVat === cur.deductVat && next.deductCardFees === cur.deductCardFees
-    && (next.invoiceId ?? null) === (cur.invoiceId ?? null)) return next;
+    && (next.invoiceId ?? null) === (cur.invoiceId ?? null) && next.plannedMode === cur.plannedMode) return next;
   const now = opts.now ?? new Date().toISOString();
   let branchId = opts.branchId;
   if (!branchId) {
@@ -104,15 +110,16 @@ export function writeCollection(
   }
   const userId = opts.userId !== undefined ? opts.userId : (() => { try { return currentUserId(); } catch { return null; } })();
   getDatabase().run(
-    `INSERT INTO agent_transfer_collection (transfer_id, branch_id, mode, deduct_vat, deduct_card_fees, invoice_id, updated_at, updated_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO agent_transfer_collection (transfer_id, branch_id, mode, deduct_vat, deduct_card_fees, invoice_id, planned_mode, updated_at, updated_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(transfer_id) DO UPDATE SET mode = excluded.mode, deduct_vat = excluded.deduct_vat,
-       deduct_card_fees = excluded.deduct_card_fees, invoice_id = excluded.invoice_id,
+       deduct_card_fees = excluded.deduct_card_fees, invoice_id = excluded.invoice_id, planned_mode = excluded.planned_mode,
        updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    [transferId, branchId, next.mode, next.deductVat ? 1 : 0, next.deductCardFees ? 1 : 0, next.invoiceId, now, userId],
+    [transferId, branchId, next.mode, next.deductVat ? 1 : 0, next.deductCardFees ? 1 : 0, next.invoiceId, next.plannedMode, now, userId],
   );
   // Die Fassung des Transfers steigt mit (Trigger auf UPDATE) — eine offene Maske mit dem alten Stand wird abgewiesen.
-  if (cur.mode !== next.mode || cur.deductVat !== next.deductVat || cur.deductCardFees !== next.deductCardFees) {
+  if (cur.mode !== next.mode || cur.deductVat !== next.deductVat || cur.deductCardFees !== next.deductCardFees
+    || cur.plannedMode !== next.plannedMode) {
     getDatabase().run('UPDATE agent_transfers SET updated_at = ? WHERE id = ?', [now, transferId]);
     trackChange('agent_transfers', transferId, 'update', {});
   }

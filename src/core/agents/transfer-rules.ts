@@ -84,6 +84,22 @@ export interface TransferCreateForm {
   /** v0.8.121 — „I collected": Abzüge vom Agentenanteil (Standard aus). Wirken NUR bei „I collected from customer". */
   deductVat?: boolean;
   deductCardFees?: boolean;
+  /** v0.8.121 — Vormerkung der Abrechnungsart (unabhängig von den Abzügen); fehlt = nicht vorgemerkt. */
+  collectionPlan?: 'AGENT' | 'CUSTOMER';
+}
+
+/**
+ * Ist der Transfer für „I collected from customer" vorgemerkt? Vorgemerkt „I collected" — oder (ohne Vormerkung) Abzüge
+ * gewählt. Eine ausdrückliche Vormerkung „Agent collected" gewinnt. Dann darf ihn niemand ohne ausdrückliche Wahl als
+ * „Agent collected" abrechnen (alter PC2), und der Primary nimmt keine Agentenabrechnung an.
+ */
+export function plannedForCustomer(c: {
+  plannedMode?: 'AGENT' | 'CUSTOMER' | null; collectionPlan?: 'AGENT' | 'CUSTOMER' | null; deductVat?: boolean; deductCardFees?: boolean;
+}): boolean {
+  const plan = c.plannedMode ?? c.collectionPlan ?? null;
+  if (plan === 'CUSTOMER') return true;
+  if (plan === 'AGENT') return false;
+  return c.deductVat === true || c.deductCardFees === true;
 }
 
 export interface TransferCreateInput {
@@ -98,6 +114,7 @@ export interface TransferCreateInput {
   staffId?: string;
   deductVat?: boolean;
   deductCardFees?: boolean;
+  collectionPlan?: 'AGENT' | 'CUSTOMER';
 }
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
@@ -129,6 +146,7 @@ export function normalizeTransferCreate(form: TransferCreateForm): TransferCreat
   };
   if (form.deductVat === true) out.deductVat = true;
   if (form.deductCardFees === true) out.deductCardFees = true;
+  if (form.collectionPlan === 'AGENT' || form.collectionPlan === 'CUSTOMER') out.collectionPlan = form.collectionPlan;
   if (model === 'split') {
     const pct = form.excessSplitPct ?? DEFAULT_AGENT_SPLIT_PCT;
     if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < TRANSFER_SPLIT_PCT_MIN || pct > TRANSFER_SPLIT_PCT_MAX) {
@@ -196,6 +214,7 @@ export function transferCreateBody(form: TransferCreateForm): Record<string, unk
   if (input.staffId) body.staffId = input.staffId;
   if (input.deductVat) body.deductVat = true;
   if (input.deductCardFees) body.deductCardFees = true;
+  if (input.collectionPlan) body.collectionPlan = input.collectionPlan;
   return body;
 }
 
@@ -255,7 +274,7 @@ export function normalizeTransferBatch(form: TransferBatchForm): TransferCreateI
         customerId: form.customerId, productId: item.productId, ourPrice: item.ourPrice,
         ...transferBatchItemTerms(form, item),
         returnBy: form.returnBy, transferredAt: form.transferredAt, notes: form.notes, staffId: form.staffId,
-        deductVat: form.deductVat, deductCardFees: form.deductCardFees,
+        deductVat: form.deductVat, deductCardFees: form.deductCardFees, collectionPlan: form.collectionPlan,
       });
     } catch (e) {
       if (e instanceof TransferActionRejected) throw new TransferActionRejected(e.code, `item ${i + 1}: ${e.message}`);
@@ -284,6 +303,7 @@ export function transferBatchBody(form: TransferBatchForm): Record<string, unkno
   if (erstes.staffId) body.staffId = erstes.staffId;
   if (erstes.deductVat) body.deductVat = true;
   if (erstes.deductCardFees) body.deductCardFees = true;
+  if (erstes.collectionPlan) body.collectionPlan = erstes.collectionPlan;
   return body;
 }
 
@@ -502,15 +522,16 @@ const billToBody = (b: TransferBillTo): Record<string, unknown> =>
 /** Der Rumpf von `transfers.convert_to_invoice` — der Transfer mit seiner gesehenen Fassung. „Agent collected" schickt
  *  GENAU den bisherigen Rumpf (ein älterer Primary/PC2 versteht ihn unverändert); nur „I collected" nennt die Wahl. */
 export function transferConvertBody(
-  t: { id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean }, billTo: TransferBillTo, collection?: TransferCollectionChoice,
+  t: { id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean; collectionPlan?: 'AGENT' | 'CUSTOMER' },
+  billTo: TransferBillTo, collection?: TransferCollectionChoice,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { transferId: t.id, expectedRevision: t.revision, ...billToBody(billTo) };
   if (collection && collection.mode === 'CUSTOMER') {
     body.collection = 'CUSTOMER';
     body.deductVat = collection.deductVat === true;
     body.deductCardFees = collection.deductCardFees === true;
-  } else if (t.deductVat === true || t.deductCardFees === true) {
-    // Abzüge gewählt ⇒ der Transfer ist für „I collected" vorgesehen; der Primary verlangt dann die ausdrückliche Wahl.
+  } else if (plannedForCustomer(t)) {
+    // Für „I collected" vorgemerkt (oder Abzüge gewählt) ⇒ der Primary verlangt die ausdrückliche Wahl.
     body.collection = 'AGENT';
   }
   return body;
@@ -556,10 +577,11 @@ export function transferICollectedBlocker(t: ICollectedView, opts: { combined?: 
 
 /** Der Rumpf von `transfers.convert_many_to_invoice` — jeder Transfer mit SEINER Fassung, in der Reihenfolge der Auswahl. */
 export function transferConvertManyBody(
-  ts: ReadonlyArray<{ id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean }>, billTo: TransferBillTo,
+  ts: ReadonlyArray<{ id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean; collectionPlan?: 'AGENT' | 'CUSTOMER' }>,
+  billTo: TransferBillTo,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { transfers: ts.map((t) => ({ id: t.id, expectedRevision: t.revision })), ...billToBody(billTo) };
   // Eine Sammelrechnung ist immer „Agent collected" — bewusst gewählt, wenn einer der Transfers Abzüge trägt.
-  if (ts.some((t) => t.deductVat === true || t.deductCardFees === true)) body.collection = 'AGENT';
+  if (ts.some((t) => plannedForCustomer(t))) body.collection = 'AGENT';
   return body;
 }

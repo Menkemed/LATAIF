@@ -71,6 +71,8 @@ interface NewTransferForm {
   /** v0.8.121 — Abzüge für einen späteren „I collected"-Verkauf (Standard aus). */
   deductVat?: boolean;
   deductCardFees?: boolean;
+  /** v0.8.121 — Vormerkung der Abrechnungsart (unabhängig von den Abzügen). */
+  collectionPlan?: 'AGENT' | 'CUSTOMER';
 }
 
 export function AgentList() {
@@ -171,7 +173,7 @@ export function AgentList() {
     customerId: transferForm.customerId, returnBy: transferForm.returnBy, transferredAt: transferForm.transferredAt,
     notes: transferForm.notes, staffId: transferForm.staffId,
     settlementModel: transferForm.settlementModel, excessSplitPct: transferForm.excessSplitPct,
-    deductVat: transferForm.deductVat, deductCardFees: transferForm.deductCardFees,
+    deductVat: transferForm.deductVat, deductCardFees: transferForm.deductCardFees, collectionPlan: transferForm.collectionPlan,
     items: auswahl.map((x) => ({
       productId: x.productId, ourPrice: Number(x.ourPrice) || undefined,
       ...(x.settlementModel ? { settlementModel: x.settlementModel } : {}),
@@ -533,9 +535,9 @@ export function AgentList() {
           )}
 
           {/* v0.8.121 — die beiden Abzüge des Agentenanteils, nur für einen späteren „I collected from customer"-Verkauf. */}
-          <AgentDeductCheckboxes
-            value={{ deductVat: transferForm.deductVat === true, deductCardFees: transferForm.deductCardFees === true }}
-            onChange={(v) => setTransferForm({ ...transferForm, deductVat: v.deductVat, deductCardFees: v.deductCardFees })} />
+          <AgentDeductCheckboxes withPlan
+            value={{ deductVat: transferForm.deductVat === true, deductCardFees: transferForm.deductCardFees === true, plan: transferForm.collectionPlan ?? null }}
+            onChange={(v) => setTransferForm({ ...transferForm, deductVat: v.deductVat, deductCardFees: v.deductCardFees, collectionPlan: v.plan ?? undefined })} />
 
           {/* Owner 14.11.2026 — die gewählten Stücke: je Stück „Our Price" (vorbelegt), auf Wunsch eigenes Modell und eigener
               Anteil, entfernbar. Jedes Stück wird ein eigener Transfer (eigene Nummer, eigener Preis, eigener Status). */}

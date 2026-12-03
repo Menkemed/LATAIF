@@ -812,6 +812,8 @@ export interface AgentTransfer {
   /** v0.8.121 — Abzüge vom Agentenanteil (nur bei „I collected"), Standard aus. */
   deductVat?: boolean;
   deductCardFees?: boolean;
+  /** v0.8.121 — Vormerkung der Abrechnungsart vor der Rechnung (fehlt = nicht vorgemerkt). */
+  collectionPlan?: 'AGENT' | 'CUSTOMER';
   /** v0.8.121 — Stand des Agentenanteils (nur „I collected"): gebucht, ausgezahlt, verrechnet, zurückgezahlt, offen. */
   agentShare?: { share: number; paid: number; offset: number; repaid: number; outstanding: number; hasSettlement: boolean };
   /** v0.8.121 — so viel der Agent-collected-Forderung ist mit einem Agentenanteil verrechnet. */

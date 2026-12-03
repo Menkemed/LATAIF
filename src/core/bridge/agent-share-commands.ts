@@ -59,17 +59,25 @@ function note(v: unknown): string | null {
   return v;
 }
 
-export interface SetCollectionRequest { transferId: string; expectedRevision: number; deductVat: boolean; deductCardFees: boolean }
+export interface SetCollectionRequest {
+  transferId: string; expectedRevision: number; deductVat: boolean; deductCardFees: boolean;
+  /** Vormerkung: fehlt = unverändert, null = keine. */
+  plan?: 'AGENT' | 'CUSTOMER' | null;
+}
 
 export function parseSetCollection(raw: unknown): SetCollectionRequest {
   if (!isPlain(raw)) throw new AgentSharePayloadError('payload must be an object');
-  onlyKeys(raw, ['transferId', 'expectedRevision', 'deductVat', 'deductCardFees']);
+  onlyKeys(raw, ['transferId', 'expectedRevision', 'deductVat', 'deductCardFees', 'collectionPlan']);
+  if (raw.collectionPlan !== undefined && raw.collectionPlan !== null && raw.collectionPlan !== 'AGENT' && raw.collectionPlan !== 'CUSTOMER') {
+    throw new AgentSharePayloadError('collectionPlan must be AGENT, CUSTOMER or null');
+  }
   if (typeof raw.expectedRevision !== 'number' || !Number.isInteger(raw.expectedRevision) || raw.expectedRevision < 0) {
     throw new AgentSharePayloadError('expectedRevision is required');
   }
   return {
     transferId: reqId(raw.transferId, 'transferId'), expectedRevision: raw.expectedRevision,
     deductVat: flag(raw.deductVat, 'deductVat'), deductCardFees: flag(raw.deductCardFees, 'deductCardFees'),
+    ...(raw.collectionPlan !== undefined ? { plan: raw.collectionPlan as 'AGENT' | 'CUSTOMER' | null } : {}),
   };
 }
 

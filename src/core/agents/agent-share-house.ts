@@ -18,7 +18,7 @@ import { useAgentStore } from '@/stores/agentStore';
 import {
   AgentShareRejected, offsetAgentReclaim, offsetAgentShare, payAgentShare, readCollection, reconcileAgentShare, recordAgentShareRepayment,
   reverseAgentShareMovement, shareStateOfTransfer, writeCollection,
-  type AgentShareMovement, type ShareCashMethod,
+  type AgentShareMovement, type CollectionMode, type ShareCashMethod,
 } from './agent-share';
 
 export interface AuditActor { userId?: string; branchId?: string }
@@ -38,8 +38,12 @@ function assertRevision(row: Record<string, unknown>, expectedRevision: number |
 
 // ── Die beiden Abzüge ─────────────────────────────────────────────────────
 
-export interface CollectionFlags { deductVat: boolean; deductCardFees: boolean }
-export interface CollectionSet extends CollectionFlags { transferId: string; changed: boolean; shareDelta: number }
+export interface CollectionFlags {
+  deductVat: boolean; deductCardFees: boolean;
+  /** Vormerkung der Abrechnungsart: fehlt = unverändert, null = keine Vormerkung. Nur vor der Rechnung änderbar. */
+  plan?: CollectionMode | null;
+}
+export interface CollectionSet extends CollectionFlags { transferId: string; changed: boolean; shareDelta: number; plannedMode: CollectionMode | null }
 
 /**
  * Die Abzüge festlegen. Gilt AUSSCHLIESSLICH für „I collected from customer": solange der Transfer keine Rechnung hat, ist es
@@ -61,21 +65,35 @@ export function setTransferCollectionInHouse(
       'this transfer was invoiced as "Agent collected" — the deductions apply only to "I collected from customer"');
   }
   const want = { deductVat: flags.deductVat === true, deductCardFees: flags.deductCardFees === true };
-  if (cur.deductVat === want.deductVat && cur.deductCardFees === want.deductCardFees) {
-    return { transferId, ...want, changed: false, shareDelta: 0 };
+  const plannedMode = flags.plan !== undefined ? flags.plan : cur.plannedMode;
+  if (plannedMode !== cur.plannedMode && row.invoice_id) {
+    throw new AgentShareRejected('TRANSFER_ALREADY_INVOICED',
+      'this transfer already has an invoice — who collected can only be changed before "Create Invoice"');
+  }
+  if (cur.deductVat === want.deductVat && cur.deductCardFees === want.deductCardFees && plannedMode === cur.plannedMode) {
+    return { transferId, ...want, plannedMode, changed: false, shareDelta: 0 };
   }
   const buchung = watchLedgerPosts('agent share deductions');
   const abgleich = watchSyncTracks('agent share deductions');
-  writeCollection(transferId, want);
-  const shareDelta = cur.mode === 'CUSTOMER' && cur.invoiceId ? reconcileAgentShare(transferId) : 0;
-  logAuditOrThrow({
-    module: 'Agent', entityType: 'agent_transfers', entityId: transferId, action: 'UPDATE', field: 'agent_share_deductions',
-    oldValue: { deductVat: cur.deductVat, deductCardFees: cur.deductCardFees },
-    newValue: { ...want, shareDelta }, actor: opts.actor,
-  });
+  writeCollection(transferId, { ...want, plannedMode });
+  const flagsMoved = cur.deductVat !== want.deductVat || cur.deductCardFees !== want.deductCardFees;
+  const shareDelta = flagsMoved && cur.mode === 'CUSTOMER' && cur.invoiceId ? reconcileAgentShare(transferId) : 0;
+  if (flagsMoved) {
+    logAuditOrThrow({
+      module: 'Agent', entityType: 'agent_transfers', entityId: transferId, action: 'UPDATE', field: 'agent_share_deductions',
+      oldValue: { deductVat: cur.deductVat, deductCardFees: cur.deductCardFees },
+      newValue: { ...want, shareDelta }, actor: opts.actor,
+    });
+  }
+  if (plannedMode !== cur.plannedMode) {
+    logAuditOrThrow({
+      module: 'Agent', entityType: 'agent_transfers', entityId: transferId, action: 'UPDATE', field: 'collection_plan',
+      oldValue: cur.plannedMode, newValue: plannedMode, actor: opts.actor,
+    });
+  }
   buchung();
   abgleich();
-  return { transferId, ...want, changed: true, shareDelta };
+  return { transferId, ...want, plannedMode, changed: true, shareDelta };
 }
 
 // ── Zahlungen, Rückforderung, Verrechnung, Storno ──────────────────────────
@@ -161,7 +179,10 @@ export function agentShareActionOnPrimary(a: AgentShareAction): Promise<AgentSha
 // ── Die Rümpfe des zweiten Rechners ─────────────────────────────────────────
 
 export function transferCollectionBody(t: { id: string; revision?: number }, flags: CollectionFlags): Record<string, unknown> {
-  return { transferId: t.id, expectedRevision: t.revision, deductVat: flags.deductVat === true, deductCardFees: flags.deductCardFees === true };
+  return {
+    transferId: t.id, expectedRevision: t.revision, deductVat: flags.deductVat === true, deductCardFees: flags.deductCardFees === true,
+    ...(flags.plan !== undefined ? { collectionPlan: flags.plan } : {}),
+  };
 }
 
 export function agentShareActionBody(a: AgentShareAction): Record<string, unknown> {

@@ -67,7 +67,7 @@ import {
 import type { OrderStatus, RepairStatus, RepairTaxScheme } from '@/core/models/types';
 
 import { consignmentReturnBlocker, consignmentReturnMessage } from '@/core/consignment/consignment-return';
-import { readCollection } from '@/core/agents/agent-share';
+import { readCollection, plannedForCustomer } from '@/core/agents/agent-share';
 
 export const OP_ORDERS_UPDATE_STATUS = 'orders.update_status';
 export const OP_ORDERS_ADD_PAYMENT = 'orders.add_payment';
@@ -1245,8 +1245,8 @@ export interface ConvertTransferRequest extends BillToFields {
 }
 
 /**
- * v0.8.121 — Schutz gegen einen ALTEN PC2: ein Transfer, an dem schon Abzüge für „I collected from customer" gewählt
- * sind, ist für „I collected" vorgesehen. Ein Rumpf OHNE ausdrückliche Wahl (`collection` fehlt — so schickt ein
+ * v0.8.121 — Schutz gegen einen ALTEN PC2: ein Transfer, der für „I collected from customer" vorgemerkt ist (Vormerkung
+ * `planned_mode` CUSTOMER — oder ohne Vormerkung: Abzüge gewählt), ist für „I collected" vorgesehen. Ein Rumpf OHNE ausdrückliche Wahl (`collection` fehlt — so schickt ein
  * PC2 vor v0.8.121) darf ihn nicht still als „Agent collected" abrechnen. Ein aktueller PC2 schickt in diesem Fall
  * `collection: 'AGENT'` (bewusst gewählt). Am Primary selbst fragt die Maske immer.
  */
@@ -1254,9 +1254,9 @@ export function assertCollectionChosen(transferIds: readonly string[], chosen: b
   if (chosen) return;
   for (const id of transferIds) {
     const c = readCollection(id);
-    if (c.deductVat || c.deductCardFees) {
+    if (plannedForCustomer(c)) {
       throw new CommandRejected('TRANSFER_COLLECTION_CHOICE_REQUIRED',
-        'this transfer is set up for "I collected from customer" (agent share deductions are chosen) — this computer runs an older '
+        'this transfer is marked for "I collected from customer" — this computer runs an older '
         + 'LATAIF that cannot ask who collected. Create the invoice on the main computer or update this computer. Nothing was changed.');
     }
   }

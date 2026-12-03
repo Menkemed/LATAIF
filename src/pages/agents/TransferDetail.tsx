@@ -28,7 +28,7 @@ import type { AgentTransfer, Invoice } from '@/core/models/types';
 import { useSharedWrites, fehlertext, nichtAmClient } from '@/core/data/shared-write';
 import { canConvertTransfer, transferBillTo, transferConvertBody, transferICollectedBlocker } from '@/core/agents/transfer-rules';
 import { computeAgentShare } from '@/core/agents/agent-share';
-import { AgentCollectionChoice, AgentDeductCheckboxes, type DeductFlags } from '@/components/agents/AgentCollectionFields';
+import { AgentCollectionChoice, AgentDeductCheckboxes, deductFlagsBody, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 import { AgentSharePanel } from '@/components/agents/AgentSharePanel';
 import { WriteError } from '@/components/shared/WriteError';
 import { TransferEditModal } from '@/components/agents/TransferEditModal';
@@ -146,7 +146,7 @@ export function TransferDetail() {
     setConvertAgentCustomerId(initialCustomerId);
     setConvertMode('existing');
     setConvertError('');
-    setConvertCollection('AGENT');
+    setConvertCollection(transfer?.collectionPlan === 'CUSTOMER' ? 'CUSTOMER' : 'AGENT');
     setConvertFlags({ deductVat: transfer?.deductVat === true, deductCardFees: transfer?.deductCardFees === true });
     setConvertOpen(true);
   }
@@ -167,7 +167,7 @@ export function TransferDetail() {
     }
     const r = await w.save('transfers.convert_to_invoice', {
       local: () => convertTransferOnPrimary(t.id, billTo, collection),
-      remote: () => transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees }, billTo, collection),
+      remote: () => transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertOpen(false);
@@ -192,7 +192,7 @@ export function TransferDetail() {
       remote: () => ({
         transferId: t.id, salePrice: soldPrice, expectedRevision: fassung,
         ...(soldAck ? { acknowledgeBelowPrice: true } : {}),
-        deductVat: soldFlags.deductVat, deductCardFees: soldFlags.deductCardFees,
+        ...deductFlagsBody(soldFlags, t.collectionPlan ?? null),
       }),
     })) return;
     setSoldOpen(false); setSoldAck(false);
@@ -284,7 +284,7 @@ export function TransferDetail() {
           <div className="flex flex-wrap gap-2">
             {transfer.status === 'transferred' && (
               <>
-                <Button variant="primary" onClick={() => { w.clear(); setSoldPrice(transfer.agentPrice); setSoldFlags({ deductVat: transfer.deductVat === true, deductCardFees: transfer.deductCardFees === true }); setSoldOpen(true); }}
+                <Button variant="primary" onClick={() => { w.clear(); setSoldPrice(transfer.agentPrice); setSoldFlags(deductFlagsOf(transfer)); setSoldOpen(true); }}
                   data-transfer-detail-sold>
                   Mark as Sold
                 </Button>
@@ -460,7 +460,7 @@ export function TransferDetail() {
                 placeholder="Actually sold — may differ"
                 value={soldPrice || ''}
                 onChange={e => { setSoldPrice(Number(e.target.value)); setSoldAck(false); }} />
-              <AgentDeductCheckboxes value={soldFlags} onChange={setSoldFlags} />
+              <AgentDeductCheckboxes withPlan value={soldFlags} onChange={setSoldFlags} />
 
               {/* Live-Vorschau */}
               {soldPrice > 0 && (

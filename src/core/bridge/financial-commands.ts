@@ -613,18 +613,24 @@ export interface MarkSoldRequest {
   expectedRevision: number;
   buyerInfo?: string;
   acknowledgeBelowPrice?: boolean;
-  flags?: { deductVat: boolean; deductCardFees: boolean };
+  flags?: { deductVat: boolean; deductCardFees: boolean; plan?: 'AGENT' | 'CUSTOMER' | null };
 }
 
 export function parseMarkSold(raw: unknown): MarkSoldRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transferId', 'salePrice', 'expectedRevision', 'buyerInfo', 'acknowledgeBelowPrice', 'deductVat', 'deductCardFees']);
+  onlyKnownFields(raw, ['transferId', 'salePrice', 'expectedRevision', 'buyerInfo', 'acknowledgeBelowPrice', 'deductVat', 'deductCardFees', 'collectionPlan']);
   // v0.8.121 — die Abzüge für einen späteren „I collected"-Verkauf; ein alter PC2 schickt sie nicht (dann unverändert).
   for (const k of ['deductVat', 'deductCardFees'] as const) {
     if (raw[k] !== undefined && typeof raw[k] !== 'boolean') throw new FinancialPayloadError(`${k} must be true or false`);
   }
-  const flags = raw.deductVat !== undefined || raw.deductCardFees !== undefined
-    ? { deductVat: raw.deductVat === true, deductCardFees: raw.deductCardFees === true } : undefined;
+  if (raw.collectionPlan !== undefined && raw.collectionPlan !== null && raw.collectionPlan !== 'AGENT' && raw.collectionPlan !== 'CUSTOMER') {
+    throw new FinancialPayloadError('collectionPlan must be AGENT, CUSTOMER or null');
+  }
+  const flags = raw.deductVat !== undefined || raw.deductCardFees !== undefined || raw.collectionPlan !== undefined
+    ? {
+      deductVat: raw.deductVat === true, deductCardFees: raw.deductCardFees === true,
+      ...(raw.collectionPlan !== undefined ? { plan: raw.collectionPlan as 'AGENT' | 'CUSTOMER' | null } : {}),
+    } : undefined;
   return {
     ...(flags ? { flags } : {}),
     transferId: reqString(raw.transferId, 'transferId'),

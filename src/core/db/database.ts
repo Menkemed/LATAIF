@@ -2837,6 +2837,9 @@ function runMigrations(database: Database): void {
       updated_by TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_agent_transfer_collection_invoice ON agent_transfer_collection(invoice_id)`,
+    // Vormerkung der Abrechnungsart (v0.8.121, Owner 03.12.): 'AGENT' | 'CUSTOMER' | NULL (nicht vorgemerkt = wie bisher).
+    // Unabhängig von den Abzügen; schützt einen für „I collected" vorgemerkten Transfer vor dem alten PC2.
+    `ALTER TABLE agent_transfer_collection ADD COLUMN planned_mode TEXT`,
     // Die Bewegungen des Agentenanteils: SHARE (Anteil bzw. Differenz, vorzeichenbehaftet, nie geändert), PAYMENT (Pay agent
     // share), REPAYMENT (Rückzahlung einer Überzahlung), OFFSET (manuelle Verrechnung mit einer offenen Agent-collected-
     // Forderung, `target_transfer_id`). Storno einer Auszahlung/Verrechnung setzt reversed_at (kein Löschen). Buchung

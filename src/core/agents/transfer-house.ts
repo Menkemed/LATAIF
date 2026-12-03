@@ -94,6 +94,7 @@ export function createTransferInHouse(form: TransferCreateForm, branchId: string
     excessSplitPct: input.excessSplitPct,
     deductVat: input.deductVat,
     deductCardFees: input.deductCardFees,
+    collectionPlan: input.collectionPlan,
   });
 }
 
@@ -136,6 +137,7 @@ export function createTransfersInHouse(form: TransferBatchForm, branchId: string
     excessSplitPct: input.excessSplitPct,
     deductVat: input.deductVat,
     deductCardFees: input.deductCardFees,
+    collectionPlan: input.collectionPlan,
   }));
 }
 

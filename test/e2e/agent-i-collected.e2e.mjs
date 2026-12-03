@@ -12,13 +12,20 @@
 //   C  Primary: Regression Agent collected — vierter Transfer, „Sold" 250, Create Invoice wie bisher an den Agenten ⇒
 //      Rechnung 190, kein Agentenanteil.
 //   D  Agentenseite: Forderungen/Verbindlichkeiten getrennt, „Settlement Statement" vorhanden; PC2 sieht dieselben Zahlen.
+//   E  PC2 (Finalisierung 03.12.): „New Transfer" mit Vormerkung „I collected" OHNE Abzüge; „Sold"; ein ALTER PC2 (Rumpf
+//      wie v0.8.101, roh an den echten Primary) kann weder „Create Invoice" ohne Wahl noch eine Agentenabrechnung buchen —
+//      nichts geändert; „Create Invoice" am PC2 ist mit „I collected" vorbelegt.
+//   F  Primary: Vormerkung vor der Rechnung im Panel auf „Agent collected" geändert ⇒ der alte Rumpf rechnet wie bisher ab.
+//   G  PC2: Rückforderung (Abzug nach voller Auszahlung) — Verrechnung mit offenem Anteil (offset_reclaim), Storno des
+//      Paars, Rückzahlung per Bank.
+//   H  Last Name optional: New Client, Edit Client (Nachname leeren) und Schnellanlage (+ New Client) — Primary und PC2.
 //
 // PROZESS-ISOLATION (Gerüst aus transfer-multi-edit.e2e.mjs): gestartet nur über `spawnTracked`, beendet nur, was dieser
 // Lauf gestartet hat oder was am EXAKTEN Test-Pfad läuft. Ports 3011/9223/9224, Datenordner com.lataif.app.e2e(.client).
 // Die installierte Produktions-App, E:\LATAIF\Data und die Ports 3001/3443 werden nie berührt. Nur künstliche Testdaten.
 // ════════════════════════════════════════════════════════════════════════════
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
-import { maus, mausText, tippe } from './_e2e-mouse.mjs';
+import { maus, mausText, tippe, waehle } from './_e2e-mouse.mjs';
 import { killStarted, killTestImage, spawnTracked, waitTestImageGone, closeTestWindow, startedPids, clearTestClientPendingSaves } from './_e2e-process.mjs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -150,10 +157,12 @@ const BEOBACHTER = `
   window.addEventListener('error', (e) => { if (/Database not initialized/.test(String(e.message))) merke(e.message); });
   window.addEventListener('unhandledrejection', (e) => { if (/Database not initialized/.test(String(e.reason))) merke(e.reason); });
   const of = window.fetch;
+  window.__ofetch = of;
   window.fetch = async (...a) => {
     let url = '';
     try { url = String(a[0] && a[0].url ? a[0].url : a[0]); } catch (e) { url = ''; }
     if (/\\/api\\/command$/.test(url)) {
+      try { window.__cmdUrl = url; window.__auth = (a[1] && a[1].headers && a[1].headers.Authorization) || window.__auth; } catch (e) { /* egal */ }
       try { const body = JSON.parse((a[1] && a[1].body) || '{}'); window.__cmds.push({ op: body.op, payload: body.payload }); } catch (e) { /* kein Rumpf */ }
     }
     return of(...a);
@@ -244,10 +253,11 @@ function seed() {
     if (!db.prepare("SELECT id FROM categories WHERE id = 'cat-watch'").get()) {
       insert(db, 'categories', { id: 'cat-watch', branch_id, name: 'Watch', icon: 'Watch', color: '#000', attributes: '[]', scope_options: '[]', condition_options: '[]', active: 1, sort_order: 0, created_at: now, updated_at: now });
     }
-    for (const [id, first, last] of [['aic-agent', 'Ali', 'Agent'], ['aic-kunde', 'Sara', 'Endkunde'], ['aic-kunde2', 'Huda', 'Endkunde']]) {
+    for (const [id, first, last] of [['aic-agent', 'Ali', 'Agent'], ['aic-kunde', 'Sara', 'Endkunde'], ['aic-kunde2', 'Huda', 'Endkunde'],
+      ['aic-ln-p', 'Nora', 'Primaryname'], ['aic-ln-c', 'Noor', 'Clientname']]) {
       insert(db, 'customers', { id, branch_id, first_name: first, last_name: last, country: 'BH', language: 'en', vip_level: 'NONE', preferences: '[]', customer_type: 'PRIVATE', sales_stage: 'active', created_at: now, updated_at: now });
     }
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 6; i++) {
       const id = 'aic-p' + i;
       insert(db, 'products', { id, branch_id, category_id: 'cat-watch', brand: 'Omega', name: 'AIC Piece ' + i, sku: 'AIC-P' + i, condition: 'Pre-Owned', scope_of_delivery: '[]', purchase_price: 130, purchase_currency: 'BHD', planned_sale_price: 250, stock_status: 'in_stock', tax_scheme: 'MARGIN', days_in_stock: 0, quantity: 1, images: '[]', attributes: '{}', source_type: 'OWN', created_at: now, updated_at: now });
       insert(db, 'stock_lots', { id: id + '-lot', branch_id, product_id: id, unit_cost: 130, qty_total: 1, qty_remaining: 1, status: 'ACTIVE', acquired_at: now, created_at: now });
@@ -259,7 +269,13 @@ const szene = (k) => !SZENEN || SZENEN.includes(k);
 
 const transferVon = (pid) => dbQ(BIZ_DB, `SELECT id, transfer_number AS nr, agent_price AS preis, settlement_model AS modell, excess_split_pct AS pct,
   status, revision, invoice_id AS inv, settlement_amount AS settle, settlement_paid_amount AS paid FROM agent_transfers WHERE product_id = ? AND status != 'cancelled'`, [pid])[0] || null;
-const sammlung = (tid) => dbQ(BIZ_DB, 'SELECT mode, deduct_vat AS dv, deduct_card_fees AS dc, invoice_id AS inv FROM agent_transfer_collection WHERE transfer_id = ?', [tid])[0] || null;
+const sammlung = (tid) => dbQ(BIZ_DB, 'SELECT mode, deduct_vat AS dv, deduct_card_fees AS dc, invoice_id AS inv, planned_mode AS plan FROM agent_transfer_collection WHERE transfer_id = ?', [tid])[0] || null;
+const kunde = (where, params = []) => dbQ(BIZ_DB, `SELECT id, first_name AS vor, last_name AS nach FROM customers WHERE ${where}`, params)[0] || null;
+/** Ein ALTER PC2 (v0.8.101): derselbe Weg (POST /api/command, Anmeldung des PC2), aber der Rumpf ohne die neuen Felder. */
+const altPc2 = (c, op, payload) => c.ev(`const r = await window.__ofetch(window.__cmdUrl, { method: 'POST',
+  headers: { 'Content-Type': 'application/json', Authorization: window.__auth },
+  body: JSON.stringify({ op: ${S(op)}, commandId: crypto.randomUUID(), payload: ${S(payload)} }) });
+  return r.status + ' ' + (await r.text());`);
 const bewegungen = (tid) => dbQ(BIZ_DB, 'SELECT id, kind, amount, method, target_transfer_id AS ziel, reversed_at AS rev FROM agent_share_movements WHERE transfer_id = ? ORDER BY created_at', [tid]);
 const anteil = (tid) => r3(bewegungen(tid).filter((m) => m.kind === 'SHARE').reduce((s, m) => s + Number(m.amount), 0));
 const offen = (tid) => {
@@ -283,7 +299,7 @@ const zeileKnopf = (c, nr, was) => c.ev(`document.querySelectorAll('[data-e2e-ze
   el.setAttribute('data-e2e-zeile','1'); return 'OK';`);
 
 /** „New Transfer": Agent wählen, EIN Artikel, Split mit Anteil, Preis per Tastatur. */
-async function neueUebergabe(c, kunde, id, preis, pct) {
+async function neueUebergabe(c, kunde, id, preis, pct, plan) {
   const r = [];
   if (!(await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='New Transfer')", 40000))) return 'KEIN-KNOPF';
   r.push(await mausText(c, 'New Transfer'));
@@ -296,6 +312,7 @@ async function neueUebergabe(c, kunde, id, preis, pct) {
   r.push((await markiereFeld(c, "SHOP'S SHARE OF EXCESS (%)")) ? 'OK' : 'KEIN-ANTEIL');
   r.push(await tippe(c, '[data-e2e-feld]', pct));
   r.push(await tippe(c, `[data-transfer-item-price="${id}"]`, preis));
+  if (plan) { r.push(await maus(c, `[data-collection-plan="${plan}"]`)); await sleep(200); }
   await sleep(300);
   r.push(await maus(c, '[data-create-transfer]'));
   if (!(await warteBis(c, "!document.querySelector('[data-create-transfer]')", 45000))) r.push('MASKE-BLEIBT');
@@ -335,6 +352,8 @@ async function rechnungAnlegen(c, nr, endkunde, fotoName) {
   const m = await maus(c, '[data-e2e-zeile]');
   if (m !== 'OK') return 'CONVERT:' + m;
   if (!(await warteBis(c, "document.querySelector('[data-transfer-convert-confirm]') && document.querySelector('[data-collection=\"CUSTOMER\"]')", 15000))) return 'KEIN-FENSTER';
+  await sleep(300);
+  letzteVorwahl = await exists(c, '[data-i-collected-summary]');
   if (endkunde) {
     const w = await maus(c, '[data-collection="CUSTOMER"]'); if (w !== 'OK') return 'WAHL:' + w;
     if (!(await warteBis(c, "document.querySelector('[data-i-collected-summary]')", 8000))) return 'KEINE-UEBERSICHT';
@@ -357,6 +376,35 @@ async function anteilBuchen(c, art, betrag) {
   const k = await maus(c, '[data-agent-share-confirm]');
   if (k !== 'OK') return 'CONFIRM:' + k;
   return (await warteBis(c, "!document.querySelector('[data-agent-share-form]')", 20000)) ? 'OK' : 'MASKE-BLEIBT';
+}
+let letzteVorwahl = null;
+/** Panel-Formular (pay/repay/offset_reclaim): öffnen, Ziel/Methode wählen, Betrag per Tastatur, bestätigen. */
+async function panelBuchen(c, knopf, { ziel, methode, betrag } = {}) {
+  if (!(await warteBis(c, `document.querySelector(${S(knopf)})`, 30000))) return 'KEIN-KNOPF:' + knopf;
+  const a = await maus(c, knopf); if (a !== 'OK') return 'OEFFNEN:' + a;
+  if (!(await warteBis(c, "document.querySelector('[data-agent-share-amount]')", 8000))) return 'KEINE-MASKE';
+  if (ziel) { const z = await waehle(c, '[data-agent-share-target]', ziel); if (z !== 'OK') return 'ZIEL:' + z; }
+  if (methode) { const m = await waehle(c, '[data-agent-share-method]', methode); if (m !== 'OK') return 'METHODE:' + m; }
+  if (betrag !== undefined) { const t = await tippe(c, '[data-agent-share-amount]', betrag); if (t !== 'OK') return 'BETRAG:' + t; }
+  const k = await maus(c, '[data-agent-share-confirm]');
+  if (k !== 'OK') return 'CONFIRM:' + k;
+  return (await warteBis(c, "!document.querySelector('[data-agent-share-form]')", 20000)) ? 'OK' : 'MASKE-BLEIBT';
+}
+/** Die NEUESTE Auszahlung/Verrechnung im Verlauf stornieren (mit Grund). */
+async function letzteStornieren(c, grund) {
+  const da = await c.ev(`document.querySelectorAll('[data-e2e-storno]').forEach(x=>x.removeAttribute('data-e2e-storno'));
+    const b=[...document.querySelectorAll('[data-agent-share-reverse]')].pop(); if(!b) return false; b.setAttribute('data-e2e-storno','1'); return true;`);
+  if (!da) return 'KEIN-STORNO';
+  const r = [await maus(c, '[data-e2e-storno]')];
+  if (!(await warteBis(c, "document.querySelector('[data-agent-share-reverse-reason]')", 8000))) return 'KEIN-GRUND';
+  r.push(await tippe(c, '[data-agent-share-reverse-reason]', grund));
+  r.push(await maus(c, '[data-agent-share-reverse-confirm]'));
+  return r.every((x) => x === 'OK') ? 'OK' : r.join(',');
+}
+/** Ein Feld per Beschriftung füllen (Tastatur). */
+async function feld(c, label, wert) {
+  if (!(await markiereFeld(c, label))) return 'KEIN-FELD:' + label;
+  return tippe(c, '[data-e2e-feld]', wert);
 }
 const figuren = (c) => c.ev("return (document.querySelector('[data-agent-share-figures]')?.innerText || '').replace(/\\s+/g, ' ');");
 
@@ -581,6 +629,166 @@ try {
     }
     ok(S(await treffer(client)) === '[]', 'PC2 griff nie nach einer lokalen Datenbank');
   }
+
+  // ── E PC2: Vormerkung „I collected" ohne Abzüge; alter PC2 geschützt; Create Invoice vorbelegt ──
+  let e5 = null;
+  if (szene('E')) {
+    await syncRuhe();
+    client = await lade(client, '/agents');
+    const n = await neueUebergabe(client, 'aic-agent', 'aic-p5', '130', '50', 'CUSTOMER');
+    ok(n === 'OK', `E PC2 „New Transfer" mit Vormerkung „I collected from customer", ohne Abzüge (${n})`);
+    await dateiBis(() => transferVon('aic-p5') && sammlung(transferVon('aic-p5').id));
+    e5 = transferVon('aic-p5');
+    const cr = (await kommandos(client)).filter((x) => x.op === 'transfers.create').at(-1)?.payload || {};
+    const sm = sammlung(e5.id) || {};
+    ok(cr.collectionPlan === 'CUSTOMER' && cr.deductVat === undefined && cr.deductCardFees === undefined
+      && sm.plan === 'CUSTOMER' && sm.dv === 0 && sm.dc === 0 && sm.mode === 'AGENT',
+      `E Vormerkung gespeichert, unabhängig von den Abzügen (${S(cr)} → ${S(sm)})`);
+    const v = await verkaufen(client, e5.nr, '250', false);
+    ok(v === 'OK', `E PC2 „Sold" 250 (${v})`);
+    await dateiBis(() => transferVon('aic-p5')?.status === 'sold');
+    e5 = transferVon('aic-p5');
+    const ms = (await kommandos(client)).filter((x) => x.op === 'transfers.mark_sold').at(-1)?.payload || {};
+    ok(ms.collectionPlan === 'CUSTOMER' && sammlung(e5.id)?.plan === 'CUSTOMER' && forderung(e5.id) === 190,
+      `E Verkauf behält die Vormerkung, Forderung wie bisher 190 (${S(ms)})`);
+    // Ein ALTER PC2 — derselbe Primary, Rumpf ohne die neuen Felder.
+    const stand = () => S([zahl('SELECT COUNT(*) AS n FROM invoices'), forderung(e5.id), transferVon('aic-p5')?.paid, transferVon('aic-p5')?.revision,
+      zahl('SELECT COUNT(*) AS n FROM ledger_entries')]);
+    const vor = stand();
+    const r1 = String(await altPc2(client, 'transfers.convert_to_invoice', { transferId: e5.id, customerId: 'aic-agent', expectedRevision: Number(e5.revision) }));
+    const r2 = String(await altPc2(client, 'transfers.mark_settled', { transferId: e5.id, amount: 190, method: 'cash', expectedRevision: Number(e5.revision) }));
+    const r3x = String(await altPc2(client, 'transfers.convert_many_to_invoice', { transfers: [{ id: e5.id, expectedRevision: Number(e5.revision) }], customerId: 'aic-agent' }));
+    ok(/TRANSFER_COLLECTION_CHOICE_REQUIRED/.test(r1) && /TRANSFER_COLLECTION_CHOICE_REQUIRED/.test(r3x),
+      `E alter PC2: „Create Invoice"/Sammelrechnung ohne Wahl am Primary abgewiesen (${r1.slice(0, 120)})`);
+    ok(/I_COLLECTED_PLANNED/.test(r2), `E alter PC2: keine Agentenabrechnung auf den vorgemerkten Transfer (${r2.slice(0, 120)})`);
+    await spuelen(primary).catch(() => null); await sleep(800);
+    ok(stand() === vor, `E nichts geändert (Rechnungen, Forderung, Zahlung, Fassung, Hauptbuch) (${stand()})`);
+    // Aktueller PC2: „Create Invoice" ist mit „I collected" vorbelegt.
+    const vorC = (await kommandos(client)).filter((x) => x.op === 'transfers.convert_to_invoice').length;
+    const r = await rechnungAnlegen(client, e5.nr, 'aic-kunde', 'aic-e-pc2-vorwahl');
+    ok(r === 'OK' && letzteVorwahl === true, `E PC2 „Create Invoice": Vorauswahl „I collected from customer" (Vorwahl ${letzteVorwahl}, ${r})`);
+    await dateiBis(() => !!transferVon('aic-p5')?.inv, 45000);
+    e5 = transferVon('aic-p5');
+    const cc = (await kommandos(client)).filter((x) => x.op === 'transfers.convert_to_invoice');
+    const inv = rechnung(e5.inv);
+    ok(cc.length === vorC + 1 && cc.at(-1)?.payload?.collection === 'CUSTOMER' && inv && inv.kunde === 'aic-kunde' && r3(inv.brutto) === 250
+      && anteil(e5.id) === 60 && sammlung(e5.id)?.mode === 'CUSTOMER' && sammlung(e5.id)?.plan === 'CUSTOMER' && ausgeglichen(),
+      `E „I collected" abgerechnet: Rechnung 250 an den Endkunden, Anteil 60 (${S(inv)})`);
+  }
+
+  // ── F Primary: Vormerkung vor der Rechnung ändern ⇒ alter PC2 rechnet wieder wie bisher ab ──
+  if (szene('F')) {
+    await gehFrisch(primary, '/agents');
+    ok(await neueUebergabe(primary, 'aic-agent', 'aic-p6', '130', '50', 'CUSTOMER') === 'OK', 'F Primary „New Transfer" mit Vormerkung „I collected"');
+    await dateiBis(() => transferVon('aic-p6') && sammlung(transferVon('aic-p6').id));
+    let f6 = transferVon('aic-p6');
+    ok(sammlung(f6.id)?.plan === 'CUSTOMER', `F Vormerkung am Primary gespeichert (${S(sammlung(f6.id))})`);
+    ok(await verkaufen(primary, f6.nr, '250', false) === 'OK', 'F „Sold" 250');
+    await dateiBis(() => transferVon('aic-p6')?.status === 'sold');
+    await gehFrisch(primary, '/transfers/' + f6.id);
+    await waitFor(primary, '[data-collection-plan-choice]', 30000);
+    const w = [await maus(primary, '[data-collection-plan="AGENT"]')];
+    await sleep(300);
+    w.push(await maus(primary, '[data-agent-deducts-save]'));
+    ok(w.every((x) => x === 'OK'), `F im Panel auf „Agent collected" umgestellt und gespeichert (${w.join(',')})`);
+    await dateiBis(() => sammlung(f6.id)?.plan === 'AGENT');
+    ok(sammlung(f6.id)?.plan === 'AGENT' && zahl("SELECT COUNT(*) AS n FROM audit_log WHERE entity_id = ? AND field_name = 'collection_plan'", [f6.id]) === 1,
+      `F Vormerkung geändert, Audit-Eintrag (${S(sammlung(f6.id))})`);
+    await syncRuhe();
+    f6 = transferVon('aic-p6');
+    const r = String(await altPc2(client, 'transfers.convert_to_invoice', { transferId: f6.id, customerId: 'aic-agent', expectedRevision: Number(f6.revision) }));
+    await dateiBis(() => !!transferVon('aic-p6')?.inv, 30000);
+    f6 = transferVon('aic-p6');
+    const inv = f6.inv ? rechnung(f6.inv) : null;
+    ok(/^200 /.test(r) && inv && inv.kunde === 'aic-agent' && r3(inv.brutto) === 190 && bewegungen(f6.id).length === 0 && ausgeglichen(),
+      `F alter PC2 nach Vormerkung „Agent collected": Rechnung 190 an den Agenten wie bisher, kein Anteil (${r.slice(0, 80)} ${S(inv)})`);
+    await gehFrisch(primary, '/transfers/' + f6.id);
+    await sleep(1500);
+    ok(!(await exists(primary, '[data-collection-plan-choice]')), 'F nach der Rechnung keine Vormerkung mehr änderbar');
+  }
+
+  // ── G PC2: Rückforderung — Verrechnung mit offenem Anteil, Storno des Paars, Rückzahlung per Bank ──
+  if (szene('G') && e5 && a1) {
+    await syncRuhe();
+    client = await lade(client, '/transfers/' + e5.id);
+    await waitFor(client, '[data-agent-share-figures]', 40000);
+    const p = await panelBuchen(client, '[data-agent-share-pay]', { betrag: '60' });
+    ok(p === 'OK', `G PC2 „Pay agent share" 60 (voll) (${p})`);
+    await dateiBis(() => offen(e5.id) === 0);
+    const d = [await maus(client, '[data-deduct-vat]')];
+    await sleep(300);
+    d.push(await maus(client, '[data-agent-deducts-save]'));
+    ok(d.every((x) => x === 'OK'), `G nachträglich „Deduct VAT" gespeichert (${d.join(',')})`);
+    await dateiBis(() => nah(offen(e5.id), -5.455));
+    ok(nah(anteil(e5.id), 54.545) && nah(offen(e5.id), -5.455), `G Anteil 54,545 < ausgezahlt 60 ⇒ Rückforderung 5,455 (${anteil(e5.id)} / ${offen(e5.id)})`);
+    const vorA1 = offen(a1.id);
+    const o = await panelBuchen(client, '[data-agent-share-offset-reclaim]', { ziel: a1.id, betrag: '3' });
+    ok(o === 'OK', `G „Offset against agent share" 3 gegen ${a1.nr} (${o})`);
+    await dateiBis(() => nah(offen(e5.id), -2.455));
+    const om = (await kommandos(client)).filter((x) => x.op === 'agents.share_movement').at(-1)?.payload || {};
+    ok(om.action === 'offset_reclaim' && om.targetTransferId === a1.id && Number(om.amount) === 3
+      && nah(offen(e5.id), -2.455) && nah(offen(a1.id), vorA1 - 3) && ausgeglichen(),
+      `G verrechnet: Rückforderung 2,455 offen, Anteil ${a1.nr} ${r3(vorA1 - 3)} offen (${S(om)})`);
+    const s = await letzteStornieren(client, 'offset entered by mistake');
+    ok(s === 'OK', `G Storno der Verrechnung mit Grund (${s})`);
+    await dateiBis(() => nah(offen(e5.id), -5.455));
+    const paar = dbQ(BIZ_DB, "SELECT transfer_id AS t, kind, reversed_at AS r FROM agent_share_movements WHERE method = 'offset' AND kind IN ('PAYMENT', 'REPAYMENT')", []);
+    ok(paar.length === 2 && paar.every((x) => !!x.r) && nah(offen(e5.id), -5.455) && nah(offen(a1.id), vorA1) && ausgeglichen(),
+      `G beide Seiten storniert: Rückforderung wieder 5,455, ${a1.nr} wieder ${vorA1} (${S(paar)})`);
+    const rp = await panelBuchen(client, '[data-agent-share-repay]', { methode: 'bank' });
+    ok(rp === 'OK', `G „Record repayment by agent" per Bank (Vorschlag 5,455) (${rp})`);
+    await dateiBis(() => nah(offen(e5.id), 0));
+    const rep = bewegungen(e5.id).find((m) => m.kind === 'REPAYMENT' && m.method === 'bank' && !m.rev);
+    ok(rep && nah(rep.amount, 5.455) && nah(offen(e5.id), 0) && ausgeglichen(), `G Rückforderung beglichen (${S(rep)})`);
+  }
+
+  // ── H Last Name optional — New Client, Edit Client, Schnellanlage; Primary und PC2 ──
+  if (szene('H')) {
+    const pc2Ops = [];
+    const merkeOps = async (wer) => { if (wer === 'PC2') pc2Ops.push(...(await kommandos(client)).map((x) => x.op)); };
+    for (const [wer, tag, bestand] of [['Primary', 'P', 'aic-ln-p'], ['PC2', 'C', 'aic-ln-c']]) {
+      const c = () => (wer === 'Primary' ? primary : client);
+      const geheZu = async (route) => { if (wer === 'Primary') await gehFrisch(primary, route); else client = await lade(client, route); };
+      // New Client
+      await geheZu('/clients');
+      const a = [await mausText(c(), 'New Client')];
+      if (!(await warteBis(c(), "document.querySelector('[data-create-client]')", 15000))) a.push('KEINE-MASKE');
+      a.push(await feld(c(), 'FIRST NAME', 'Mona' + tag));
+      a.push(await maus(c(), '[data-create-client]'));
+      await dateiBis(() => kunde('first_name = ?', ['Mona' + tag]));
+      await merkeOps(wer);
+      const k1 = kunde('first_name = ?', ['Mona' + tag]);
+      ok(a.every((x) => x === 'OK') && k1 && !k1.nach, `H ${wer} New Client nur mit Vorname gespeichert (${a.join(',')} ${S(k1)})`);
+      // Edit Client: vorhandenen Nachnamen leeren
+      await geheZu('/clients/' + bestand);
+      const b = [await mausText(c(), 'Edit Client')];
+      if (!(await warteBis(c(), "document.querySelector('[data-save-client]')", 15000))) b.push('KEINE-MASKE');
+      b.push(await feld(c(), 'LAST NAME', ''));
+      b.push(await maus(c(), '[data-save-client]'));
+      await dateiBis(() => !kunde('id = ?', [bestand])?.nach);
+      await merkeOps(wer);
+      const k2 = kunde('id = ?', [bestand]);
+      ok(b.every((x) => x === 'OK') && k2 && !k2.nach && !!k2.vor, `H ${wer} Edit Client: Nachname geleert, gespeichert (${b.join(',')} ${S(k2)})`);
+      // Schnellanlage aus „New Invoice"
+      await geheZu('/invoices/new');
+      const q = [];
+      if (!(await warteBis(c(), "[...document.querySelectorAll('button')].some(x=>x.textContent.trim()==='+ New Client')", 30000))) q.push('KEIN-KNOPF');
+      q.push(await mausText(c(), '+ New Client'));
+      if (!(await warteBis(c(), "document.querySelector('[data-quick-customer-save]')", 15000))) q.push('KEINE-MASKE');
+      q.push(await feld(c(), 'FIRST NAME', 'Rana' + tag));
+      q.push(await maus(c(), '[data-quick-customer-save]'));
+      await dateiBis(() => kunde('first_name = ?', ['Rana' + tag]));
+      await merkeOps(wer);
+      const k3 = kunde('first_name = ?', ['Rana' + tag]);
+      ok(q.every((x) => x === 'OK') && k3 && !k3.nach, `H ${wer} Schnellanlage nur mit Vorname (${q.join(',')} ${S(k3)})`);
+      if (wer === 'PC2') {
+        const ops = pc2Ops;
+        ok(ops.filter((x) => x === 'customers.create').length >= 2 && ops.includes('customers.update'),
+          'H PC2 über die Fernbefehle customers.create / customers.update');
+      }
+    }
+  }
+
 } catch (e) {
   ok(false, 'ABBRUCH: ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join(' | ') : String(e)));
 } finally {

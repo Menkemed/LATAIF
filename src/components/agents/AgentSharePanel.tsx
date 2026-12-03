@@ -17,7 +17,7 @@ import type { AgentTransfer } from '@/core/models/types';
 import {
   agentShareActionBody, agentShareActionOnPrimary, setTransferCollectionOnPrimary, transferCollectionBody, type AgentShareAction,
 } from '@/core/agents/agent-share-house';
-import { AgentDeductCheckboxes, type DeductFlags } from '@/components/agents/AgentCollectionFields';
+import { AgentDeductCheckboxes, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 
 const KIND_LABEL: Record<string, string> = {
   SHARE: 'Agent share', PAYMENT: 'Paid to agent', REPAYMENT: 'Repaid by agent', OFFSET: 'Offset against agent receivable',
@@ -28,7 +28,7 @@ interface Basis { excess?: number; vatDeducted?: number; cardFeesDeducted?: numb
 export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
   const { transfers, shareMovements, loadTransfers } = useAgentStore();
   const w = useSharedWrites();
-  const [flags, setFlags] = useState<DeductFlags>({ deductVat: transfer.deductVat === true, deductCardFees: transfer.deductCardFees === true });
+  const [flags, setFlags] = useState<DeductFlags>(deductFlagsOf(transfer));
   const [form, setForm] = useState<null | 'pay' | 'repay' | 'offset' | 'offset_reclaim'>(null);
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(todayIso());
@@ -52,7 +52,8 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
   if (transfer.invoiceId && !iCollected) return null; // „Agent collected" umgewandelt — wie bisher, ohne Abzüge.
 
   const st = transfer.agentShare ?? { share: 0, paid: 0, offset: 0, repaid: 0, outstanding: 0, hasSettlement: false };
-  const flagsChanged = flags.deductVat !== (transfer.deductVat === true) || flags.deductCardFees !== (transfer.deductCardFees === true);
+  const planChanged = !transfer.invoiceId && (flags.plan ?? null) !== (transfer.collectionPlan ?? null);
+  const flagsChanged = flags.deductVat !== (transfer.deductVat === true) || flags.deductCardFees !== (transfer.deductCardFees === true) || planChanged;
   const lastBasis: Basis | null = (() => {
     const s = [...mine].reverse().find((m) => m.kind === 'SHARE' && m.basis);
     try { return s?.basis ? JSON.parse(s.basis) as Basis : null; } catch { return null; }
@@ -127,9 +128,9 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
       </div>
 
       <div className="flex items-end gap-3">
-        <AgentDeductCheckboxes compact value={flags} onChange={setFlags} disabled={w.busy} />
+        <AgentDeductCheckboxes compact withPlan={!transfer.invoiceId} value={flags} onChange={setFlags} disabled={w.busy} />
         {flagsChanged && (
-          <Button variant="ghost" onClick={() => void saveFlags()} disabled={w.busy} data-agent-deducts-save>Save deductions</Button>
+          <Button variant="ghost" onClick={() => void saveFlags()} disabled={w.busy} data-agent-deducts-save>Save</Button>
         )}
       </div>
       {iCollected && flagsChanged && (

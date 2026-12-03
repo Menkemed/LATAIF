@@ -642,6 +642,107 @@ for (const scheme of ['MARGIN', 'VAT_10', 'ZERO'] as const) {
   DB.run("DELETE FROM vat_filings WHERE id = 'vf-ic'");
 }
 
+// ── 13) Vormerkung der Abrechnungsart (03.12., Finalisierung): unabhängig von den Abzügen, geschützt gegen den alten PC2 ──
+{
+  // A) „I collected" OHNE Abzüge bei New Transfer vorgemerkt — über den PC2-Befehl (aktueller PC2).
+  resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb();
+  seedProduct('p1', 130, 'MARGIN');
+  const c = must(await cmdS.runTransferCreate(deps(), identity('transfers.create'), {
+    customerId: 'cust-2', productId: 'p1', agentPrice: 130, settlementModel: 'split', excessSplitPct: 50, collectionPlan: 'CUSTOMER',
+  }), 'plan-create');
+  const tid = String(c.transferId);
+  const col = share.readCollection(tid);
+  ok(col.plannedMode === 'CUSTOMER' && !col.deductVat && !col.deductCardFees && col.mode === 'AGENT' && !col.invoiceId,
+    `PLAN New Transfer: „I collected" vorgemerkt, ohne Abzüge (${JSON.stringify(col)})`);
+  must(await fin.runMarkSold(deps(), identity('transfers.mark_sold'), { transferId: tid, salePrice: 250, expectedRevision: trev(tid) }), 'plan-sold');
+  ok(share.readCollection(tid).plannedMode === 'CUSTOMER', 'PLAN alter Sold-Rumpf (ohne Vormerkung) lässt die Vormerkung stehen');
+  // B) Alter PC2: Convert, Sammelrechnung und Agentenabrechnung — alles Nein am Primary, nichts geändert.
+  const vor = JSON.stringify([n('SELECT COUNT(*) FROM invoices'), bal('ACCOUNTS_RECEIVABLE', 'cust-2'), trev(tid),
+    n('SELECT settlement_paid_amount FROM agent_transfers WHERE id = ?', [tid]), n('SELECT COUNT(*) FROM ledger_entries')]);
+  const alt = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: tid, customerId: 'cust-2', expectedRevision: trev(tid) });
+  const altMany = await life.runConvertTransfers(deps(), identity('transfers.convert_many_to_invoice'),
+    { transfers: [{ id: tid, expectedRevision: trev(tid) }], customerId: 'cust-2' });
+  const altSettle = await fin.runMarkSettled(deps(), identity('transfers.mark_settled'),
+    { transferId: tid, amount: 190, method: 'cash', expectedRevision: trev(tid) });
+  ok(code(alt) === 'TRANSFER_COLLECTION_CHOICE_REQUIRED' && code(altMany) === 'TRANSFER_COLLECTION_CHOICE_REQUIRED',
+    `PLAN alter PC2 ohne Abzüge: Convert/Sammelrechnung ohne Wahl abgewiesen (${code(alt)}, ${code(altMany)})`);
+  ok(code(altSettle) === 'I_COLLECTED_PLANNED', `PLAN alter PC2: keine Agentenabrechnung auf einen „I collected"-Transfer (${code(altSettle)})`);
+  ok(JSON.stringify([n('SELECT COUNT(*) FROM invoices'), bal('ACCOUNTS_RECEIVABLE', 'cust-2'), trev(tid),
+    n('SELECT settlement_paid_amount FROM agent_transfers WHERE id = ?', [tid]), n('SELECT COUNT(*) FROM ledger_entries')]) === vor,
+    'PLAN nichts geändert (Rechnungen, Forderung, Fassung, Zahlung, Hauptbuch)');
+  // Am Primary selbst gilt dieselbe Hausregel (Agentenabrechnung).
+  ok(wirft(() => imHaus(() => useAgentStore.getState().markTransferSettled(tid, 190, 'cash'))) === 'I_COLLECTED_PLANNED',
+    'PLAN Primary: Agentenabrechnung ebenfalls gesperrt');
+  // C) Aktueller PC2: der Rumpf nennt die Wahl, wenn vorgemerkt; eine Vormerkung „Agent collected" schlägt die Abzüge.
+  ok(rules.transferConvertBody({ id: tid, revision: 1, collectionPlan: 'CUSTOMER' }, { customerId: 'cust-2' }).collection === 'AGENT'
+    && rules.transferConvertBody({ id: tid, revision: 1, collectionPlan: 'AGENT', deductVat: true }, { customerId: 'cust-2' }).collection === undefined
+    && rules.transferConvertManyBody([{ id: tid, revision: 1, collectionPlan: 'CUSTOMER' }], { customerId: 'cust-2' }).collection === 'AGENT'
+    && rules.transferCreateBody({ customerId: 'c', productId: 'p', ourPrice: 1 }).collectionPlan === undefined,
+    'PLAN Rümpfe: Wahl nur bei Vormerkung/Abzügen; ohne Vormerkung Rumpf wie bisher');
+  // D) Vor der Rechnung änderbar (set_collection, Primary == PC2): auf „Agent collected" ⇒ der alte Rumpf läuft wieder.
+  const rev0 = trev(tid);
+  must(await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: tid, expectedRevision: trev(tid), deductVat: false, deductCardFees: false, collectionPlan: 'AGENT' }), 'plan-agent');
+  ok(share.readCollection(tid).plannedMode === 'AGENT' && trev(tid) > rev0
+    && n("SELECT COUNT(*) FROM audit_log WHERE entity_id = ? AND field_name = 'collection_plan'", [tid]) === 1,
+    'PLAN geändert auf „Agent collected": Fassung steigt, Audit-Eintrag');
+  const stale = await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: tid, expectedRevision: rev0, deductVat: false, deductCardFees: false, collectionPlan: 'CUSTOMER' });
+  ok(stale.kind === 'rejected' && share.readCollection(tid).plannedMode === 'AGENT', `PLAN alte Fassung abgewiesen (${code(stale)})`);
+  const altOk = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: tid, customerId: 'cust-2', expectedRevision: trev(tid) });
+  ok(altOk.kind === 'ok' && near(n('SELECT gross_amount FROM invoices WHERE id = ?', [String(val(altOk).invoiceId)]), 190)
+    && n('SELECT COUNT(*) FROM agent_share_movements') === 0,
+    `PLAN „Agent collected" vorgemerkt: alter Rumpf rechnet wie bisher ab (190, kein Anteil) (${code(altOk)})`);
+  const nach = await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: tid, expectedRevision: trev(tid), deductVat: false, deductCardFees: false, collectionPlan: 'CUSTOMER' });
+  ok(nach.kind === 'rejected' && share.readCollection(tid).plannedMode === 'AGENT', `PLAN nach der Rechnung nicht mehr änderbar (${code(nach)})`);
+
+  // E) Vormerkung beim Verkauf (mark_sold) setzen und wieder lösen; „I collected" setzt sie, Undo lässt sie stehen.
+  const w = await welt({ convert: false, fresh: false, productId: 'p2' });
+  ok(share.readCollection(w.tid).plannedMode === null && n('SELECT COUNT(*) FROM agent_transfer_collection WHERE transfer_id = ?', [w.tid]) === 0,
+    'LEGACY ohne Vormerkung und Abzüge: keine Zeile, wie bisher');
+  must(await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: w.tid, expectedRevision: trev(w.tid), deductVat: false, deductCardFees: false, collectionPlan: 'CUSTOMER' }), 'plan-c');
+  useAgentStore.getState().loadTransfers();
+  ok(useAgentStore.getState().getTransfer(w.tid)?.collectionPlan === 'CUSTOMER', 'PLAN reist mit dem Transfer (Store/PC2-Lesen)');
+  must(await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: w.tid, expectedRevision: trev(w.tid), deductVat: false, deductCardFees: false, collectionPlan: null }), 'plan-null');
+  ok(share.readCollection(w.tid).plannedMode === null, 'PLAN wieder „Not set"');
+  must(await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: w.tid, expectedRevision: trev(w.tid), deductVat: true, deductCardFees: false }), 'flags-only');
+  ok(share.readCollection(w.tid).plannedMode === null && share.readCollection(w.tid).deductVat, 'PLAN Abzüge ohne Schlüssel collectionPlan: Vormerkung unverändert');
+  must(await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: w.tid, customerId: 'cust-1', expectedRevision: trev(w.tid), collection: 'CUSTOMER', deductVat: true }), 'conv-c');
+  ok(share.readCollection(w.tid).plannedMode === 'CUSTOMER' && share.readCollection(w.tid).mode === 'CUSTOMER', 'PLAN „I collected" abgerechnet ⇒ vorgemerkt CUSTOMER');
+  imHaus(() => house.undoTransferConversionInHouse(w.tid, 'branch-main'));
+  reload();
+  ok(share.readCollection(w.tid).mode === 'AGENT' && share.readCollection(w.tid).plannedMode === 'CUSTOMER',
+    'PLAN nach Undo Convert bleibt „I collected" vorgemerkt (alter PC2 weiter geschützt)');
+  const altUndo = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: w.tid, customerId: 'cust-2', expectedRevision: trev(w.tid) });
+  ok(code(altUndo) === 'TRANSFER_COLLECTION_CHOICE_REQUIRED', `PLAN nach Undo: alter PC2 weiter abgewiesen (${code(altUndo)})`);
+
+  // F) Verkauf mit Vormerkung (mark_sold) über den PC2-Befehl.
+  seedProduct('p3', 130, 'MARGIN');
+  const c3 = must(await cmdS.runTransferCreate(deps(), identity('transfers.create'), {
+    customerId: 'cust-2', productId: 'p3', agentPrice: 130, settlementModel: 'split', excessSplitPct: 50,
+  }), 'p3');
+  const t3 = String(c3.transferId);
+  must(await fin.runMarkSold(deps(), identity('transfers.mark_sold'),
+    { transferId: t3, salePrice: 250, expectedRevision: trev(t3), deductVat: false, deductCardFees: false, collectionPlan: 'CUSTOMER' }), 'sold-plan');
+  ok(share.readCollection(t3).plannedMode === 'CUSTOMER', 'PLAN beim Verkauf gesetzt');
+
+  // G) Rümpfe mit unbekannter Vormerkung: Nein.
+  ok(wirft(() => cmdS.parseTransferCreate({ customerId: 'c', productId: 'p', agentPrice: 1, collectionPlan: 'X' })) !== ''
+    && wirft(() => fin.parseMarkSold({ transferId: 't', salePrice: 1, expectedRevision: 1, collectionPlan: 'X' })) !== ''
+    && wirft(() => shareCmd.parseSetCollection({ transferId: 't', expectedRevision: 1, deductVat: false, deductCardFees: false, collectionPlan: 'X' })) !== '',
+    'PAYLOAD unbekannte Vormerkung abgewiesen');
+  ok(realMigrations().some((m) => /ALTER TABLE agent_transfer_collection ADD COLUMN planned_mode TEXT/.test(m)),
+    'SCHEMA planned_mode additiv (ALTER, bestehende Zeilen NULL = wie bisher)');
+}
+
 // ── 11) Registry, Rechte, Rust, Doku-Anker ────────────────────────────────
 {
   ok(registry.ALLOWED_MUTATIONS.includes('transfers.set_collection') && registry.ALLOWED_MUTATIONS.includes('agents.share_movement'),

@@ -4010,7 +4010,7 @@ Zwei neue benannte Fernbuchungen mit derselben Hausfolge wie am Primary (`core/a
 | `transfers.set_collection` | Abzüge Deduct VAT / Deduct card fees am Transfer; bei einer „I collected"-Rechnung Neuberechnung (nur Differenz) | wie die Agentenseite (ohne `usePermission`) |
 | `agents.share_movement` | Pay agent share, Rückzahlung, manuelle Verrechnung (mit Agent-collected-Forderung oder — bei Rückforderung — mit offenem Anteil, `offset_reclaim`), Storno mit Grund | dito |
 
-`transfers.create`, `transfers.mark_sold` und `transfers.convert_to_invoice` nehmen optionale Felder an: `deductVat`, `deductCardFees` und `collection: 'CUSTOMER'`. Ein alter PC2 schickt sie nicht und bleibt damit bei „Agent collected".
+`transfers.create`, `transfers.mark_sold` und `transfers.convert_to_invoice` nehmen optionale Felder an: `deductVat`, `deductCardFees`, `collectionPlan` (Vormerkung, auch in `transfers.set_collection`) und `collection: 'CUSTOMER'`. Ein alter PC2 schickt sie nicht: ohne Vormerkung und Abzüge bleibt er bei „Agent collected"; einen für „I collected" vorgemerkten Transfer weist der Primary ohne ausdrückliche Wahl ab (`TRANSFER_COLLECTION_CHOICE_REQUIRED`, Agentenabrechnung `I_COLLECTED_PLANNED`), nichts geändert.
 
 Beweise: `test/agent-share/i-collected.test.ts`, `test/e2e/agent-i-collected.e2e.mjs`.
 

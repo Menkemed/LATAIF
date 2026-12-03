@@ -3,7 +3,7 @@
 Kanonische Beschreibung. Code: `src/core/agents/agent-share.ts` (Kern), `agent-share-house.ts` (Hausfolgen Primary/PC2),
 `src/core/bridge/agent-share-commands.ts` (Fernbefehle), UI `src/components/agents/AgentSharePanel.tsx`,
 `AgentCollectionFields.tsx`, Statement `src/core/pdf/agent-settlement-statement.ts`.
-Beweise: `test/agent-share/i-collected.test.ts` (Verhalten, 180 Prüfungen), `test/e2e/agent-i-collected.e2e.mjs` (Primary + PC2).
+Beweise: `test/agent-share/i-collected.test.ts` (Verhalten, 201 Prüfungen), `test/e2e/agent-i-collected.e2e.mjs` (Primary + PC2).
 
 ## 1. Abgrenzung
 
@@ -85,14 +85,25 @@ Full:   kein Agentenanteil (bestehende Regel)
 - Neue Fernbefehle (Rust `REMOTE_OPS`, Registry 137 Buchungen / 225 Rust):
   `transfers.set_collection` (Abzüge am Transfer) und `agents.share_movement` (pay, repay, offset, offset_reclaim, reverse).
   Beide laufen über einen dauerhaften Befehlsnachweis, eine Wiederholung derselben Kennung bucht nichts doppelt.
-- Bestehende Befehle mit optionalen Feldern: `transfers.create` / `transfers.mark_sold` (`deductVat`, `deductCardFees`),
+- Bestehende Befehle mit optionalen Feldern: `transfers.create` / `transfers.mark_sold` (`deductVat`, `deductCardFees`,
+  `collectionPlan`), `transfers.set_collection` (dazu `collectionPlan`, auch `null`),
   `transfers.convert_to_invoice` (`collection: 'CUSTOMER'` + Abzüge, nur zusammen erlaubt).
-- **Alter PC2:** schickt keine dieser Felder. Ohne Abzüge am Transfer bleibt das „Agent collected" wie bisher.
-  Sind am Transfer Abzüge gewählt (bei New Transfer, Sold oder im Panel), ist er für „I collected" vorgesehen: der Primary
-  weist dann einen Convert- oder Sammelrechnungs-Rumpf OHNE ausdrückliche Wahl ab (`TRANSFER_COLLECTION_CHOICE_REQUIRED`,
-  nichts geändert). Ein aktueller PC2 schickt in diesem Fall `collection: 'AGENT'` (bewusst gewählt); ohne Abzüge bleibt
-  sein Rumpf exakt wie bisher. Grenze: ein Transfer ohne Abzüge trägt vor „Create Invoice" kein Merkmal „I collected" —
-  am alten PC2 ist „Create Invoice" dort wie bisher „Agent collected".
+- **Vormerkung der Abrechnungsart** (Finalisierung 03.12.2026): Spalte `agent_transfer_collection.planned_mode`
+  (`AGENT` | `CUSTOMER` | NULL, additiv per ALTER; bestehende Transfers NULL = wie bisher). Unabhängig von den Abzügen.
+  Wählbar bei „New Transfer", „Sold" und im Panel des Transfers („Who will collect from the buyer? (planned)": Not set /
+  Agent collected / I collected from customer), am Primary und am aktuellen PC2; änderbar bis „Create Invoice"
+  (danach `TRANSFER_ALREADY_INVOICED`), jede Änderung mit Audit (`collection_plan`) und neuer Fassung. „Create Invoice"
+  ist mit der Vormerkung vorbelegt (änderbar). Eine „I collected"-Rechnung setzt die Vormerkung auf CUSTOMER; Undo Convert
+  lässt sie stehen.
+- **Für „I collected" vorgemerkt** heißt: `planned_mode = CUSTOMER` — oder ohne Vormerkung Abzüge gewählt. Eine
+  Vormerkung „Agent collected" gewinnt gegen die Abzüge.
+- **Alter PC2:** schickt keine dieser Felder. Ein nicht vorgemerkter Transfer ohne Abzüge bleibt „Agent collected" wie
+  bisher. Ein für „I collected" vorgemerkter Transfer ist am Primary geschützt — auch ohne Abzüge:
+  - Convert- oder Sammelrechnungs-Rumpf OHNE ausdrückliche Wahl: Nein (`TRANSFER_COLLECTION_CHOICE_REQUIRED`);
+  - Agentenabrechnung (`transfers.mark_settled`, auch am Primary selbst): Nein (`I_COLLECTED_PLANNED`);
+  jeweils nichts geändert. Ein aktueller PC2 schickt in diesem Fall `collection: 'AGENT'` (bewusst gewählt); ohne
+  Vormerkung und Abzüge bleibt sein Rumpf exakt wie bisher. Soll der Agent doch kassieren: Vormerkung im Panel auf
+  „Agent collected" stellen — dann rechnet auch der alte PC2 wie bisher ab.
 
 ## 7. Referenzfall TRF-2026-00030
 

@@ -199,7 +199,7 @@ function convertICollected(transfer: AgentTransfer, customerId: string, flags: {
   if (hasLedgerEntries('AGENT_TRANSFER_SOLD', transferId) && !hasReversalFor('AGENT_TRANSFER_SOLD', transferId)) {
     postAgentTransferSoldReversed(transferId);
   }
-  writeCollection(transferId, { mode: 'CUSTOMER', deductVat: flags.deductVat, deductCardFees: flags.deductCardFees, invoiceId: invoice.id });
+  writeCollection(transferId, { mode: 'CUSTOMER', deductVat: flags.deductVat, deductCardFees: flags.deductCardFees, invoiceId: invoice.id, plannedMode: 'CUSTOMER' });
   // Die Agentenschuld entsteht JETZT, mit der Rechnung — unabhängig von Kundenzahlungen.
   reconcileAgentShare(transferId);
   useCustomerStore.getState().loadCustomers();
@@ -230,14 +230,14 @@ interface AgentStore {
   createTransfer: (data: Partial<AgentTransfer>) => AgentTransfer;
   updateTransfer: (id: string, data: Partial<AgentTransfer>) => void;
   /** v0.8.121 — `flags`: die Abzüge für „I collected" beim Verkauf festlegen (übernimmt sie später „Create Invoice"). */
-  markTransferSold: (id: string, actualPrice: number, buyerInfo?: string, acknowledgeBelowPrice?: boolean, flags?: { deductVat: boolean; deductCardFees: boolean }) => void;
+  markTransferSold: (id: string, actualPrice: number, buyerInfo?: string, acknowledgeBelowPrice?: boolean, flags?: { deductVat: boolean; deductCardFees: boolean; plan?: 'AGENT' | 'CUSTOMER' | null }) => void;
   // Vereinfachtes Approval-Flow (User-Spec): vom Customer ausgehend einen
   // Agent-Account finden oder anlegen. Im neuen Flow ist "Approval" =
   // automatisch erzeugter Account pro Customer beim ersten Transfer.
   findOrCreateAgentForCustomer: (customerId: string) => Agent;
   // Zentrale Transfer-Erzeugung aus Customer-Sicht: legt bei Bedarf den Agent
   // an, dann den Transfer (ohne Commission). Nutzt unter der Haube createTransfer.
-  createTransferForCustomer: (data: { customerId: string; productId: string; ourPrice: number; returnBy?: string; transferredAt?: string; notes?: string; staffId?: string; settlementModel?: 'full' | 'split'; excessSplitPct?: number; deductVat?: boolean; deductCardFees?: boolean }) => AgentTransfer;
+  createTransferForCustomer: (data: { customerId: string; productId: string; ourPrice: number; returnBy?: string; transferredAt?: string; notes?: string; staffId?: string; settlementModel?: 'full' | 'split'; excessSplitPct?: number; deductVat?: boolean; deductCardFees?: boolean; collectionPlan?: 'AGENT' | 'CUSTOMER' }) => AgentTransfer;
   markTransferReturned: (id: string) => void;
   // Plan §Agent §4: Teilzahlungen. Wenn amount < settlementAmount → status='partial'.
   markTransferSettled: (id: string, amount?: number, method?: 'cash' | 'bank') => void;
@@ -555,7 +555,12 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     trackProductRow(transfer.productId);   // LAN-Sync Phase 1b
     db.run('UPDATE agent_transfers SET stock_lot_id = ?, stock_taken = 1 WHERE id = ?', [heldLot ? String(heldLot.id) : null, id]);
     trackChange('agent_transfers', id, 'update', {});
-    if (flags) writeCollection(id, { deductVat: flags.deductVat === true, deductCardFees: flags.deductCardFees === true });
+    if (flags) {
+      writeCollection(id, {
+        deductVat: flags.deductVat === true, deductCardFees: flags.deductCardFees === true,
+        ...(flags.plan !== undefined ? { plannedMode: flags.plan } : {}),
+      });
+    }
     saveDatabase();
 
     // ZIEL.md §3a — Sold-Forderung ans zentrale Ledger.
@@ -625,9 +630,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     const t = get().getTransfer(id);
     if (!t) return;
     // v0.8.121 — bei „I collected from customer" zahlt der KUNDE die Rechnung; der Agent schuldet uns nichts.
-    if (readCollection(id).mode === 'CUSTOMER') {
+    const col = readCollection(id);
+    if (col.mode === 'CUSTOMER') {
       throw new AgentShareRejected('I_COLLECTED_NO_AGENT_SETTLEMENT',
         'this transfer was invoiced as "I collected from customer" — the customer pays the invoice, the agent owes us nothing. Pay the agent share instead.');
+    }
+    // Vorgemerkt „I collected" ⇒ der Agent hat nicht kassiert; keine Agentenabrechnung (auch nicht von einem alten PC2).
+    if (col.plannedMode === 'CUSTOMER') {
+      throw new AgentShareRejected('I_COLLECTED_PLANNED',
+        'this transfer is marked "I collected from customer" — the agent did not collect. Change it to "Agent collected" first. Nothing was changed.');
     }
     // CONSIGNMENT-AGENT — ein (Alt-)Agentenverkauf von Kommissionsware wird nicht abgerechnet (kein Geld, keine Buchung).
     assertNotConsignmentAgentSale(t.productId, 'settled');
@@ -1099,7 +1110,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     });
   },
 
-  createTransferForCustomer: ({ customerId, productId, ourPrice, returnBy, transferredAt, notes, staffId, settlementModel, excessSplitPct, deductVat, deductCardFees }) => {
+  createTransferForCustomer: ({ customerId, productId, ourPrice, returnBy, transferredAt, notes, staffId, settlementModel, excessSplitPct, deductVat, deductCardFees, collectionPlan }) => {
     const agent = get().findOrCreateAgentForCustomer(customerId);
     const created = get().createTransfer({
       agentId: agent.id,
@@ -1117,9 +1128,12 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       commissionRate: 0,
       commissionValue: 0,
     });
-    // v0.8.121 — die Abzüge für einen späteren „I collected"-Verkauf (Standard aus: dann keine Zeile).
-    if (deductVat === true || deductCardFees === true) {
-      writeCollection(created.id, { deductVat: deductVat === true, deductCardFees: deductCardFees === true });
+    // v0.8.121 — die Abzüge und die Vormerkung der Abrechnungsart (Standard: nichts gewählt ⇒ keine Zeile, wie bisher).
+    if (deductVat === true || deductCardFees === true || collectionPlan) {
+      writeCollection(created.id, {
+        deductVat: deductVat === true, deductCardFees: deductCardFees === true,
+        ...(collectionPlan ? { plannedMode: collectionPlan } : {}),
+      });
     }
     return created;
   },
@@ -1249,6 +1263,7 @@ export function loadAgentTransfersFor(ctx: BusinessReadContext): { transfers: Ag
     t.collectionMode = col.mode;
     t.deductVat = col.deductVat;
     t.deductCardFees = col.deductCardFees;
+    if (col.plannedMode) t.collectionPlan = col.plannedMode;
     const list = byTransfer.get(t.id);
     if (col.mode === 'CUSTOMER' || list) t.agentShare = shareStateOf(list ?? []);
     const off = offsets.get(t.id);
