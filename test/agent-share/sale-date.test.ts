@@ -337,8 +337,25 @@ const liveDays = (mod: string, id: string): string[] => DB.exec(
   setOpeningCutoffForTest('2026-11-30');
   ok(wirft(() => correct(w.tid, DAY)) === 'CORRECTION_BEFORE_OPENING_CUTOFF' && unver(), 'NEIN vor dem Buchungsstichtag');
   setOpeningCutoffForTest(null);
+  // Gemeldetes Quartal (Q4/2026): weder Gegenbuchung noch Neubuchung darin.
+  DB.run(`INSERT INTO vat_filings (id, branch_id, year, quarter, filed_at, filed_by, invoice_count, snapshot_json, created_at)
+    VALUES ('vf-sd', 'branch-main', 2026, 4, ?, 'user-test', 0, '{}', ?)`, [new Date().toISOString(), new Date().toISOString()]);
+  ok(wirft(() => correct(w.tid, '2026-11-27')) === 'VAT_PERIOD_FILED' && unver(), 'NEIN Quartal Q4/2026 gemeldet');
+  DB.run(`DELETE FROM vat_filings WHERE id = 'vf-sd'`);
   imHaus(() => share.payAgentShare({ transferId: w.tid, amount: 10, method: 'cash', date: TODAY }));
   ok(wirft(() => correct(w.tid, DAY)) === 'SALE_DATE_SHARE_SETTLED', 'NEIN Agentenanteil schon (teil)ausgezahlt');
+  // Alter Tag (Gegenbuchung) vor dem Stichtag, neuer Tag danach: ebenfalls Nein — alte Buchungen bleiben unberührt.
+  {
+    const a = await welt();
+    imHaus(() => correct(a.tid, DAY));
+    reload();
+    const altTag = s('SELECT substr(issued_at,1,10) FROM invoices WHERE id = ?', [a.invId]);
+    const vorA = n('SELECT COUNT(*) FROM ledger_entries');
+    setOpeningCutoffForTest('2026-11-27');
+    ok(altTag === DAY && wirft(() => correct(a.tid, '2026-11-28')) === 'CORRECTION_BEFORE_OPENING_CUTOFF' && n('SELECT COUNT(*) FROM ledger_entries') === vorA,
+      `NEIN alter Buchungstag (${altTag}) vor dem Stichtag, auch wenn der neue Tag danach liegt`);
+    setOpeningCutoffForTest(null);
+  }
 
   const t = await welt({ convert: false, fresh: true });
   imHaus(() => useAgentStore.getState().markTransferSettled(t.tid, 50, 'cash'));
@@ -395,6 +412,20 @@ const liveDays = (mod: string, id: string): string[] => DB.exec(
   ok(share.shareMovements({ transferId: tid }).every((m) => m.occurredAt.slice(0, 10) === DAY) && near(balBis('AGENT_COMMISSION', '2026-11-30'), 60),
     'CONVERT Agentenanteil 60 am 26.11.');
   ok(near(bal('ACCOUNTS_RECEIVABLE', 'cust-2'), 0) && near(bal('COGS'), 130) && balanced(), 'CONVERT Agent 0, Wareneinsatz einmal, ausgeglichen');
+  // Die Verkaufsforderung an den Agenten wird AM RECHNUNGSTAG zurückgenommen (nicht heute) — November ohne doppelten Erlös.
+  const revTag = DB.exec(`SELECT DISTINCT substr(occurred_at,1,10) FROM ledger_entries WHERE source_module = 'AGENT_TRANSFER_SOLD' AND source_id = '${tid}' AND reverses_entry_id IS NOT NULL`)[0]?.values.map((v) => String(v[0])) ?? [];
+  ok(JSON.stringify(revTag) === JSON.stringify([DAY]) && near(balBis('ACCOUNTS_RECEIVABLE', '2026-11-30', 'cust-2'), 0),
+    `CONVERT Rücknahme der Agentenforderung am Rechnungstag (${JSON.stringify(revTag)}), Ende November Agent 0`);
+  // Dasselbe für „Agent collected" (Rechnung an den Agenten).
+  seedProduct('p4', 130, 'MARGIN');
+  const c4 = must(await cmdS.runTransferCreate(deps(), identity('transfers.create'), { customerId: 'cust-2', productId: 'p4', agentPrice: 130, transferredAt: '2026-11-20' }), 't4');
+  const t4 = String(c4.transferId);
+  must(await fin.runMarkSold(deps(), identity('transfers.mark_sold'), { transferId: t4, salePrice: 200, expectedRevision: trev(t4), soldDate: '2026-11-24' }), 'sold4');
+  const conv4 = must(await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'), { transferId: t4, customerId: 'cust-2', expectedRevision: trev(t4), invoiceDate: DAY }), 'conv4');
+  reload();
+  const rev4 = DB.exec(`SELECT DISTINCT substr(occurred_at,1,10) FROM ledger_entries WHERE source_module = 'AGENT_TRANSFER_SOLD' AND source_id = '${t4}' AND reverses_entry_id IS NOT NULL`)[0]?.values.map((v) => String(v[0])) ?? [];
+  ok(s('SELECT issued_at FROM invoices WHERE id = ?', [String(conv4.invoiceId)]) === `${DAY}T00:00:00.000Z` && JSON.stringify(rev4) === JSON.stringify([DAY]) && balanced(),
+    `AGENT-COLLECTED Rechnung 26.11., Rücknahme der Verkaufsforderung am 26.11. (${JSON.stringify(rev4)})`);
 
   // Alter PC2-Rumpf (ohne Datum): heute, wie bisher.
   seedProduct('p2', 130, 'MARGIN');

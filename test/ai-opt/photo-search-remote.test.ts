@@ -74,7 +74,7 @@ const netz = (a = actor()) => async (op: string, input: Record<string, unknown>)
   ok(REG.knownCommands().includes('products.by_photo.get') && PERM.isOperationCovered('products.by_photo.get') && PERM.permissionForOp('products.by_photo.get') === null,
     '1 registriert, Rechte bedacht (wie am Primary-Bildschirm ohne eigenes Recht)');
   const rust = readFileSync(join(repo, 'src-tauri/src/bridge.rs'), 'utf8');
-  ok(/pub const OP_PRODUCTS_BY_PHOTO_GET: &str = "products\.by_photo\.get";/.test(rust) && /OP_PRODUCT_MODELS_MERGE_PHOTOS,\s*\/\/[^\n]*\n\s*OP_PRODUCTS_BY_PHOTO_GET,\s*\];/.test(rust), '1 Rust lässt genau diesen Namen durch (am Listenende)');
+  ok(/pub const OP_PRODUCTS_BY_PHOTO_GET: &str = "products\.by_photo\.get";/.test(rust) && /\n\s*OP_PRODUCTS_BY_PHOTO_GET,\s*\];/.test(rust) && (rust.match(/^\s*OP_PRODUCTS_BY_PHOTO_GET,\s*$/gm) || []).length === 1 /* v0.8.121: transfers.set_collection/agents.share_movement stehen davor */, '1 Rust lässt genau diesen Namen durch (am Listenende)');
   ok('products.by_photo.get'.endsWith('.get'), '1 eine Auskunft (.get): keine Buchung, kein durabler Nachweis, im Wartungsmodus erlaubt');
 }
 // 2 Ende-zu-Ende über das „Netz": KI nur am Primary, zurück nur IDs/Ähnlichkeit/verkauft, Filiale aus dem Token

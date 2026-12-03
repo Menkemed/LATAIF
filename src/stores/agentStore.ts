@@ -199,7 +199,7 @@ function convertICollected(transfer: AgentTransfer, customerId: string, flags: {
   useAgentStore.getState().updateTransfer(transferId, { invoiceId: invoice.id });
   // Die Forderung an den Agenten aus dem Verkauf gibt es nicht mehr — der Kunde schuldet uns jetzt die Rechnung.
   if (hasLedgerEntries('AGENT_TRANSFER_SOLD', transferId) && !hasReversalFor('AGENT_TRANSFER_SOLD', transferId)) {
-    postAgentTransferSoldReversed(transferId);
+    postAgentTransferSoldReversed(transferId, invoiceDate ? saleReversalAt(String(invoice.issuedAt ?? ""), transferId) : undefined);
   }
   writeCollection(transferId, { mode: 'CUSTOMER', deductVat: flags.deductVat, deductCardFees: flags.deductCardFees, invoiceId: invoice.id, plannedMode: 'CUSTOMER' });
   // Die Agentenschuld entsteht mit der Rechnung (an ihrem Tag) — unabhängig von Kundenzahlungen.
@@ -207,6 +207,15 @@ function convertICollected(transfer: AgentTransfer, customerId: string, flags: {
   useCustomerStore.getState().loadCustomers();
   eventBus.emit('agent_transfer.invoice_created', 'agent_transfer', transferId, { invoiceId: invoice.id, collection: 'CUSTOMER' });
   return invoice;
+}
+
+/**
+ * v0.8.122 — mit gewähltem Rechnungsdatum wird die Verkaufsforderung an den Agenten AM RECHNUNGSTAG zurückgenommen (nicht
+ * heute), sonst stünden Verkaufs- und Rechnungserlös bis heute doppelt in der früheren Periode. Nie vor dem Verkaufszeitpunkt.
+ */
+function saleReversalAt(issuedAt: string, transferId: string): string {
+  const sold = String(query('SELECT sold_at FROM agent_transfers WHERE id = ?', [transferId])[0]?.sold_at ?? '');
+  return sold && sold > issuedAt ? sold : issuedAt;
 }
 
 /**
@@ -934,7 +943,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     safePost(`postAgentTransferSoldReversed(${transferId}) [convert]`, () => {
       if (!hasLedgerEntries('AGENT_TRANSFER_SOLD', transferId)) return;
       if (hasReversalFor('AGENT_TRANSFER_SOLD', transferId)) return;
-      postAgentTransferSoldReversed(transferId);
+      postAgentTransferSoldReversed(transferId, opts?.invoiceDate ? saleReversalAt(String(invoice.issuedAt ?? ""), transferId) : undefined);
     });
 
     // Plan §Agent §Settle+Invoice: bestehende Settle-Payments in die neue
