@@ -75,6 +75,7 @@ const EINGEORDNET: Record<string, { beim: 'handlung' | 'maschine'; grund: string
   'pages/watches/WatchList.tsx:getStockAggregates': { beim: 'handlung', grund: 'Ausfuhr nach Excel' },
   'pages/watches/WatchList.tsx:resolvePrimaryImageForExport': { beim: 'handlung', grund: 'Ausfuhr nach Excel' },
   'pages/agents/approval-excel.ts:resolvePrimaryImageForExport': { beim: 'handlung', grund: 'Approval-Druck: Produktbilder erst auf Klick „Print"' },
+  'pages/repairs/repair-excel.ts:resolvePrimaryImageForExport': { beim: 'handlung', grund: 'Repair List „Export Excel": Artikelbild erst auf Klick, nur am Primary (PC2 holt es über products.get / /api/media)' },
 };
 
 const dateien: string[] = [];
