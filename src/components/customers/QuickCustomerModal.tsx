@@ -11,6 +11,7 @@ import { useCustomerStore } from '@/stores/customerStore';
 import { useSharedWrite, fehlertext } from '@/core/data/shared-write';
 import { createPayload, CUSTOMER_EDITABLE } from '@/core/data/write-payloads';
 import { WriteError } from '@/components/shared/WriteError';
+import { customerCreateNameIssue } from '@/core/customers/customer-name';
 
 interface Props {
   open: boolean;
@@ -48,8 +49,10 @@ export function QuickCustomerModal({ open, onClose, onCreated }: Props) {
   }, [firstName, lastName, phone, whatsapp, customers]);
 
   async function handleSave() {
-    if (!firstName.trim() && !lastName.trim()) {
-      alert('Please enter at least a first or last name.');
+    // Namensregel wie New Client und PC2 (customer-name.ts): Vorname Pflicht, Nachname optional.
+    const nameIssue = customerCreateNameIssue({ firstName });
+    if (nameIssue) {
+      setFehler(nameIssue);
       return;
     }
     setFehler('');
@@ -89,7 +92,7 @@ export function QuickCustomerModal({ open, onClose, onCreated }: Props) {
           />
         )}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-          <Input label="FIRST NAME" value={firstName} onChange={e => setFirstName(e.target.value)} autoFocus />
+          <Input required label="FIRST NAME" value={firstName} onChange={e => setFirstName(e.target.value)} autoFocus />
           <Input label="LAST NAME" value={lastName} onChange={e => setLastName(e.target.value)} />
         </div>
         <div>

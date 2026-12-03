@@ -45,7 +45,7 @@ import { saveCustomerUpdate } from '@/core/customers/customer-save';
 import { intentOf } from '@/core/identity/identity-save';
 import { productDisplayLines } from '@/core/products/display-name';
 import { LinkSupplierClientModal, UnlinkSupplierClientModal } from '@/components/suppliers/LinkSupplierClientModal';
-import { customerFullName } from '@/core/customers/customer-name';
+import { customerFullName, customerUpdateNameIssue, CUSTOMER_FIRST_NAME_REQUIRED } from '@/core/customers/customer-name';
 
 function fmtDate(iso?: string | null): string {
   if (!iso) return '\u2014';
@@ -234,7 +234,9 @@ export function CustomerDetail() {
     // Die Verengung von oben gilt in einer inneren Funktion nicht — der Kunde wird hier erneut geprüft.
     if (!id || !customer) return;
     const errs: Record<string, string> = {};
-    if (!form.firstName?.trim()) errs.firstName = 'Required';
+    // Namensregel (customer-name.ts): ein vorhandener Vorname bleibt Pflicht; ein Altkunde ohne Vornamen bleibt so speicherbar.
+    const nameIssue = customerUpdateNameIssue(customer, { firstName: form.firstName ?? '', lastName: form.lastName ?? '' });
+    if (nameIssue) errs[nameIssue === CUSTOMER_FIRST_NAME_REQUIRED ? 'firstName' : 'lastName'] = 'Required';
     setEditErrors(errs);
     // OPENING BALANCES — „Save" speichert nur die Kontaktdaten; eine begonnene Eröffnungsposition wird nie mitgespeichert.
     if (Object.keys(errs).length === 0 && openingDirty && !(await window.confirm(

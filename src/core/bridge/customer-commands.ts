@@ -34,7 +34,7 @@ import {
 } from './remote-create-support';
 import { applyIdentityDocument, ingestIdentityPhoto, IdentityMediaError } from '@/core/identity/identity-media';
 import { assertCustomerVatIdentityUnchanged, VatPeriodFiled } from '@/core/tax/vat-period-lock';
-import { customerFullName } from '../customers/customer-name.ts';
+import { customerFullName, customerCreateNameIssue, customerUpdateNameIssue } from '../customers/customer-name.ts';
 
 export const OP_CUSTOMERS_CREATE = 'customers.create';
 export const OP_CUSTOMERS_UPDATE = 'customers.update';
@@ -141,15 +141,14 @@ const withoutKeys = (raw: Record<string, unknown>, keys: readonly string[]): Rec
   return out;
 };
 
-/** Anlegen: mindestens ein Name. Genau die Regel des Schnell-Anlegen-Dialogs im Haus. */
+/** Anlegen: Vorname Pflicht, Nachname optional — DIE Regel aus `customer-name.ts` (New Client, Schnellanlage). */
 export function parseCustomerCreate(raw: unknown): { fields: Record<string, unknown>; photo: CustomerIdentityPlan } {
   if (!isPlain(raw)) throw new CustomerPayloadError('payload must be an object');
   const photo = parseIdentityPlan(raw);
   if (photo.remove) throw new CustomerPayloadError('a new customer has nothing to remove');
   const fields = parseCustomerFields(withoutKeys(raw, PHOTO_KEYS));
-  const first = String(fields.firstName ?? '').trim();
-  const last = String(fields.lastName ?? '').trim();
-  if (!first && !last) throw new CustomerPayloadError('a customer needs at least a first or last name');
+  const issue = customerCreateNameIssue(fields);
+  if (issue) throw new CustomerPayloadError(issue);
   return { fields, photo };
 }
 
@@ -268,6 +267,9 @@ export async function runCustomerUpdate(
     // Das ist ein Urteil der Domäne über DIESE Anfrage und wird deshalb eingefroren.
     const rows = query('SELECT id, first_name, last_name FROM customers WHERE id = ?', [id]);
     if (rows.length === 0) throw new CommandRejected('CUSTOMER_NOT_FOUND', 'no such customer');
+    // Namensregel wie am Primary (customer-name.ts): einen vorhandenen Vornamen leert niemand; ein Altkunde ohne Vornamen bleibt speicherbar.
+    const nameIssue = customerUpdateNameIssue({ firstName: rows[0].first_name, lastName: rows[0].last_name }, fields);
+    if (nameIssue) throw new CommandRejected('CUSTOMER_NAME_REQUIRED', nameIssue);
     if (expectedRevision !== undefined) assertRevision('customers', id, expectedRevision, 'CUSTOMER_NOT_FOUND');
     // VAT-PERIOD-LOCK — dieselbe Regel wie am Primary, vor jedem Schreiben; ein Nein ist endgültig.
     try { assertCustomerVatIdentityUnchanged(id, fields); } catch (e) {

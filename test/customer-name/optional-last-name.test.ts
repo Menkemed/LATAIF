@@ -173,7 +173,7 @@ const { customerFullName } = await import('../../src/core/customers/customer-nam
 
   // Ganz ohne Namen bleibt die Bridge-Regel: abgelehnt.
   try { parseCustomerCreate({ phone: '+973 2' }); threw = ''; } catch (e) { threw = String(e); }
-  ok(threw.includes('at least a first or last name'), 'PARSE ganz ohne Namen weiter abgelehnt');
+  ok(threw.includes('First name is required'), 'PARSE ganz ohne Namen weiter abgelehnt');
 }
 
 // ── 3) Primary-Weg (Store direkt) ──────────────────────────────────────────
@@ -195,7 +195,53 @@ const { customerFullName } = await import('../../src/core/customers/customer-nam
   const detail = src('src/pages/customers/CustomerDetail.tsx');
   ok(!/errs\.lastName = 'Required'/.test(detail) && !/required label="LAST NAME/.test(detail),
     'PIN Kunden-Edit: Nachname nicht mehr Pflicht');
-  ok(/errs\.firstName = 'Required'/.test(detail), 'PIN Kunden-Edit: Vorname bleibt Pflicht');
+  ok(/customerUpdateNameIssue\(customer, \{ firstName: form\.firstName/.test(detail), 'PIN Kunden-Edit: Vorname bleibt Pflicht (gemeinsame Regel)');
+}
+
+// ── 5) EINE Namensregel: New Client, Edit, Schnellanlage, PC2 create/update ──
+{
+  const { customerCreateNameIssue, customerUpdateNameIssue, CUSTOMER_FIRST_NAME_REQUIRED, CUSTOMER_NAME_REQUIRED } =
+    await import('../../src/core/customers/customer-name.ts');
+  // Regel selbst
+  ok(customerCreateNameIssue({ firstName: 'Ahmed' }) === null, 'REGEL Anlegen mit Vorname ok');
+  ok(customerCreateNameIssue({ firstName: '  ' }) === CUSTOMER_FIRST_NAME_REQUIRED, 'REGEL Anlegen ohne Vorname abgelehnt');
+  ok(customerCreateNameIssue({}) === CUSTOMER_FIRST_NAME_REQUIRED, 'REGEL Anlegen nur mit Nachname abgelehnt');
+  ok(customerUpdateNameIssue({ firstName: 'Ahmed', lastName: 'A' }, { lastName: '' }) === null, 'REGEL Ändern: Nachname leeren ok');
+  ok(customerUpdateNameIssue({ firstName: 'Ahmed', lastName: 'A' }, { firstName: '' }) === CUSTOMER_FIRST_NAME_REQUIRED, 'REGEL Ändern: vorhandenen Vornamen leeren abgelehnt');
+  ok(customerUpdateNameIssue({ firstName: '', lastName: 'Hassan' }, { firstName: '', lastName: 'Hassan', phone: '1' } as never) === null, 'REGEL Altkunde ohne Vornamen bleibt speicherbar');
+  ok(customerUpdateNameIssue({ firstName: '', lastName: 'Hassan' }, { phone: '1' } as never) === null, 'REGEL Altkunde: anderes Feld ändern ok');
+  ok(customerUpdateNameIssue({ firstName: '', lastName: 'Hassan' }, { lastName: '' }) === CUSTOMER_NAME_REQUIRED, 'REGEL Altkunde: letzten Namen leeren abgelehnt');
+  ok(customerUpdateNameIssue({ firstName: '', lastName: 'Hassan' }, { firstName: 'Ali' }) === null, 'REGEL Altkunde: Vornamen nachtragen ok');
+
+  // PC2: Anlegen nur mit Nachname → abgelehnt; Altkunde ohne Vornamen über customers.update
+  let threw = '';
+  try { parseCustomerCreate({ lastName: 'Hassan' }); } catch (e) { threw = String(e); }
+  ok(threw.includes('First name is required'), `PC2 create nur Nachname abgelehnt (${threw})`);
+  resetDurabilityStateForTest();
+  resetTransactionHealthForTest();
+  const db = freshDb();
+  installWriteGuard(db as never);
+  const { deps: d } = deps(db);
+  db.run("INSERT INTO customers (id, branch_id, first_name, last_name, created_at, updated_at) VALUES ('alt-1', 'branch-main', '', 'Hassan', '2026-01-01', '2026-01-01')");
+  const vorher = one(db, "SELECT first_name || '|' || last_name FROM customers WHERE id = 'alt-1'", []);
+  const tel = await runCustomerUpdate(d, identity('21', 'customers.update', 'h21'), { id: 'alt-1', phone: '+973 9' });
+  ok(tel.kind === 'ok', `PC2 Altkunde ohne Vornamen: Telefon ändern geht (${JSON.stringify(tel)})`);
+  ok(one(db, "SELECT first_name || '|' || last_name FROM customers WHERE id = 'alt-1'", []) === vorher, 'PC2 Altkunde: Name bleibt unverändert');
+  const leeren = await runCustomerUpdate(d, identity('22', 'customers.update', 'h22'), { id: 'alt-1', lastName: '' });
+  ok(leeren.kind !== 'ok', `PC2 Altkunde: letzten Namen leeren abgelehnt (${JSON.stringify(leeren).slice(0, 160)})`);
+  const created = await runCustomerCreate(d, identity('23', 'customers.create'), { firstName: 'Mona' });
+  const cid = (created as { value: { customerId: string } }).value.customerId;
+  const vorn = await runCustomerUpdate(d, identity('24', 'customers.update', 'h24'), { id: cid, firstName: '' });
+  ok(vorn.kind !== 'ok' && one(db, 'SELECT first_name FROM customers WHERE id = ?', [cid]) === 'Mona',
+    `PC2 vorhandenen Vornamen leeren abgelehnt, Name bleibt (${JSON.stringify(vorn).slice(0, 160)})`);
+
+  // Pins: Schnellanlage und NBR
+  const quick = src('src/components/customers/QuickCustomerModal.tsx');
+  ok(/customerCreateNameIssue\(\{ firstName \}\)/.test(quick) && /<Input required label="FIRST NAME"/.test(quick),
+    'PIN Schnellanlage: gemeinsame Regel, Vorname Pflicht');
+  const nbr = src('src/core/tax/nbr-export.ts');
+  ok(/const base = `\$\{c\.firstName \?\? ''\} \$\{c\.lastName \?\? ''\}`\.trim\(\);/.test(nbr) && !/customerFullName/.test(nbr),
+    'PIN NBR-Export: alte Namensformel unverändert (gemeldete Quartale byte-gleich)');
 }
 
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — customer optional last name: ${PASS} passed, ${fails.length} failed`);

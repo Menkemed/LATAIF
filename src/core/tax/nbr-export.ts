@@ -15,7 +15,6 @@ import * as XLSX from 'xlsx';
 import type { Invoice, Customer, Product } from '@/core/models/types';
 import { productDisplayName } from '../products/display-name.ts';
 import { finalizationDate } from '../invoices/finalization-date.ts';
-import { customerFullName } from '../customers/customer-name.ts';
 
 type AOA = (string | number | null)[][];
 
@@ -50,7 +49,9 @@ function productLabel(products: Product[], productId: string, line?: { descripti
 
 function customerLabel(c: Customer | undefined): string {
   if (!c) return '';
-  const base = customerFullName(c);
+  // VAT — bewusst die ALTE Formel, Zeichen für Zeichen: gemeldete Quartale müssen byte-gleich exportieren, und
+  // `vat-period-lock.ts` (customerIdentity) vergleicht genau diese Form. Ohne Nachnamen ergibt sie schon „Vorname".
+  const base = `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim();
   return c.company ? `${base} (${c.company})` : base;
 }
 

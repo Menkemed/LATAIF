@@ -158,7 +158,7 @@ const WISH = { firstName: 'Ali', lastName: 'Hassan', phone: '+973 1234', email: 
   ] as const) {
     let threw: string | null = null;
     try { parseCustomerCreate(raw); } catch (e) { threw = String(e); }
-    ok(threw !== null && /first or last name/.test(threw), `AUTHORITY ${what}: kein Kunde (${threw})`);
+    ok(threw !== null && /First name is required/.test(threw), `AUTHORITY ${what}: kein Kunde (${threw})`);
   }
 
   for (const [what, raw] of [
