@@ -3,6 +3,7 @@ import { v4 as uuid } from 'uuid';
 import type { Invoice, InvoiceLine, InvoiceStatus, InvoiceTaxScheme, TaxScheme, PaymentMethod } from '@/core/models/types';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query, currentBranchId, currentUserId, getNextDocumentNumber } from '@/core/db/helpers';
+import { changePaymentMethodInHouse, PaymentMethodChangeRejected, type MoneyMethod } from '@/core/payments/payment-method-change';
 import { restoreOrderDepositForPayment } from '@/core/orders/order-deposit-restore';
 import { DEBT_OFFSET_METHOD, INVOICE_HAS_OFFSET, invoiceHasActiveOffsets, restoreDebtOffsetForPayment, restorePartnerOffsetForPayment, restorePurchaseOffsetForPayment, restoreStoreCreditOffsetForPayment } from '@/core/offsets/party-offset-restore';
 import { INVOICE_PURCHASE_OFFSET_METHOD } from '@/core/purchases/purchase-settled';
@@ -251,7 +252,7 @@ interface InvoiceStore {
   applyCreditToInvoice: (invoiceId: string, amount: number, note?: string, opts?: ApplyCreditOptions) => number;
   setSpecialMark: (invoiceId: string, special: boolean) => void;
   // Plan §Edit: einzelne Payments später ändern oder löschen.
-  updatePayment: (paymentId: string, invoiceId: string, data: { amount?: number; method?: string; notes?: string; receivedAt?: string }) => void;
+  updatePayment: (paymentId: string, invoiceId: string, data: { amount?: number; method?: string; notes?: string; receivedAt?: string; cardBrand?: string; reason?: string }) => void;
   deletePayment: (paymentId: string, invoiceId: string, opts?: { offsetReason?: string }) => void;
   getInvoicePayments: (invoiceId: string) => Array<{ id: string; amount: number; method: string; receivedAt: string; notes?: string }>;
   deleteInvoice: (id: string) => void;
@@ -2117,6 +2118,33 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
     const amountChanged = data.amount !== undefined && newAmount !== oldAmount;
     const methodChanged = data.method !== undefined && newMethod !== oldMethod;
     const receivedAtChanged = data.receivedAt !== undefined && newReceivedAt !== oldReceivedAt;
+
+    // v0.8.123 — ein WECHSEL DES ZAHLUNGSWEGS folgt derselben Regel wie „Change payment method" an allen Masken:
+    // Grund Pflicht, Rückbuchung und Neubuchung am ORIGINALTAG, Kartengebühr und Agentenanteil mit, Sperren
+    // (Stichtag, gemeldetes Quartal), Audit. Nie zusammen mit Betrag oder Datum (je ein eigener Schritt).
+    if (methodChanged) {
+      if (amountChanged || receivedAtChanged || data.notes !== undefined) {
+        throw new PaymentMethodChangeRejected('PAYMENT_METHOD_CHANGE_ALONE',
+          'Change the payment method on its own (with a reason) — not together with the amount, the date or the note.');
+      }
+      const ziel = newMethod === 'bank_transfer' ? 'bank' : newMethod;
+      const req = {
+        kind: 'invoice' as const, paymentId, newMethod: ziel as MoneyMethod,
+        ...(ziel === 'card' ? { cardBrand: (data.cardBrand ?? 'normal') as 'normal' | 'amex' | 'debit' } : {}),
+        reason: String(data.reason ?? ''),
+      };
+      beginLedgerTransaction();
+      try {
+        changePaymentMethodInHouse(req, { branchId: currentBranchId(), userId: currentUserId(), now });
+        saveDatabase();                    // deferred bis zum aeusseren COMMIT
+        commitLedgerTransaction();
+      } catch (e) {
+        rollbackLedgerTransaction();
+        throw e;
+      }
+      get().loadInvoices();
+      return;
+    }
     // Geld-Leg-Ledger haengt an Betrag/Methode (Konto+Hoehe) UND received_at
     // (occurred_at-Datierung) → alle drei loesen Reverse+Repost aus.
     const moneyLegChanged = amountChanged || methodChanged || receivedAtChanged;

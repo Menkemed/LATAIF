@@ -21,6 +21,7 @@ import {
 import { restoreSupplierCreditUsage } from '@/core/finance/supplierCreditRestore';
 // CENTRAL-UI-PARITY — auf einem Rechner ohne Datenbank holt derselbe Aufruf den Stand vom Primary.
 import { hydrateFromPrimary } from '@/core/data/primary-source';
+import { isClientMode } from '@/core/bridge/client-mode';
 // CENTRAL-UI-PARITY R1 — der Ausweis der Leseanfrage reist als Parameter, nicht als globaler
 // Zustand: am Primary aus der eigenen Sitzung, aus der Ferne aus dem geprueften Absender.
 import { localReadContext, type BusinessReadContext } from '@/core/data/read-context';
@@ -35,6 +36,8 @@ import {
 
 interface ExpenseStore {
   expenses: Expense[];
+  /** v0.8.123 — die Zahlungen aller Ausgaben der Filiale (für Change payment method, auch am PC2). */
+  expensePayments?: ExpensePayment[];
   loading: boolean;
   loadExpenses: () => void;
   getExpense: (id: string) => Expense | undefined;
@@ -298,6 +301,9 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
   },
 
   getExpensePayments: (id) => {
+    // v0.8.123 — am PC2 der vom Primary mitgelieferte Stand (dort gibt es keine Datenbank); am Primary live.
+    const geladen = get().expensePayments;
+    if (isClientMode() && geladen) return geladen.filter(p => p.expenseId === id);
     try {
       const rows = query(
         'SELECT * FROM expense_payments WHERE expense_id = ? ORDER BY paid_at ASC, created_at ASC',
@@ -333,10 +339,16 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
  * Dieselbe Abfrage wie zuvor, nur nimmt sie die Filiale aus dem Ausweis der Anfrage statt aus der
  * Sitzung des Menschen am Primary. Sie fasst keinen Zustandsspeicher an.
  */
-export function loadExpensesFor(ctx: BusinessReadContext): { expenses: Expense[] } {
+export function loadExpensesFor(ctx: BusinessReadContext): { expenses: Expense[]; expensePayments: ExpensePayment[] } {
   const rows = query(
     'SELECT * FROM expenses WHERE branch_id = ? ORDER BY expense_date DESC, created_at DESC',
     [ctx.branchId]
   );
-  return { expenses: rows.map(rowToExpense) };
+  // v0.8.123 — die Zahlungen derselben Filiale (Grenze über die Ausgabe), für die Zahlungsliste in „Edit Expense".
+  const pays = query(
+    `SELECT ep.* FROM expense_payments ep JOIN expenses e ON e.id = ep.expense_id
+      WHERE e.branch_id = ? ORDER BY ep.paid_at ASC, ep.created_at ASC`,
+    [ctx.branchId]
+  );
+  return { expenses: rows.map(rowToExpense), expensePayments: pays.map(rowToExpensePayment) };
 }

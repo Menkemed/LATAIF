@@ -209,6 +209,9 @@ export const ALLOWED_MUTATIONS: readonly string[] = [
   // v0.8.121 — „I collected from customer": die Abzüge am Transfer (Deduct VAT / Card Fees) und der Agentenanteil
   // (Pay agent share, Rückzahlung, manuelle Verrechnung, Storno). Hausfolge `agent-share-house.ts`, Primary == PC2.
   'transfers.set_collection', 'agents.share_movement',
+  // v0.8.123 — „Change payment method" (nur ADMIN): Einkauf, Ausgabe, Rechnung, Reparatur, Anzahlung — Rückbuchung und
+  // Neubuchung am Originaltag, Kartengebühr und Agentenanteil mit. Hausfolge `payment-method-change.ts`, Primary == PC2.
+  'payments.change_method',
 ];
 
 export interface CommandSpec {

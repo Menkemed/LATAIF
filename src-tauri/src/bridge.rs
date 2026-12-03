@@ -330,6 +330,8 @@ pub const OP_PRODUCT_MODELS_MERGE_PHOTOS: &str = "product_models.merge_photos";
 // manuelle Verrechnung, Storno); geprueft und gespeichert am Primary, Primary == PC2.
 pub const OP_TRANSFERS_SET_COLLECTION: &str = "transfers.set_collection";
 pub const OP_AGENTS_SHARE_MOVEMENT: &str = "agents.share_movement";
+/// v0.8.123 — „Change payment method" (nur ADMIN), Hausfolge im Renderer.
+pub const OP_PAYMENTS_CHANGE_METHOD: &str = "payments.change_method";
 pub const OP_PURCHASE_EDIT_CHECK_GET: &str = "purchase.edit_check.get";
 pub const OP_PAGE_COST_CORRECTIONS_GET: &str = "page.cost_corrections.get";
 // CENTRAL-UI-PARITY R6E — Angebot, Rechnungs-Lebenszyklus, Nachrichtenprotokoll.
@@ -622,6 +624,7 @@ pub const REMOTE_OPS: &[&str] = &[
     // v0.8.121 — „I collected from customer": Abzuege und Agentenanteil (Primary == PC2).
     OP_TRANSFERS_SET_COLLECTION,
     OP_AGENTS_SHARE_MOVEMENT,
+    OP_PAYMENTS_CHANGE_METHOD,
     // v0.8.119 — Search by Photo von PC2 (start/status/cancel), KI + Vergleich nur am Primary.
     OP_PRODUCTS_BY_PHOTO_GET,
 ];

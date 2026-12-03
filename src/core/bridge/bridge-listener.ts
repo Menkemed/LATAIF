@@ -69,6 +69,8 @@ import './consignment-lifecycle-commands';
 // Owner 23.11.2026 — Artikelvarianten: Modellgruppen und gemeinsame Bilder (Hausfolge am Primary, Primary == PC2).
 import './product-model-commands';
 import './agent-share-commands';
+// v0.8.123 — „Change payment method" (Primary == PC2).
+import './payment-method-commands';
 // CENTRAL-UI-PARITY — die Store-Auskuenfte, mit denen der zweite Rechner DIESELBE Oberflaeche
 // fuellt wie der Primary. Ohne diesen Import kennt der Renderer sie nicht, und jede Seite auf PC2
 // bliebe leer.

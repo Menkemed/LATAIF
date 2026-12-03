@@ -616,6 +616,8 @@ export interface Repair {
   customerPaymentStatus?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID';
   customerPaymentMethod?: 'cash' | 'bank' | 'card' | 'benefit' | null;
   customerPaymentDate?: string;
+  /** v0.8.123 — die Kennung der Kundenzahlung (Quelle REPAIR_PAYMENT), für „Change payment method“. */
+  customerPaymentLedgerId?: string | null;
   margin?: number;
   status: RepairStatus;
   receivedAt: string;

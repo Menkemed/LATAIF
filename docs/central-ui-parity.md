@@ -4018,3 +4018,20 @@ Beweise: `test/agent-share/i-collected.test.ts`, `test/e2e/agent-i-collected.e2e
 Registry 223 → 225 (Buchungen 135 → 137)
 kein Push/Tag/Release
 ```
+
+## v0.8.123 — Change payment method (03.12.2026)
+
+Eine neue benannte Fernbuchung mit derselben Hausfolge wie am Primary (`core/payments/payment-method-change.ts`), in der Transaktion des Auftrags und mit dauerhaftem Befehlsnachweis. Kanonisch: `docs/payment-method-change-contract.md`.
+
+| Name | Wirkung | Recht |
+|---|---|---|
+| `payments.change_method` | Zahlungsweg einer Einkaufs-, Ausgaben-, Rechnungs-, Reparatur- oder Anzahlungszahlung berichtigen: Gegenbuchung und Neubuchung am Originaltag, Kartengebühr und Agentenanteil mit | nur ADMIN (`owner`) |
+
+`invoices.update_payment` nimmt einen Wegwechsel nur noch mit Grund an (dieselbe Regel). Ein alter PC2 bekommt `PAYMENT_METHOD_REASON_REQUIRED`.
+
+Beweise: `test/payment-method/payment-method-change.test.ts`, `test/e2e/payment-method-change.e2e.mjs`.
+
+```
+Registry 225 → 226 (Buchungen 137 → 138)
+kein Push/Tag/Release
+```

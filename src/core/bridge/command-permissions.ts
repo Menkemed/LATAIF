@@ -170,6 +170,8 @@ export const OPERATION_PERMISSIONS: Readonly<Record<string, PermissionRule | nul
   // v0.8.121 — „I collected from customer": wie die übrigen Transfer-Handlungen ohne eigenes Recht (TransferTable/AgentDetail).
   'transfers.set_collection': null,
   'agents.share_movement': null,
+  // v0.8.123 — „Change payment method": nur ADMIN (Owner/Admin), an allen fünf Masken dieselbe Regel.
+  'payments.change_method': owner('Payments: perm.isOwner (change payment method)'),
 
   // ── Rückgabe ────────────────────────────────────────────────────────────
   // BEFUND: „Create Return" in `InvoiceDetail` ist NICHT rechtegeschützt (nur zustandsgeprüft),

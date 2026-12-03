@@ -1,3 +1,4 @@
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { SettleOrderGoldModal } from '@/components/gold/SettleOrderGoldModal';
 import { optionsWithStored } from '@/core/products/choice-value';
 import { useEffect, useMemo, useState } from 'react';
@@ -1704,9 +1705,14 @@ export function OrderDetail() {
                       {(p.convertedToInvoice || (p.openAmount !== undefined && p.openAmount < p.amount - 0.0005)) ? (
                         <span style={{ fontSize: 11, color: '#6B7280', paddingTop: 10, borderTop: '1px solid #E5E9EE' }}>Applied to invoice</span>
                       ) : (
+                      <span style={{ display: 'flex', gap: 6, alignItems: 'flex-start', paddingTop: 10, borderTop: '1px solid #E5E9EE' }}>
+                      {/* v0.8.123 — „Change method" (Owner, Grund, Originaltag). */}
+                      <ChangePaymentMethod kind="order" paymentId={p.id} currentMethod={p.method} currentCardBrand={p.cardBrand ?? null}
+                        revision={order?.revision} documentId={id} onDone={() => { loadOrders(); if (id) loadPayments(id); }} />
                       <button onClick={() => { if (id) void anzahlungLoeschen(p.id); }}
-                        className="cursor-pointer transition-colors" style={{ background: 'none', border: 'none', color: '#6B7280', fontSize: 11, paddingTop: 10, borderTop: '1px solid #E5E9EE' }}
+                        className="cursor-pointer transition-colors" style={{ background: 'none', border: 'none', color: '#6B7280', fontSize: 11 }}
                       >Delete</button>
+                      </span>
                       )}
                     </div>
                   ))}

@@ -721,6 +721,7 @@ function rowToRepair(row: Record<string, unknown>): Repair {
     customerPaymentStatus: (row.customer_payment_status as 'UNPAID' | 'PARTIALLY_PAID' | 'PAID') || 'UNPAID',
     customerPaymentMethod: (row.customer_payment_method as 'cash' | 'bank' | 'card' | null) ?? null,
     customerPaymentDate: row.customer_payment_date as string | undefined,
+    customerPaymentLedgerId: (row.customer_payment_ledger_id as string | null) ?? null,
     margin: row.margin as number | undefined,
     status: (row.status as RepairStatus) || 'received',
     receivedAt: row.received_at as string,

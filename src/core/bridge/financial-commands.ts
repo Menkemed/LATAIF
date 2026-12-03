@@ -59,6 +59,7 @@ import type { CommandIdentity } from './command-ledger';
 import { BusinessError, registerCommand, type CommandActor } from './command-registry';
 import { VAT_PERIOD_FILED, VatPeriodFiled } from '@/core/tax/vat-period-lock';
 import { CardFeeNotConfigured } from '@/core/finance/card-fees';
+import { PaymentMethodChangeRejected } from '@/core/payments/payment-method-change';
 import { assertOffsetUndoSafe } from '@/core/offsets/party-offset-restore';
 import { InvoiceActionRejected } from '@/core/invoices/invoice-cancel';
 
@@ -349,6 +350,8 @@ export function runUpdatePayment(deps: EngineDeps, identity: CommandIdentity, ra
       if (err instanceof VatPeriodFiled) throw new CommandRejected(VAT_PERIOD_FILED, err.message);
       // v0.8.87 — Debitzahlung ohne gespeicherten Satz.
       if (err instanceof CardFeeNotConfigured) throw new CommandRejected(err.code, err.message);
+      // v0.8.123 — ein Wegwechsel folgt „Change payment method" (Grund Pflicht): ein alter Rechner ohne Grund bekommt ein klares Nein.
+      if (err instanceof PaymentMethodChangeRejected || err instanceof InvoiceActionRejected) throw new CommandRejected((err as { code: string }).code, err.message);
       throw err;
     }
     return { ...invoiceState(req.invoiceId), paymentId: req.paymentId } as unknown as Record<string, unknown>;
@@ -837,3 +840,6 @@ registerCommand(OP_TRANSFERS_MARK_SETTLED, {
   kind: 'mutation',
   handler: (p, a?: CommandActor) => execFinancial(runMarkSettled, OP_TRANSFERS_MARK_SETTLED, p, a),
 });
+// v0.8.123 — „Change payment method": gehört zu den Zahlungsbefehlen (gleiche Gegenstelle wie invoices.update_payment);
+// wer die Zahlungsbefehle kennt, kennt auch ihn.
+import './payment-method-commands';

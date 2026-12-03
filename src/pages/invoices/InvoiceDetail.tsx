@@ -1,3 +1,4 @@
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { paymentMethodDisplay, paymentMethodLabel } from '@/core/utils/payment-method-label';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
@@ -1381,7 +1382,7 @@ export function InvoiceDetail() {
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <p style={{ fontSize: 12, color: '#6B7280' }}>
-                Edit method or amount: click the fields and confirm with Enter. Delete on the right.
+                Edit date or amount: click the fields and confirm with Enter. Change the method with Change method (with a reason; corrected on the original day). Delete on the right.
               </p>
               <div style={{ border: '1px solid #E5E9EE', borderRadius: 8, overflow: 'hidden' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.5fr 0.5fr', gap: 8, padding: '8px 12px', background: '#F2F7FA', fontSize: 10, color: '#6B7280', textTransform: 'uppercase' }}>
@@ -1410,16 +1411,13 @@ export function InvoiceDetail() {
                     <input type="number" step="0.001" defaultValue={p.amount}
                       onBlur={e => { if (id) void zahlungBerichtigen(p.id, { amount: parseFloat(e.target.value) || 0 }); }}
                       className="font-mono" style={{ padding: '4px 6px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 4 }} />
-                    <select defaultValue={p.method}
-                      onChange={e => { if (id) void zahlungBerichtigen(p.id, { method: e.target.value }); }}
-                      style={{ padding: '4px 6px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 4 }}>
-                      <option value="cash">Cash</option>
-                      <option value="bank">Bank</option>
-                      <option value="bank_transfer">Bank Transfer</option>
-                      <option value="card">Card</option>
-                      <option value="benefit">Benefit</option>
-                      <option value="other">Other</option>
-                    </select>
+                    {/* v0.8.123 — der Weg wird nicht mehr per Auswahl geändert, sondern mit „Change method" (Owner, Grund, Originaltag). */}
+                    <div data-manage-payment-method={p.id} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, alignItems: 'flex-start' }}>
+                      <span>{paymentMethodLabel(p.method)}{(p as { cardBrand?: string | null }).cardBrand && p.method === 'card' ? ` (${(p as { cardBrand?: string | null }).cardBrand})` : ''}</span>
+                      <ChangePaymentMethod kind="invoice" paymentId={p.id} currentMethod={p.method}
+                        currentCardBrand={(p as { cardBrand?: string | null }).cardBrand ?? null}
+                        revision={invoice.revision} onDone={() => loadInvoices()} />
+                    </div>
                     <input defaultValue={p.notes || ''}
                       onBlur={e => { if (id) void zahlungBerichtigen(p.id, { notes: e.target.value }); }}
                       placeholder="Notes" style={{ padding: '4px 6px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 4 }} />

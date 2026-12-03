@@ -1,4 +1,5 @@
 // Plan §Expenses + §Pay-Later — List + create modal mit Pay-Now/Later/Partial + Record-Payment
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { useEffect, useMemo, useState } from 'react';
 import { usePermission } from '@/hooks/usePermission';
 import { useSearchParams } from 'react-router-dom';
@@ -71,7 +72,7 @@ const STATUS_STYLE: Record<DisplayStatus, { fg: string; bg: string }> = {
 };
 
 export function ExpenseList() {
-  const { expenses, loadExpenses, deleteExpense, getTotalsByCategory } = useExpenseStore();
+  const { expenses, loadExpenses, deleteExpense, getTotalsByCategory, getExpensePayments } = useExpenseStore();
   const {
     templates: recurringTemplates,
     loadTemplates: loadRecurringTemplates,
@@ -898,6 +899,26 @@ export function ExpenseList() {
               <div style={{ padding: '10px 12px', background: '#F2F7FA', borderRadius: 8, fontSize: 12, color: '#4B5563' }}>
                 <div className="flex justify-between"><span>Paid:</span><span className="font-mono" style={{ color: '#16A34A' }}><Bhd v={settled}/> BHD</span></div>
                 <div className="flex justify-between" style={{ marginTop: 4 }}><span>Remaining:</span><span className="font-mono" style={{ color: '#DC2626' }}>{fmt(Math.max(0, (editForm.amount || 0) - settled))} BHD</span></div>
+              </div>
+            );
+          })()}
+          {/* v0.8.123 — die Zahlungen dieser Ausgabe; der Weg einer Zahlung wird mit „Change method" berichtigt (Owner, Grund, Originaltag). */}
+          {editForm.id && (() => {
+            const pays = getExpensePayments(editForm.id);
+            if (pays.length === 0) return null;
+            const rev = (expenses.find(e => e.id === editForm.id) as { revision?: number } | undefined)?.revision;
+            return (
+              <div data-expense-payments>
+                <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>PAYMENTS</span>
+                {pays.map(p => (
+                  <div key={p.id} data-expense-payment={p.id} className="flex justify-between items-start" style={{ padding: '6px 0', borderBottom: '1px solid #E5E9EE', fontSize: 12, gap: 8 }}>
+                    <span>{String(p.paidAt).slice(0, 10)} · {String(p.method).toUpperCase()}</span>
+                    <span className="flex items-start" style={{ gap: 8 }}>
+                      <span className="font-mono"><Bhd v={p.amount}/> BHD</span>
+                      <ChangePaymentMethod kind="expense" paymentId={p.id} currentMethod={p.method} revision={rev} onDone={() => loadExpenses()} />
+                    </span>
+                  </div>
+                ))}
               </div>
             );
           })()}

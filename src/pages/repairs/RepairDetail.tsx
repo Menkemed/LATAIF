@@ -1,3 +1,4 @@
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Edit3, Trash2, Save, ClipboardCheck, ExternalLink, Download, MessageCircle, FileText, RotateCcw } from 'lucide-react';
@@ -1188,6 +1189,13 @@ export function RepairDetail() {
                           ? `Card (${repair.customerCardBrand === 'amex' ? 'Amex' : repair.customerCardBrand === 'debit' ? 'Debit' : 'Normal'})`
                           : repair.customerPaidFrom
                       }</span>
+                    </div>
+                  )}
+                  {/* v0.8.123 — „Change method" der Kundenzahlung (Owner, Grund, Originaltag). */}
+                  {repair.customerPaidFrom && repair.customerPaymentLedgerId && !repair.invoiceId && (
+                    <div className="flex justify-end" style={{ marginBottom: 10 }}>
+                      <ChangePaymentMethod kind="repair" paymentId={repair.customerPaymentLedgerId} currentMethod={repair.customerPaidFrom}
+                        currentCardBrand={repair.customerCardBrand ?? null} revision={repair.revision} onDone={() => loadRepairs()} />
                     </div>
                   )}
                   {repair.internalPaidFrom && (

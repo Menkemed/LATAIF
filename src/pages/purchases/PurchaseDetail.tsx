@@ -1,4 +1,5 @@
 // Plan §Purchases + §Purchase Returns — Detail page
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { PurchaseLineDetail } from '@/components/purchases/PurchaseLineDetail';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -520,6 +521,11 @@ export function PurchaseDetail() {
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-mono" style={{ fontSize: 13, color: p.voidedAt ? '#9CA3AF' : '#16A34A', textDecoration: p.voidedAt ? 'line-through' : 'none' }}><Bhd v={p.amount}/> BHD</span>
+                    {/* v0.8.123 — „Change method" (Owner, Grund, Originaltag); Guthaben/Verrechnung zeigen keinen Knopf. */}
+                    {!p.voidedAt && purchase.status !== 'CANCELLED' && (
+                      <ChangePaymentMethod kind="purchase" paymentId={p.id} currentMethod={p.method}
+                        revision={(purchase as { revision?: number }).revision} onDone={() => loadPurchases()} />
+                    )}
                     {!p.voidedAt && perm.isOwner && purchase.status !== 'CANCELLED' && p.method !== 'credit' && p.method !== 'offset' && (
                       <Button variant="ghost" onClick={() => {
                         setDateFehler(''); setDateReason(''); setNewPayDate(String(p.paidAt).slice(0, 10));
