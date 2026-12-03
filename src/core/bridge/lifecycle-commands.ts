@@ -67,6 +67,7 @@ import {
 import type { OrderStatus, RepairStatus, RepairTaxScheme } from '@/core/models/types';
 
 import { consignmentReturnBlocker, consignmentReturnMessage } from '@/core/consignment/consignment-return';
+import { readCollection } from '@/core/agents/agent-share';
 
 export const OP_ORDERS_UPDATE_STATUS = 'orders.update_status';
 export const OP_ORDERS_ADD_PAYMENT = 'orders.add_payment';
@@ -1239,6 +1240,26 @@ export interface ConvertTransferRequest extends BillToFields {
   expectedRevision: number;
   /** v0.8.121 — nur „I collected from customer" nennt sie; ein alter PC2 schickt sie nicht (= „Agent collected"). */
   collection?: TransferCollectionChoice;
+  /** v0.8.121 — `collection: 'AGENT'` ausdrücklich gewählt (aktueller PC2); fehlt bei einem alten PC2. */
+  agentChosen?: true;
+}
+
+/**
+ * v0.8.121 — Schutz gegen einen ALTEN PC2: ein Transfer, an dem schon Abzüge für „I collected from customer" gewählt
+ * sind, ist für „I collected" vorgesehen. Ein Rumpf OHNE ausdrückliche Wahl (`collection` fehlt — so schickt ein
+ * PC2 vor v0.8.121) darf ihn nicht still als „Agent collected" abrechnen. Ein aktueller PC2 schickt in diesem Fall
+ * `collection: 'AGENT'` (bewusst gewählt). Am Primary selbst fragt die Maske immer.
+ */
+export function assertCollectionChosen(transferIds: readonly string[], chosen: boolean): void {
+  if (chosen) return;
+  for (const id of transferIds) {
+    const c = readCollection(id);
+    if (c.deductVat || c.deductCardFees) {
+      throw new CommandRejected('TRANSFER_COLLECTION_CHOICE_REQUIRED',
+        'this transfer is set up for "I collected from customer" (agent share deductions are chosen) — this computer runs an older '
+        + 'LATAIF that cannot ask who collected. Create the invoice on the main computer or update this computer. Nothing was changed.');
+    }
+  }
 }
 
 function optFlag(v: unknown, field: string): boolean {
@@ -1268,6 +1289,7 @@ export function parseConvertTransfer(raw: unknown): ConvertTransferRequest {
     ...parseBillTo(raw),
     expectedRevision: expectedRevisionOf(raw.expectedRevision),
     ...(collection ? { collection } : {}),
+    ...(raw.collection === 'AGENT' ? { agentChosen: true as const } : {}),
   };
 }
 
@@ -1316,6 +1338,7 @@ export function runConvertTransfer(deps: EngineDeps, identity: CommandIdentity, 
     // R5D — Kunde und Rechnung entstehen in der Filiale der Sitzung; also nur für DIESE Filiale.
     assertHouseBranch(identity);
     assertConvertible({ id: req.transferId, expectedRevision: req.expectedRevision }, identity.branchId, false, req.collection?.mode === 'CUSTOMER');
+    if (req.collection?.mode !== 'CUSTOMER') assertCollectionChosen([req.transferId], req.agentChosen === true);
     let out: TransferConversion;
     try {
       // Dieselbe Folge wie „Create Invoice" am Primary (`convertTransferOnPrimary`): ggf. der neue
@@ -1340,14 +1363,20 @@ export function runConvertTransfer(deps: EngineDeps, identity: CommandIdentity, 
 
 export interface ConvertTransfersRequest extends BillToFields {
   transfers: TransferRef[];
+  /** v0.8.121 — `collection: 'AGENT'` ausdrücklich (eine Sammelrechnung ist immer „Agent collected"). */
+  agentChosen?: true;
 }
 
 export function parseConvertTransfers(raw: unknown): ConvertTransfersRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transfers', 'customerId', 'autoCustomer']);
+  onlyKnownFields(raw, ['transfers', 'customerId', 'autoCustomer', 'collection']);
+  if (raw.collection !== undefined && raw.collection !== 'AGENT') {
+    throw new FinancialPayloadError('a combined invoice is always "Agent collected" — collection must be AGENT');
+  }
   return {
     transfers: parseTransferRefs(raw, 'transfers'),
     ...parseBillTo(raw),
+    ...(raw.collection === 'AGENT' ? { agentChosen: true as const } : {}),
   };
 }
 
@@ -1358,6 +1387,7 @@ export function runConvertTransfers(deps: EngineDeps, identity: CommandIdentity,
     // ALLE Voraussetzungen zuerst, für jeden Vorgang — die Hausfolge tut dasselbe, und beide Male
     // aus demselben Grund: eine halb gebaute Sammelrechnung wäre schlimmer als keine.
     const rows = req.transfers.map((t) => assertConvertible(t, identity.branchId, true));
+    assertCollectionChosen(req.transfers.map((t) => t.id), req.agentChosen === true);
     const agentIds = new Set(rows.map((r) => s(r.agent_id)));
     if (agentIds.size > 1) {
       throw new CommandRejected('TRANSFERS_NOT_SAME_AGENT',

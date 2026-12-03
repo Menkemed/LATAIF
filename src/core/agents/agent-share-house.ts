@@ -16,7 +16,7 @@ import { runExclusive } from '@/core/bridge/command-scheduler';
 import { watchSyncTracks } from '@/core/sync/sync-service';
 import { useAgentStore } from '@/stores/agentStore';
 import {
-  AgentShareRejected, offsetAgentShare, payAgentShare, readCollection, reconcileAgentShare, recordAgentShareRepayment,
+  AgentShareRejected, offsetAgentReclaim, offsetAgentShare, payAgentShare, readCollection, reconcileAgentShare, recordAgentShareRepayment,
   reverseAgentShareMovement, shareStateOfTransfer, writeCollection,
   type AgentShareMovement, type ShareCashMethod,
 } from './agent-share';
@@ -83,6 +83,8 @@ export function setTransferCollectionInHouse(
 export type AgentShareAction =
   | { action: 'pay' | 'repay'; transferId: string; amount: number; method: ShareCashMethod; date: string; note?: string | null }
   | { action: 'offset'; transferId: string; targetTransferId: string; amount: number; date: string; note?: string | null }
+  /** Rückforderung dieses Transfers mit dem offenen Agentenanteil eines anderen „I collected"-Transfers verrechnen. */
+  | { action: 'offset_reclaim'; transferId: string; targetTransferId: string; amount: number; date: string; note?: string | null }
   | { action: 'reverse'; movementId: string; reason: string };
 
 export interface AgentShareActionDone {
@@ -100,13 +102,14 @@ export function agentShareActionInHouse(a: AgentShareAction, branchId: string, o
   } else {
     transferId = a.transferId;
     transferInBranch(transferId, branchId);
-    if (a.action === 'offset') transferInBranch(a.targetTransferId, branchId);
+    if (a.action === 'offset' || a.action === 'offset_reclaim') transferInBranch(a.targetTransferId, branchId);
   }
   const buchung = watchLedgerPosts(`agent share ${a.action}`);
   const abgleich = watchSyncTracks(`agent share ${a.action}`);
   let movement: AgentShareMovement;
   if (a.action === 'reverse') movement = reverseAgentShareMovement(a.movementId, a.reason);
   else if (a.action === 'offset') movement = offsetAgentShare(a);
+  else if (a.action === 'offset_reclaim') movement = offsetAgentReclaim(a);
   else movement = a.action === 'pay' ? payAgentShare(a) : recordAgentShareRepayment(a);
   logAuditOrThrow({
     module: 'Agent', entityType: 'agent_share_movements', entityId: movement.id,

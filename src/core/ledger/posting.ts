@@ -3002,8 +3002,8 @@ export interface AgentShareMovementLike {
   id: string;
   agentId: string;
   transferId: string;
-  kind: 'SHARE' | 'PAYMENT' | 'REPAYMENT' | 'OFFSET';
-  /** SHARE: vorzeichenbehaftet (Differenz). PAYMENT/REPAYMENT/OFFSET: > 0. */
+  kind: 'SHARE' | 'PAYMENT' | 'REPAYMENT' | 'OFFSET' | 'RECLAIM_OFFSET';
+  /** SHARE: vorzeichenbehaftet (Differenz). PAYMENT/REPAYMENT/OFFSET/RECLAIM_OFFSET: > 0. */
   amount: number;
   method?: 'cash' | 'bank' | 'benefit' | null;
   occurredAt: string;
@@ -3027,7 +3027,15 @@ export function postAgentShareMovement(m: AgentShareMovementLike): PostingResult
       : [agentLeg('COMMISSION_PAYABLE_AGENT', 'DEBIT'), agentLeg('AGENT_COMMISSION', 'CREDIT')];
   } else {
     if (!(amount > 0) || !(m.amount > 0)) throw new Error(`postAgentShareMovement: ${m.kind} amount must be > 0 (got ${m.amount})`);
-    if (m.kind === 'OFFSET') {
+    if (m.kind === 'RECLAIM_OFFSET') {
+      // Rückforderung (transferId) mit offenem Anteil (targetTransferId) desselben Agenten verrechnet: beide Seiten auf
+      // COMMISSION_PAYABLE_AGENT, kein Geldkonto — der Agentensaldo bleibt gleich, die Spur je Vorgang steht im Hauptbuch.
+      if (!m.targetTransferId) throw new Error('postAgentShareMovement: a reclaim offset needs the transfer with the open share — nothing was booked');
+      entries = [
+        { ...agentLeg('COMMISSION_PAYABLE_AGENT', 'DEBIT'), metadata: { ...meta, transferId: m.targetTransferId, targetTransferId: m.transferId, reclaimOffset: true, noCash: true } },
+        { ...agentLeg('COMMISSION_PAYABLE_AGENT', 'CREDIT'), metadata: { ...meta, reclaimOffset: true, noCash: true } },
+      ];
+    } else if (m.kind === 'OFFSET') {
       if (!m.receivableCustomerId) throw new Error('postAgentShareMovement: an offset needs the customer of the receivable — nothing was booked');
       entries = [
         agentLeg('COMMISSION_PAYABLE_AGENT', 'DEBIT'),

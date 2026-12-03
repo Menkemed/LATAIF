@@ -511,6 +511,137 @@ for (const scheme of ['MARGIN', 'VAT_10', 'ZERO'] as const) {
   ok(near(st(w.tid).share, r3((120 - fees(inv)) / 2)) && balanced(), 'ATOMIC danach normal: Anteil nach Gebühr');
 }
 
+// ── 12) Abschlussprüfung 03.12.: alter PC2, Rückforderung, Agentenzahlungen, Our Price ≠ Einkauf, VAT-Sperre ──
+{
+  // A) Alter PC2: ein für „I collected" vorgesehener Transfer (Abzüge gewählt) wird nicht still „Agent collected".
+  const a = await welt({ convert: false });
+  must(await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: a.tid, expectedRevision: trev(a.tid), deductVat: true, deductCardFees: false }), 'pc2-flags');
+  const vorInv = n("SELECT COUNT(*) FROM invoices");
+  const alt = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: a.tid, customerId: 'cust-2', expectedRevision: trev(a.tid) });
+  ok(alt.kind === 'rejected' && code(alt) === 'TRANSFER_COLLECTION_CHOICE_REQUIRED', `PC2ALT Rumpf ohne Wahl bei gewählten Abzügen: Nein am Primary (${code(alt)})`);
+  ok(n("SELECT COUNT(*) FROM invoices") === vorInv && near(bal('ACCOUNTS_RECEIVABLE', 'cust-2'), 190) && share.readCollection(a.tid).mode === 'AGENT',
+    'PC2ALT nichts geändert (keine Rechnung, Forderung 190, Art AGENT)');
+  const altMany = await life.runConvertTransfers(deps(), identity('transfers.convert_many_to_invoice'),
+    { transfers: [{ id: a.tid, expectedRevision: trev(a.tid) }], customerId: 'cust-2' });
+  ok(altMany.kind === 'rejected' && code(altMany) === 'TRANSFER_COLLECTION_CHOICE_REQUIRED', `PC2ALT Sammelrechnung ohne Wahl: Nein (${code(altMany)})`);
+  ok(rules.transferConvertBody({ id: a.tid, revision: 1, deductVat: true }, { customerId: 'cust-2' }).collection === 'AGENT'
+    && rules.transferConvertBody({ id: a.tid, revision: 1 }, { customerId: 'cust-2' }).collection === undefined
+    && rules.transferConvertManyBody([{ id: a.tid, revision: 1, deductCardFees: true }], { customerId: 'cust-2' }).collection === 'AGENT',
+    'PC2NEU der aktuelle PC2 nennt „Agent collected" ausdrücklich, nur wenn Abzüge gewählt sind (sonst Rumpf wie bisher)');
+  ok(wirft(() => life.parseConvertTransfers({ transfers: [{ id: 't', expectedRevision: 1 }], customerId: 'c', collection: 'CUSTOMER' })) !== '',
+    'PC2NEU Sammelrechnung nie „I collected"');
+  const neu = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: a.tid, customerId: 'cust-2', expectedRevision: trev(a.tid), collection: 'AGENT' });
+  ok(neu.kind === 'ok' && near(n('SELECT gross_amount FROM invoices WHERE id = ?', [String(val(neu).invoiceId)]), 190)
+    && n('SELECT COUNT(*) FROM agent_share_movements') === 0 && near(payable(), 0),
+    `PC2NEU bewusst „Agent collected": Rechnung 190 wie bisher, kein Anteil, Abzüge wirkungslos (${code(neu)})`);
+  // Ohne Abzüge bleibt der alte Rumpf, wie er war (siehe 4) — kein Bruch für den alten PC2.
+}
+{
+  // B) Rückforderung: Teilrückzahlung (Cash + Bank) und manuelle Verrechnung mit einem offenen Anteil desselben Agenten.
+  const x = await welt();
+  pay(x.invId, 250, 'cash');
+  must(await shareCmd.runShareMovement(deps(), identity('agents.share_movement'), { action: 'pay', transferId: x.tid, amount: 60, method: 'cash', date: TODAY }), 'x-pay');
+  imHaus(() => useCreditNoteStore.getState().createCreditNote({
+    invoiceId: x.invId, customerId: 'cust-1', totalAmount: 50, vatAmount: 0, cashRefundAmount: 50, receivableCancelAmount: 0, refundMethod: 'cash',
+  }));
+  ok(near(st(x.tid).outstanding, -25), `RECLAIM nach Teilretoure: Agent schuldet 25 zurück (${st(x.tid).outstanding})`);
+  const y = await welt({ productId: 'p2', fresh: false });
+  ok(near(st(y.tid).outstanding, 60), 'RECLAIM zweiter Transfer: wir schulden 60');
+  ok(n("SELECT COUNT(*) FROM agent_share_movements WHERE method = 'offset'") === 0, 'RECLAIM nie automatisch verrechnet');
+  const zuviel = await shareCmd.runShareMovement(deps(), identity('agents.share_movement'),
+    { action: 'offset_reclaim', transferId: x.tid, targetTransferId: y.tid, amount: 26, date: TODAY });
+  ok(zuviel.kind === 'rejected' && code(zuviel) === 'AGENT_SHARE_NOTHING_TO_RECLAIM', `RECLAIM-OFFSET mehr als Rückforderung: Nein (${code(zuviel)})`);
+  const payableVor = payable();
+  const off = await shareCmd.runShareMovement(deps(), identity('agents.share_movement', '9301'),
+    { action: 'offset_reclaim', transferId: x.tid, targetTransferId: y.tid, amount: 10, date: TODAY });
+  ok(off.kind === 'ok' && near(st(x.tid).outstanding, -15) && near(st(y.tid).outstanding, 50), `RECLAIM-OFFSET 10: Rückforderung 15, offen 50 (${code(off)})`);
+  ok(near(payable(), payableVor) && n("SELECT COUNT(*) FROM ledger_entries WHERE source_module = 'AGENT_SHARE' AND account IN ('CASH','BANK','BENEFIT') AND json_extract(metadata_json, '$.reclaimOffset') = 1") === 0
+    && balanced(), 'RECLAIM-OFFSET ohne Geld, Agentensaldo unverändert, ausgeglichen');
+  const nochmal = await shareCmd.runShareMovement(deps(), identity('agents.share_movement', '9301'),
+    { action: 'offset_reclaim', transferId: x.tid, targetTransferId: y.tid, amount: 10, date: TODAY });
+  ok(nochmal.kind === 'ok' && (nochmal as { replayed?: boolean }).replayed === true && near(st(x.tid).outstanding, -15),
+    'RECLAIM-OFFSET Wiederholung derselben Kennung bucht nicht doppelt');
+  // Storno von der Seite des Ziels storniert beide Zeilen.
+  const ySeite = s("SELECT id FROM agent_share_movements WHERE transfer_id = ? AND method = 'offset'", [y.tid]);
+  must(await shareCmd.runShareMovement(deps(), identity('agents.share_movement'), { action: 'reverse', movementId: ySeite, reason: 'agent paid cash' }), 'rev-pair');
+  ok(near(st(x.tid).outstanding, -25) && near(st(y.tid).outstanding, 60)
+    && n("SELECT COUNT(*) FROM agent_share_movements WHERE method = 'offset' AND reversed_at IS NOT NULL") === 2 && balanced(),
+    'RECLAIM-OFFSET Storno: beide Seiten zurück, ausgeglichen');
+  // Wieder verrechnen 10, dann Rest per Teilrückzahlungen Cash 5 + Bank 10 → abgeschlossen.
+  must(await shareCmd.runShareMovement(deps(), identity('agents.share_movement'),
+    { action: 'offset_reclaim', transferId: x.tid, targetTransferId: y.tid, amount: 10, date: TODAY }), 'off2');
+  must(await shareCmd.runShareMovement(deps(), identity('agents.share_movement'), { action: 'repay', transferId: x.tid, amount: 5, method: 'cash', date: TODAY }), 'rp1');
+  ok(near(st(x.tid).outstanding, -10), 'RECLAIM Teilrückzahlung Cash 5 → noch 10');
+  must(await shareCmd.runShareMovement(deps(), identity('agents.share_movement'), { action: 'repay', transferId: x.tid, amount: 10, method: 'bank', date: TODAY }), 'rp2');
+  ok(near(st(x.tid).outstanding, 0) && near(st(y.tid).outstanding, 50) && near(payable(), 50) && balanced(),
+    'RECLAIM abgeschlossen (Verrechnung 10 + Cash 5 + Bank 10); am zweiten Transfer offen 50 = Verbindlichkeit 50');
+  const zuruck = await shareCmd.runShareMovement(deps(), identity('agents.share_movement'), { action: 'repay', transferId: x.tid, amount: 1, method: 'cash', date: TODAY });
+  ok(zuruck.kind === 'rejected', 'RECLAIM nach Abschluss keine weitere Rückzahlung');
+  const figs = statement.agentStatementFigures((reload(), useAgentStore.getState().transfers));
+  ok(near(figs.reclaim, 0) && near(figs.payable, 50), `STATEMENT nach Abschluss: Rückforderung 0, Verbindlichkeit 50 (${JSON.stringify({ r: figs.reclaim, p: figs.payable })})`);
+}
+{
+  // C) Bereits erhaltene Agentenzahlung: kein Wechsel zu „I collected", nichts übernommen, nichts geändert.
+  const a = await welt({ convert: false });
+  must(await fin.runMarkSettled(deps(), identity('transfers.mark_settled'), { transferId: a.tid, amount: 50, method: 'cash', expectedRevision: trev(a.tid) }), 'settle');
+  const vorher = JSON.stringify([n('SELECT COUNT(*) FROM invoices'), n('SELECT COUNT(*) FROM payments'), bal('ACCOUNTS_RECEIVABLE', 'cust-2'), bal('CASH'),
+    n('SELECT settlement_paid_amount FROM agent_transfers WHERE id = ?', [a.tid])]);
+  const r = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: a.tid, customerId: 'cust-1', expectedRevision: trev(a.tid), collection: 'CUSTOMER' });
+  const nachher = JSON.stringify([n('SELECT COUNT(*) FROM invoices'), n('SELECT COUNT(*) FROM payments'), bal('ACCOUNTS_RECEIVABLE', 'cust-2'), bal('CASH'),
+    n('SELECT settlement_paid_amount FROM agent_transfers WHERE id = ?', [a.tid])]);
+  ok(code(r) === 'I_COLLECTED_AGENT_PAID' && vorher === nachher && n('SELECT COUNT(*) FROM agent_share_movements') === 0,
+    `AGENTPAID Agentenzahlung wird keine Endkundenzahlung: Nein, nichts geändert (${vorher})`);
+  const umgekehrt = await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'),
+    { transferId: a.tid, customerId: 'cust-2', expectedRevision: trev(a.tid) });
+  ok(umgekehrt.kind === 'ok' && n("SELECT COUNT(*) FROM invoices WHERE customer_id = 'cust-1'") === 0,
+    'AGENTPAID „Agent collected" bleibt möglich (Zahlung zieht wie bisher in die Agentenrechnung, nie zum Endkunden)');
+  // Nach einer „I collected"-Rechnung lässt sich nicht still auf eine Agentenabrechnung zurückschalten (Abrechnung am Transfer).
+  const w = await welt({ productId: 'p2', fresh: false });
+  const settle = await fin.runMarkSettled(deps(), identity('transfers.mark_settled'), { transferId: w.tid, amount: 10, method: 'cash', expectedRevision: trev(w.tid) });
+  ok(settle.kind === 'rejected' && near(st(w.tid).share, 60), `AGENTPAID an einem „I collected"-Transfer keine Agentenzahlung (${code(settle)})`);
+}
+{
+  // D) Our Price ≠ tatsächlicher Einkauf: Anteil aus Our Price, Wareneinsatz und Margin-VAT aus dem Einkauf.
+  const w = await welt({ our: 150, cost: 130 });
+  ok(near(st(w.tid).share, 50) && near(bal('COGS'), 130) && near(invVat(w.invId), r3(120 / 11)) && near(n('SELECT gross_amount FROM invoices WHERE id = ?', [w.invId]), 250),
+    `OURPRICE 150 / Einkauf 130: Anteil 50 (aus Our Price), Wareneinsatz 130, Margin-VAT 10,909 (${st(w.tid).share})`);
+  const v = await welt({ our: 150, cost: 130, deductVat: true });
+  ok(near(st(v.tid).share, r3((100 - r3(120 / 11)) / 2)), `OURPRICE mit Deduct VAT: Rechnungs-VAT 10,909 abgezogen → ${st(v.tid).share}`);
+}
+{
+  // E) VAT-Sperre. Gemeldet wird nur eine FINAL-Rechnung (voll bezahlt). Undo Convert geht nur ohne Zahlung — also nie bei
+  //    einer gemeldeten Rechnung; der Storno läuft über invoice-reversal (assertInvoiceNotInClosedVatQuarter).
+  const vl = await import('../../src/core/tax/vat-period-lock.ts');
+  const [jj, mm] = TODAY.split('-').map(Number);
+  const w = await welt({ fresh: false, productId: 'p9' });
+  pay(w.invId, 250, 'card', 'normal');
+  const u = await welt({ fresh: false, productId: 'p8' });
+  DB.run(`INSERT INTO vat_filings (id, branch_id, year, quarter, filed_at, filed_by, invoice_count, snapshot_json, created_at)
+    VALUES ('vf-ic', 'branch-main', ?, ?, ?, 'user-test', 0, '{}', ?)`, [jj, Math.ceil(mm / 3), new Date().toISOString(), new Date().toISOString()]);
+  const fp = vl.vatFingerprint(w.invId);
+  ok(s('SELECT status FROM invoices WHERE id = ?', [w.invId]) === 'FINAL' && !!fp, 'VATLOCK voll bezahlt: FINAL, in der VAT-Meldung des eingereichten Quartals');
+  const vor = JSON.stringify([st(w.tid), bal('AGENT_COMMISSION'), bal('COGS')]);
+  const e = wirft(() => imHaus(() => house.undoTransferConversionInHouse(w.tid, 'branch-main')));
+  ok(e === 'TRANSFER_INVOICE_PAID' && JSON.stringify([st(w.tid), bal('AGENT_COMMISSION'), bal('COGS')]) === vor,
+    `VATLOCK Undo Convert einer gemeldeten Rechnung: Nein, nichts geändert (${e})`);
+  // Neuberechnung des Anteils (Abzüge geändert) ändert nur Aufwand/Verbindlichkeit — die gemeldeten VAT-Daten bleiben gleich.
+  must(await shareCmd.runSetCollection(deps(), identity('transfers.set_collection'),
+    { transferId: w.tid, expectedRevision: trev(w.tid), deductVat: true, deductCardFees: true }), 'vat-flags');
+  ok(vl.vatFingerprint(w.invId)?.data === fp?.data && near(st(w.tid).share, r3((120 - invVat(w.invId) - fees(w.invId)) / 2)),
+    'VATLOCK Neuberechnung im eingereichten Quartal: VAT-Meldung unverändert, nur der Anteil (Differenz)');
+  // Unbezahlt = nicht gemeldet ⇒ Undo bleibt möglich, die Meldung ist nicht betroffen.
+  ok(vl.vatFingerprint(u.invId) === null, 'VATLOCK unbezahlte „I collected"-Rechnung steht nicht in der VAT-Meldung');
+  const out = imHaus(() => house.undoTransferConversionInHouse(u.tid, 'branch-main'));
+  ok(out.invoiceReversed && near(st(u.tid).share, 0), 'VATLOCK Undo einer nicht gemeldeten Rechnung geht (Anteil 0)');
+  ok(/assertInvoiceNotInClosedVatQuarter\(invoiceId\)/.test(src('src/core/invoices/invoice-reversal.ts')),
+    'VATLOCK der Storno beim Undo prüft die VAT-Sperre (invoice-reversal)');
+  DB.run("DELETE FROM vat_filings WHERE id = 'vf-ic'");
+}
+
 // ── 11) Registry, Rechte, Rust, Doku-Anker ────────────────────────────────
 {
   ok(registry.ALLOWED_MUTATIONS.includes('transfers.set_collection') && registry.ALLOWED_MUTATIONS.includes('agents.share_movement'),

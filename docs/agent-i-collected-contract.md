@@ -3,7 +3,7 @@
 Kanonische Beschreibung. Code: `src/core/agents/agent-share.ts` (Kern), `agent-share-house.ts` (Hausfolgen Primary/PC2),
 `src/core/bridge/agent-share-commands.ts` (Fernbefehle), UI `src/components/agents/AgentSharePanel.tsx`,
 `AgentCollectionFields.tsx`, Statement `src/core/pdf/agent-settlement-statement.ts`.
-Beweise: `test/agent-share/i-collected.test.ts` (Verhalten, 150 Prüfungen), `test/e2e/agent-i-collected.e2e.mjs` (Primary + PC2).
+Beweise: `test/agent-share/i-collected.test.ts` (Verhalten, 180 Prüfungen), `test/e2e/agent-i-collected.e2e.mjs` (Primary + PC2).
 
 ## 1. Abgrenzung
 
@@ -20,7 +20,9 @@ Beweise: `test/agent-share/i-collected.test.ts` (Verhalten, 150 Prüfungen), `te
 2. Die bisherige Verkaufsforderung am Agenten (`AGENT_TRANSFER_SOLD`, z. B. 190) wird in derselben Transaktion
    rückgebucht. Die Kundenrechnung bucht Umsatz, VAT und Wareneinsatz. So entsteht kein doppelter Umsatz oder Wareneinsatz.
 3. Gesperrt, wenn beim Agenten schon Abrechnungszahlungen gebucht sind (`I_COLLECTED_AGENT_PAID`). Bereits erhaltenes
-   Agentengeld wird nie ungeprüft zur Endkundenzahlung.
+   Agentengeld wird nie ungeprüft zur Endkundenzahlung: nichts wird übernommen oder geändert. „Agent collected" bleibt
+   möglich (die Zahlung zieht wie bisher in die Agentenrechnung). Umgekehrt nimmt ein „I collected"-Transfer keine
+   Agentenabrechnungszahlung (`transfers.mark_settled`) an.
 4. Atomar: Rechnung, Transfer, Abrechnungszeile, Agentenanteil und Hauptbuch laufen in EINER Transaktion. Scheitert der
    Abgleich, wird alles verworfen (rollback-only).
 
@@ -36,7 +38,7 @@ Full:   kein Agentenanteil (bestehende Regel)
 - Our Price (`agent_price`) ist die Grundlage des Anteils. Der tatsächliche Einkaufspreis wirkt nur auf den Wareneinsatz.
 - Rechnungs-VAT = Summe der Zeilen-VAT abzüglich der VAT aktiver Gutschriften. Kartengebühren = die gebuchten
   CardFees-Ausgaben der Rechnung (Normal 2,2 %, Amex 2,5 %, gemischte Zahlungen je Zahlung). Keine neue VAT auf die Provision.
-- **Auslegung zur Owner-Prüfung:** Bei Margin-Rechnungen ist die Rechnungs-VAT die VAT auf die GESAMTE Marge (Verkauf −
+- **Owner-bestätigt 03.12.2026:** Bei Margin-Rechnungen ist die Rechnungs-VAT die VAT auf die GESAMTE Marge (Verkauf −
   Einkauf), nicht nur auf den Überschuss über Our Price. „Deduct VAT" zieht die tatsächliche Rechnungs-VAT ab (Spezifikation
   Punkt 3). Liegt Our Price über dem Einkauf, ist der Abzug größer als die VAT-Last auf den Überschuss allein.
 - Die Abzüge sind zwei Checkboxen, beide standardmäßig aus und nur für I collected wirksam. Sie lassen sich wählen bei
@@ -54,8 +56,14 @@ Full:   kein Agentenanteil (bestehende Regel)
   beide über `store.agents.get`.
 - **Pay agent share:** Voll- oder Teilzahlung, Datum (nicht in der Zukunft, nicht vor dem Buchungsstichtag), Zahlweg Cash,
   Bank oder Benefit. Eine Überzahlung über den offenen Anteil wird abgewiesen.
-- **Rückforderung:** Sinkt der Anteil unter das Ausgezahlte (z. B. durch eine Retoure), zeigt das Panel „Reclaim". Die
-  Rückzahlung wird als „Record repayment by agent" gebucht.
+- **Rückforderung:** Sinkt der Anteil unter das Ausgezahlte (z. B. durch eine Retoure), zeigt das Panel „Reclaim".
+  Vollständig abschließbar über jede Mischung aus:
+  - „Record repayment by agent": tatsächliche Rückzahlung über Cash, Bank oder Benefit, auch in Teilbeträgen;
+  - „Offset against agent share" (`offset_reclaim`, ab 03.12.): manuelle Verrechnung mit dem OFFENEN Agentenanteil eines
+    anderen „I collected"-Transfers desselben Agenten. Zwei verbundene Zeilen (Rückzahlung `offset` am Rückforderungs-Transfer,
+    Auszahlung `offset` am Ziel). Hauptbuch: COMMISSION_PAYABLE_AGENT Soll (Ziel) an Haben (Rückforderung), Quelle
+    AGENT_SHARE, ohne Geldkonto; der Agentensaldo bleibt gleich. Storno einer Seite storniert beide.
+  Mehr als die Rückforderung bzw. mehr als der offene Zielanteil wird abgewiesen.
 - **Verrechnung:** nur manuell, nie automatisch. Gegen eine offene Agent-collected-Forderung desselben Agenten (verkauft,
   ohne Rechnung). Ein Verrechnungsziel ist gegen Convert, Delete und Cancel geschützt.
 - **Storno** einer Zahlung, Rückzahlung oder Verrechnung nur mit Grund. Der Anteil selbst folgt der Rechnung und ist nicht
@@ -67,17 +75,24 @@ Full:   kein Agentenanteil (bestehende Regel)
 
 - Undo Convert nur innerhalb der bestehenden Rechnungssperren und nur ohne Agentenauszahlungen oder Verrechnungen. Danach
   ist der Transfer wieder „Agent collected sold" mit der ursprünglichen Forderung.
-- Die VAT-Sperre, der Buchungsstichtag und die Audit-Historie (`audit_log`) gelten unverändert.
+- Die VAT-Sperre, der Buchungsstichtag und die Audit-Historie (`audit_log`) gelten unverändert. In der VAT-Meldung steht
+  nur eine FINAL-Rechnung (voll bezahlt). Undo Convert verlangt eine Rechnung ohne Zahlung, trifft also nie eine gemeldete
+  Rechnung; der Storno prüft die Sperre zusätzlich (`invoice-reversal.ts` → `assertInvoiceNotInClosedVatQuarter`).
+  Eine Neuberechnung des Anteils ändert nur Aufwand und Verbindlichkeit, nie die gemeldeten VAT-Daten.
 
 ## 6. Primary und PC2
 
 - Neue Fernbefehle (Rust `REMOTE_OPS`, Registry 137 Buchungen / 225 Rust):
-  `transfers.set_collection` (Abzüge am Transfer) und `agents.share_movement` (pay, repay, offset, reverse).
+  `transfers.set_collection` (Abzüge am Transfer) und `agents.share_movement` (pay, repay, offset, offset_reclaim, reverse).
   Beide laufen über einen dauerhaften Befehlsnachweis, eine Wiederholung derselben Kennung bucht nichts doppelt.
 - Bestehende Befehle mit optionalen Feldern: `transfers.create` / `transfers.mark_sold` (`deductVat`, `deductCardFees`),
   `transfers.convert_to_invoice` (`collection: 'CUSTOMER'` + Abzüge, nur zusammen erlaubt).
-- **Alter PC2:** schickt keine dieser Felder und landet daher immer auf „Agent collected". Er kann keine falsche
-  Abrechnungsart auslösen.
+- **Alter PC2:** schickt keine dieser Felder. Ohne Abzüge am Transfer bleibt das „Agent collected" wie bisher.
+  Sind am Transfer Abzüge gewählt (bei New Transfer, Sold oder im Panel), ist er für „I collected" vorgesehen: der Primary
+  weist dann einen Convert- oder Sammelrechnungs-Rumpf OHNE ausdrückliche Wahl ab (`TRANSFER_COLLECTION_CHOICE_REQUIRED`,
+  nichts geändert). Ein aktueller PC2 schickt in diesem Fall `collection: 'AGENT'` (bewusst gewählt); ohne Abzüge bleibt
+  sein Rumpf exakt wie bisher. Grenze: ein Transfer ohne Abzüge trägt vor „Create Invoice" kein Merkmal „I collected" —
+  am alten PC2 ist „Create Invoice" dort wie bisher „Agent collected".
 
 ## 7. Referenzfall TRF-2026-00030
 

@@ -167,7 +167,7 @@ export function TransferDetail() {
     }
     const r = await w.save('transfers.convert_to_invoice', {
       local: () => convertTransferOnPrimary(t.id, billTo, collection),
-      remote: () => transferConvertBody({ id: t.id, revision: t.revision }, billTo, collection),
+      remote: () => transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees }, billTo, collection),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertOpen(false);

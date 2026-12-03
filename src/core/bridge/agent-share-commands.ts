@@ -8,6 +8,7 @@
 //   transfers.set_collection  {transferId, expectedRevision, deductVat, deductCardFees}
 //   agents.share_movement     {action: 'pay'|'repay', transferId, amount, method, date, note?}
 //                             {action: 'offset', transferId, targetTransferId, amount, date, note?}
+//                             {action: 'offset_reclaim', transferId, targetTransferId, amount, date, note?}
 //                             {action: 'reverse', movementId, reason}
 //
 // Gelesen wird der Anteil mit `store.agents.get` (Schlüssel `shareMovements`, je Transfer `agentShare`) — kein eigener Lesebefehl.
@@ -80,7 +81,7 @@ export function parseShareMovement(raw: unknown): AgentShareAction {
     if (raw.method !== 'cash' && raw.method !== 'bank' && raw.method !== 'benefit') throw new AgentSharePayloadError('method must be cash, bank or benefit');
     return { action, transferId: reqId(raw.transferId, 'transferId'), amount: amount(raw.amount), method: raw.method, date: day(raw.date), note: note(raw.note) };
   }
-  if (action === 'offset') {
+  if (action === 'offset' || action === 'offset_reclaim') {
     onlyKeys(raw, ['action', 'transferId', 'targetTransferId', 'amount', 'date', 'note']);
     return {
       action, transferId: reqId(raw.transferId, 'transferId'), targetTransferId: reqId(raw.targetTransferId, 'targetTransferId'),
@@ -92,7 +93,7 @@ export function parseShareMovement(raw: unknown): AgentShareAction {
     if (typeof raw.reason !== 'string' || !raw.reason.trim() || raw.reason.length > 500) throw new AgentSharePayloadError('a reason is required');
     return { action, movementId: reqId(raw.movementId, 'movementId'), reason: raw.reason };
   }
-  throw new AgentSharePayloadError('action must be pay, repay, offset or reverse');
+  throw new AgentSharePayloadError('action must be pay, repay, offset, offset_reclaim or reverse');
 }
 
 function deps(): EngineDeps {

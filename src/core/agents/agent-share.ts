@@ -510,6 +510,54 @@ export function offsetAgentShare(inp: ShareOffsetInput): AgentShareMovement {
   return { ...m, createdAt: now, reversedAt: null, reverseReason: null };
 }
 
+export interface ReclaimOffsetInput { transferId: string; targetTransferId: string; amount: number; date: string; note?: string | null }
+
+/**
+ * Manuelle Verrechnung einer RÜCKFORDERUNG: der Agent schuldet auf Transfer X zurück (Anteil nach Retoure/Korrektur unter
+ * dem Ausgezahlten), und wir schulden ihm auf Transfer Y (`I collected`, offener Anteil) — derselbe Agent. Nie automatisch,
+ * kein Geld. Zwei verbundene Zeilen: an X eine Rückzahlung (method 'offset'), an Y eine Auszahlung (method 'offset');
+ * Storno einer Seite storniert beide.
+ */
+export function offsetAgentReclaim(inp: ReclaimOffsetInput): AgentShareMovement {
+  const amount = R3(inp.amount);
+  if (!(amount > 0)) throw new AgentShareRejected('AGENT_SHARE_AMOUNT_INVALID', 'the amount must be more than 0');
+  assertMoneyDay(inp.date, 'offset');
+  if (inp.transferId === inp.targetTransferId) throw new AgentShareRejected('AGENT_SHARE_OFFSET_SAME', 'a transfer cannot be offset against itself');
+  const x = shareTransferOrThrow(inp.transferId);
+  const y = shareTransferOrThrow(inp.targetTransferId);
+  if (y.agentId !== x.agentId) throw new AgentShareRejected('AGENT_SHARE_OFFSET_OTHER_AGENT', 'an offset is only possible with the SAME agent');
+  const sx = shareStateOfTransfer(x.id);
+  if (amount > -sx.outstanding + EPS) {
+    throw new AgentShareRejected('AGENT_SHARE_NOTHING_TO_RECLAIM',
+      `the agent owes back only ${Math.max(0, -sx.outstanding).toFixed(3)} BHD on this transfer — nothing was offset`);
+  }
+  const sy = shareStateOfTransfer(y.id);
+  if (amount > sy.outstanding + EPS) {
+    throw new AgentShareRejected('AGENT_SHARE_OFFSET_TOO_MUCH', `only ${Math.max(0, sy.outstanding).toFixed(3)} BHD of that agent share is open — nothing was offset`);
+  }
+  const now = new Date().toISOString();
+  const idX = uuid(); const idY = uuid();
+  const occurredAt = `${inp.date}T12:00:00.000Z`;
+  const note = inp.note?.trim() || null;
+  const mx = { id: idX, branchId: x.branchId, transferId: x.id, agentId: x.agentId, kind: 'REPAYMENT' as const, amount, method: 'offset',
+    occurredAt, targetTransferId: y.id, basis: JSON.stringify({ pair: idY, ledger: true }), note: note || 'Reclaim offset against agent share' };
+  const my = { id: idY, branchId: y.branchId, transferId: y.id, agentId: y.agentId, kind: 'PAYMENT' as const, amount, method: 'offset',
+    occurredAt, targetTransferId: x.id, basis: JSON.stringify({ pair: idX, ledger: false }), note: note || 'Agent share offset against reclaim' };
+  insertMovement(mx, now);
+  insertMovement(my, now);
+  postAgentShareMovement({ id: idX, agentId: x.agentId, transferId: x.id, kind: 'RECLAIM_OFFSET', amount, occurredAt, targetTransferId: y.id });
+  return { ...mx, createdAt: now, reversedAt: null, reverseReason: null };
+}
+
+/** Die verbundene Zeile einer Rückforderungs-Verrechnung (oder null). */
+function reclaimPair(m: AgentShareMovement): { pair: string; ledger: boolean } | null {
+  if (m.method !== 'offset' || (m.kind !== 'PAYMENT' && m.kind !== 'REPAYMENT') || !m.basis) return null;
+  try {
+    const b = JSON.parse(m.basis) as { pair?: unknown; ledger?: unknown };
+    return typeof b.pair === 'string' ? { pair: b.pair, ledger: b.ledger === true } : null;
+  } catch { return null; }
+}
+
 /** Der Ziel-Transfer: um `delta` mehr (oder weniger) bezahlt — dieselben Felder wie „Settle". */
 function applyTargetSettlement(targetTransferId: string, delta: number, now: string): void {
   const r = query('SELECT settlement_amount, settlement_paid_amount, settled_at FROM agent_transfers WHERE id = ?', [targetTransferId])[0];
@@ -538,6 +586,16 @@ export function reverseAgentShareMovement(movementId: string, reason: string): A
   }
   const now = new Date().toISOString();
   const userId = (() => { try { return currentUserId(); } catch { return null; } })();
+  const paar = reclaimPair(m);
+  if (paar) {
+    // Rückforderungs-Verrechnung: beide Seiten zusammen; das Hauptbuch hängt an der Rückzahlungsseite.
+    const other = query('SELECT reversed_at FROM agent_share_movements WHERE id = ?', [paar.pair])[0];
+    if (!other) throw new AgentShareRejected('AGENT_SHARE_MOVEMENT_NOT_FOUND', 'the other side of this offset is missing — nothing was changed');
+    getDatabase().run('UPDATE agent_share_movements SET reversed_at = ?, reversed_by = ?, reverse_reason = ? WHERE id IN (?, ?)',
+      [now, userId, why, movementId, paar.pair]);
+    reverseSource('AGENT_SHARE', paar.ledger ? movementId : paar.pair, now);
+    return { ...m, reversedAt: now, reverseReason: why };
+  }
   getDatabase().run('UPDATE agent_share_movements SET reversed_at = ?, reversed_by = ?, reverse_reason = ? WHERE id = ?', [now, userId, why, movementId]);
   reverseSource('AGENT_SHARE', movementId, now);
   if (m.kind === 'OFFSET' && m.targetTransferId) applyTargetSettlement(m.targetTransferId, -m.amount, now);

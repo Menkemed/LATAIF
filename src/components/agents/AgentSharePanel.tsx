@@ -3,6 +3,8 @@
 //   • nach einer „I collected"-Rechnung: Anteil, bezahlt, verrechnet, Rückforderung, offen — Pay agent share (voll/teilweise,
 //     Tag, Zahlungsweg), Rückzahlung einer Überzahlung, manuelle Verrechnung mit einer offenen „Agent collected"-Forderung
 //     desselben Agenten, Storno (mit Grund). Gebucht wird am Primary (`agent-share-house.ts`).
+//   • Rückforderung (der Agent schuldet zurück): Rückzahlung (Cash/Bank/Benefit, auch teilweise) ODER manuelle Verrechnung
+//     mit dem offenen Agentenanteil eines anderen „I collected"-Transfers desselben Agenten.
 import { useMemo, useState } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -27,7 +29,7 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
   const { transfers, shareMovements, loadTransfers } = useAgentStore();
   const w = useSharedWrites();
   const [flags, setFlags] = useState<DeductFlags>({ deductVat: transfer.deductVat === true, deductCardFees: transfer.deductCardFees === true });
-  const [form, setForm] = useState<null | 'pay' | 'repay' | 'offset'>(null);
+  const [form, setForm] = useState<null | 'pay' | 'repay' | 'offset' | 'offset_reclaim'>(null);
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(todayIso());
   const [method, setMethod] = useState<'cash' | 'bank' | 'benefit'>('cash');
@@ -41,6 +43,9 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
   const offsetTargets = useMemo(() => transfers.filter((t) => t.agentId === transfer.agentId && t.id !== transfer.id
     && t.status === 'sold' && !t.invoiceId && t.collectionMode !== 'CUSTOMER'
     && (t.settlementAmount || 0) - (t.settlementPaidAmount || 0) > 0.0005), [transfers, transfer.agentId, transfer.id]);
+  // Für eine Rückforderung: offene Agentenanteile anderer „I collected"-Transfers desselben Agenten.
+  const reclaimTargets = useMemo(() => transfers.filter((t) => t.agentId === transfer.agentId && t.id !== transfer.id
+    && t.collectionMode === 'CUSTOMER' && !!t.invoiceId && (t.agentShare?.outstanding ?? 0) > 0.0005), [transfers, transfer.agentId, transfer.id]);
 
   if (transfer.status === 'cancelled' || transfer.status === 'returned') return null;
   const iCollected = transfer.collectionMode === 'CUSTOMER' && !!transfer.invoiceId;
@@ -80,6 +85,7 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
   async function submit() {
     if (form === 'pay' || form === 'repay') await run({ action: form, transferId: transfer.id, amount, method, date, note: note || null });
     else if (form === 'offset') await run({ action: 'offset', transferId: transfer.id, targetTransferId: target, amount, date, note: note || null });
+    else if (form === 'offset_reclaim') await run({ action: 'offset_reclaim', transferId: transfer.id, targetTransferId: target, amount, date, note: note || null });
   }
 
   async function reverse(movementId: string) {
@@ -88,7 +94,7 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
     setReversing(null); setReason('');
   }
 
-  function open(kind: 'pay' | 'repay' | 'offset') {
+  function open(kind: 'pay' | 'repay' | 'offset' | 'offset_reclaim') {
     w.clear();
     setForm(kind);
     setDate(todayIso());
@@ -98,6 +104,10 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
       setTarget(t0?.id ?? '');
       const open0 = t0 ? (t0.settlementAmount || 0) - (t0.settlementPaidAmount || 0) : 0;
       setAmount(Math.round(Math.min(st.outstanding, open0) * 1000) / 1000);
+    } else if (kind === 'offset_reclaim') {
+      const t0 = reclaimTargets[0];
+      setTarget(t0?.id ?? '');
+      setAmount(Math.round(Math.min(-st.outstanding, t0?.agentShare?.outstanding ?? 0) * 1000) / 1000);
     } else {
       setAmount(Math.round(Math.abs(st.outstanding) * 1000) / 1000);
     }
@@ -161,6 +171,9 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
           {st.outstanding < -0.0005 && (
             <Button variant="primary" onClick={() => open('repay')} disabled={w.busy} data-agent-share-repay>Record repayment by agent</Button>
           )}
+          {st.outstanding < -0.0005 && reclaimTargets.length > 0 && (
+            <Button variant="ghost" onClick={() => open('offset_reclaim')} disabled={w.busy} data-agent-share-offset-reclaim>Offset against agent share</Button>
+          )}
         </div>
       )}
 
@@ -184,11 +197,23 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
               data-agent-share-amount style={{ width: '100%', padding: 6 }} />
           </label>
           <label style={{ fontSize: 12 }}>
-            <span style={{ color: '#6B7280', display: 'block', marginBottom: 4 }}>{form === 'offset' ? 'Offset date' : 'Payment date'}</span>
+            <span style={{ color: '#6B7280', display: 'block', marginBottom: 4 }}>{form === 'offset' || form === 'offset_reclaim' ? 'Offset date' : 'Payment date'}</span>
             <input type="date" value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)}
               data-agent-share-date style={{ width: '100%', padding: 6 }} />
           </label>
-          {form !== 'offset' && (
+          {form === 'offset_reclaim' && (
+            <label style={{ fontSize: 12 }}>
+              <span style={{ color: '#6B7280', display: 'block', marginBottom: 4 }}>Open agent share (I collected, same agent)</span>
+              <select value={target} onChange={(e) => setTarget(e.target.value)} data-agent-share-target style={{ width: '100%', padding: 6 }}>
+                {reclaimTargets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.transferNumber} — open {(t.agentShare?.outstanding ?? 0).toFixed(3)} BHD
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {form !== 'offset' && form !== 'offset_reclaim' && (
             <label style={{ fontSize: 12 }}>
               <span style={{ color: '#6B7280', display: 'block', marginBottom: 4 }}>Payment method</span>
               <select value={method} onChange={(e) => setMethod(e.target.value as 'cash' | 'bank' | 'benefit')}
@@ -205,7 +230,7 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
           </label>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setForm(null)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void submit()} disabled={w.busy || !(amount > 0) || (form === 'offset' && !target)}
+            <Button variant="primary" onClick={() => void submit()} disabled={w.busy || !(amount > 0) || ((form === 'offset' || form === 'offset_reclaim') && !target)}
               data-agent-share-confirm>
               {form === 'pay' ? 'Pay' : form === 'repay' ? 'Record repayment' : 'Offset'}
             </Button>
@@ -219,9 +244,10 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
             <div key={m.id} className="flex justify-between items-center" style={{ fontSize: 12, padding: '3px 0',
               color: m.reversedAt ? '#9CA3AF' : '#0F0F10', textDecoration: m.reversedAt ? 'line-through' : 'none' }}>
               <span>
-                {m.occurredAt.slice(0, 10)} · {KIND_LABEL[m.kind] ?? m.kind}
+                {m.occurredAt.slice(0, 10)} · {m.method === 'offset' && m.kind === 'PAYMENT' ? 'Offset against agent reclaim'
+                  : m.method === 'offset' && m.kind === 'REPAYMENT' ? 'Reclaim offset against agent share' : (KIND_LABEL[m.kind] ?? m.kind)}
                 {m.kind === 'SHARE' && m.amount < 0 ? ' (reduced)' : ''}
-                {m.method && m.kind !== 'OFFSET' ? ` · ${m.method}` : ''}
+                {m.method && m.kind !== 'OFFSET' && m.method !== 'offset' ? ` · ${m.method}` : ''}
                 {m.targetTransferId ? ` · ${transfers.find((t) => t.id === m.targetTransferId)?.transferNumber ?? ''}` : ''}
                 {m.reversedAt ? ` · reversed: ${m.reverseReason ?? ''}` : ''}
               </span>

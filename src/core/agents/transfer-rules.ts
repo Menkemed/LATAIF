@@ -502,13 +502,16 @@ const billToBody = (b: TransferBillTo): Record<string, unknown> =>
 /** Der Rumpf von `transfers.convert_to_invoice` — der Transfer mit seiner gesehenen Fassung. „Agent collected" schickt
  *  GENAU den bisherigen Rumpf (ein älterer Primary/PC2 versteht ihn unverändert); nur „I collected" nennt die Wahl. */
 export function transferConvertBody(
-  t: { id: string; revision?: number }, billTo: TransferBillTo, collection?: TransferCollectionChoice,
+  t: { id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean }, billTo: TransferBillTo, collection?: TransferCollectionChoice,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { transferId: t.id, expectedRevision: t.revision, ...billToBody(billTo) };
   if (collection && collection.mode === 'CUSTOMER') {
     body.collection = 'CUSTOMER';
     body.deductVat = collection.deductVat === true;
     body.deductCardFees = collection.deductCardFees === true;
+  } else if (t.deductVat === true || t.deductCardFees === true) {
+    // Abzüge gewählt ⇒ der Transfer ist für „I collected" vorgesehen; der Primary verlangt dann die ausdrückliche Wahl.
+    body.collection = 'AGENT';
   }
   return body;
 }
@@ -553,7 +556,10 @@ export function transferICollectedBlocker(t: ICollectedView, opts: { combined?: 
 
 /** Der Rumpf von `transfers.convert_many_to_invoice` — jeder Transfer mit SEINER Fassung, in der Reihenfolge der Auswahl. */
 export function transferConvertManyBody(
-  ts: ReadonlyArray<{ id: string; revision?: number }>, billTo: TransferBillTo,
+  ts: ReadonlyArray<{ id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean }>, billTo: TransferBillTo,
 ): Record<string, unknown> {
-  return { transfers: ts.map((t) => ({ id: t.id, expectedRevision: t.revision })), ...billToBody(billTo) };
+  const body: Record<string, unknown> = { transfers: ts.map((t) => ({ id: t.id, expectedRevision: t.revision })), ...billToBody(billTo) };
+  // Eine Sammelrechnung ist immer „Agent collected" — bewusst gewählt, wenn einer der Transfers Abzüge trägt.
+  if (ts.some((t) => t.deductVat === true || t.deductCardFees === true)) body.collection = 'AGENT';
+  return body;
 }

@@ -334,7 +334,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const r = await w.save('transfers.convert_to_invoice', {
       local: () => convertTransferOnPrimary(t.id, billTo, collection),
-      remote: () => transferConvertBody({ id: t.id, revision: fassung }, billTo, collection),
+      remote: () => transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees }, billTo, collection),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertModal(null);
