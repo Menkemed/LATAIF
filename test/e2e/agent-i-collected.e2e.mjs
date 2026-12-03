@@ -19,6 +19,8 @@
 //   G  PC2: Rückforderung (Abzug nach voller Auszahlung) — Verrechnung mit offenem Anteil (offset_reclaim), Storno des
 //      Paars, Rückzahlung per Bank.
 //   H  Last Name optional: New Client, Edit Client (Nachname leeren) und Schnellanlage (+ New Client) — Primary und PC2.
+//   I  v0.8.122: SALE DATE im „Sold", INVOICE DATE (vorbelegt Verkaufstag) im „Create Invoice", „Correct sale date" an der
+//      Detailseite (Nummer bleibt, alles periodengerecht); PC2 ohne den Knopf, sieht den neuen Tag.
 //
 // PROZESS-ISOLATION (Gerüst aus transfer-multi-edit.e2e.mjs): gestartet nur über `spawnTracked`, beendet nur, was dieser
 // Lauf gestartet hat oder was am EXAKTEN Test-Pfad läuft. Ports 3011/9223/9224, Datenordner com.lataif.app.e2e(.client).
@@ -257,7 +259,7 @@ function seed() {
       ['aic-ln-p', 'Nora', 'Primaryname'], ['aic-ln-c', 'Noor', 'Clientname']]) {
       insert(db, 'customers', { id, branch_id, first_name: first, last_name: last, country: 'BH', language: 'en', vip_level: 'NONE', preferences: '[]', customer_type: 'PRIVATE', sales_stage: 'active', created_at: now, updated_at: now });
     }
-    for (let i = 1; i <= 6; i++) {
+    for (let i = 1; i <= 7; i++) {
       const id = 'aic-p' + i;
       insert(db, 'products', { id, branch_id, category_id: 'cat-watch', brand: 'Omega', name: 'AIC Piece ' + i, sku: 'AIC-P' + i, condition: 'Pre-Owned', scope_of_delivery: '[]', purchase_price: 130, purchase_currency: 'BHD', planned_sale_price: 250, stock_status: 'in_stock', tax_scheme: 'MARGIN', days_in_stock: 0, quantity: 1, images: '[]', attributes: '{}', source_type: 'OWN', created_at: now, updated_at: now });
       insert(db, 'stock_lots', { id: id + '-lot', branch_id, product_id: id, unit_cost: 130, qty_total: 1, qty_remaining: 1, status: 'ACTIVE', acquired_at: now, created_at: now });
@@ -787,6 +789,100 @@ try {
           'H PC2 über die Fernbefehle customers.create / customers.update');
       }
     }
+  }
+
+  // ── I v0.8.122 Verkaufstag / Rechnungsdatum / „Correct sale date" — Primary (Maus), PC2 sieht keinen Knopf ──
+  if (szene('I')) {
+    const TAG = '2026-11-26', TAG2 = '2026-11-27';
+    const tage = (mod, id) => dbQ(BIZ_DB, `SELECT DISTINCT substr(e1.occurred_at,1,10) AS d FROM ledger_entries e1 WHERE e1.source_module = ? AND e1.source_id = ?
+      AND e1.reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`, [mod, id]).map((r) => r.d);
+    const kopf = (id) => dbQ(BIZ_DB, 'SELECT invoice_number AS nr, issued_at AS am, status, gross_amount AS brutto FROM invoices WHERE id = ?', [id])[0] || null;
+    const verkauftAm = (tid) => String(dbQ(BIZ_DB, 'SELECT sold_at AS s FROM agent_transfers WHERE id = ?', [tid])[0]?.s || '');
+    await syncRuhe();
+    // I1 New Transfer mit Übergabetag 20.11.
+    await gehFrisch(primary, '/agents');
+    const n = [];
+    if (!(await warteBis(primary, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='New Transfer')", 40000))) n.push('KEIN-KNOPF');
+    n.push(await mausText(primary, 'New Transfer'));
+    if (!(await warteBis(primary, "document.querySelector('[data-create-transfer]')", 15000))) n.push('KEINE-MASKE');
+    n.push(await maus(primary, '[data-ss-trigger="Search clients..."]')); await sleep(400);
+    n.push(await maus(primary, '[data-ss-option="aic-agent"]')); await sleep(300);
+    if (!(await warteBis(primary, "document.querySelector('[data-transfer-product=\"aic-p7\"]')", 15000))) n.push('KEIN-STUECK');
+    n.push(await maus(primary, '[data-transfer-product="aic-p7"]')); await sleep(250);
+    n.push(await mausText(primary, 'Our Price + Split')); await sleep(300);
+    n.push((await markiereFeld(primary, "SHOP'S SHARE OF EXCESS (%)")) ? 'OK' : 'KEIN-ANTEIL');
+    n.push(await tippe(primary, '[data-e2e-feld]', '50'));
+    n.push(await tippe(primary, '[data-transfer-item-price="aic-p7"]', '130'));
+    n.push((await markiereFeld(primary, 'TRANSFER DATE')) ? await setVal(primary, '[data-e2e-feld]', '2026-11-20') : 'KEIN-DATUM');
+    await sleep(300);
+    n.push(await maus(primary, '[data-create-transfer]'));
+    if (!(await warteBis(primary, "!document.querySelector('[data-create-transfer]')", 45000))) n.push('MASKE-BLEIBT');
+    ok(n.every((x) => x === 'OK'), `I „New Transfer" aic-p7 mit Übergabetag 20.11. (${n.join(',')})`);
+    await dateiBis(() => transferVon('aic-p7'));
+    let i1 = transferVon('aic-p7');
+    ok(String(dbQ(BIZ_DB, 'SELECT transferred_at AS t FROM agent_transfers WHERE id = ?', [i1.id])[0]?.t || '').startsWith('2026-11-20'), 'I Übergabetag 20.11. gespeichert');
+    // I2 „Sold" in der Liste mit SALE DATE 26.11.
+    const s = [await zurListe(primary, i1.nr)];
+    s.push(await zeileKnopf(primary, i1.nr, 'sold'));
+    s.push(await maus(primary, '[data-e2e-zeile]'));
+    if (!(await warteBis(primary, "document.querySelector('[data-transfer-sold-confirm]') && document.querySelector('[data-sold-day]')", 15000))) s.push('KEIN-FENSTER');
+    const vorbelegt = await primary.ev("return document.querySelector('[data-sold-day]')?.value || '';");
+    s.push((await markiereFeld(primary, 'ACTUAL SALE PRICE (BHD)')) ? await tippe(primary, '[data-e2e-feld]', '250') : 'KEIN-PREIS');
+    s.push(await setVal(primary, '[data-sold-day]', TAG));
+    s.push(await maus(primary, '[data-transfer-sold-confirm]'));
+    ok(s.every((x) => x === 'OK'), `I „Sold" 250 mit SALE DATE 26.11. (vorbelegt ${vorbelegt}) (${s.join(',')})`);
+    ok(vorbelegt === new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), `I SALE DATE ist mit heute vorbelegt (${vorbelegt})`);
+    await dateiBis(() => transferVon('aic-p7')?.status === 'sold');
+    ok(verkauftAm(i1.id) === `${TAG}T12:00:00.000Z` && S(tage('AGENT_TRANSFER_SOLD', i1.id)) === S([TAG]) && forderung(i1.id) === 190,
+      `I Verkaufstag 26.11., Forderung 190 am 26.11. (${verkauftAm(i1.id)} ${S(tage('AGENT_TRANSFER_SOLD', i1.id))})`);
+    // I3 „Create Invoice" in der Liste: INVOICE DATE mit dem Verkaufstag vorbelegt, „I collected".
+    const l = [await zurListe(primary, i1.nr), await zeileKnopf(primary, i1.nr, 'convert'), await maus(primary, '[data-e2e-zeile]')];
+    if (!(await warteBis(primary, "document.querySelector('[data-convert-invoice-day]') && document.querySelector('[data-collection=\"CUSTOMER\"]')", 15000))) l.push('KEIN-FENSTER');
+    const invVor = await primary.ev("return document.querySelector('[data-convert-invoice-day]')?.value || '';");
+    l.push(await maus(primary, '[data-collection="CUSTOMER"]'));
+    if (!(await warteBis(primary, "document.querySelector('[data-i-collected-summary]')", 8000))) l.push('KEINE-UEBERSICHT');
+    l.push(await maus(primary, '[data-ss-trigger="Search customers…"]')); await sleep(400);
+    l.push(await maus(primary, '[data-ss-option="aic-kunde"]')); await sleep(300);
+    l.push(await maus(primary, '[data-transfer-convert-confirm]'));
+    ok(l.every((x) => x === 'OK') && invVor === TAG, `I „Create Invoice" — INVOICE DATE vorbelegt mit dem Verkaufstag (${invVor}) (${l.join(',')})`);
+    await dateiBis(() => !!transferVon('aic-p7')?.inv, 45000);
+    i1 = transferVon('aic-p7');
+    const k0 = kopf(i1.inv);
+    ok(k0 && k0.am === `${TAG}T00:00:00.000Z` && r3(k0.brutto) === 250 && S(tage('INVOICE', i1.inv)) === S([TAG]),
+      `I Rechnung ${k0?.nr} am 26.11. über 250, gebucht am 26.11. (${S(k0)})`);
+    ok(anteil(i1.id) === 60 && bewegungen(i1.id).every((m) => dbQ(BIZ_DB, 'SELECT substr(occurred_at,1,10) AS d FROM agent_share_movements WHERE id = ?', [m.id])[0]?.d === TAG),
+      'I Agentenanteil 60 am 26.11.');
+    ok(forderung(i1.id) === 0 && ausgeglichen(), 'I Agent 0, ausgeglichen');
+    // I4 Detailseite: „Correct sale date" → 27.11.; Nummer bleibt.
+    await gehFrisch(primary, '/transfers/' + i1.id);
+    const c = [];
+    if (!(await warteBis(primary, "document.querySelector('[data-transfer-correct-sale-date]')", 30000))) c.push('KEIN-KNOPF');
+    c.push(await maus(primary, '[data-transfer-correct-sale-date]'));
+    if (!(await warteBis(primary, "document.querySelector('[data-sale-date-modal]')", 10000))) c.push('KEIN-FENSTER');
+    const sdVor = await primary.ev("return document.querySelector('[data-sale-date-day]')?.value || '';");
+    c.push(await setVal(primary, '[data-sale-date-day]', TAG2));
+    c.push(await tippe(primary, '[data-sale-date-reason]', 'agent sold on the 27th'));
+    c.push(await maus(primary, '[data-sale-date-confirm]'));
+    if (!(await warteBis(primary, "!document.querySelector('[data-sale-date-modal]')", 30000))) c.push('FENSTER-BLEIBT:' + (await primary.ev("return document.querySelector('[data-sale-date-error]')?.innerText || '';")));
+    ok(c.every((x) => x === 'OK') && sdVor === TAG, `I „Correct sale date" 26.11. → 27.11. mit Grund (${sdVor}) (${c.join(',')})`);
+    await dateiBis(() => String(kopf(i1.inv)?.am || '').startsWith(TAG2), 30000);
+    const k1 = kopf(i1.inv);
+    ok(k1 && k1.nr === k0.nr && k1.status !== 'CANCELLED' && k1.am === `${TAG2}T00:00:00.000Z` && zahl("SELECT COUNT(*) AS n FROM invoices WHERE customer_id = 'aic-kunde' AND gross_amount = 250 AND status != 'CANCELLED' AND id = ?", [i1.inv]) === 1,
+      `I Nummer bleibt ${k1?.nr}, Datum 27.11. (${S(k1)})`);
+    // Die alte SHARE-Bewegung ist gegengebucht (reversed_at); lebend bleibt genau eine über 60 am 27.11.
+    const lebend = bewegungen(i1.id).filter((m) => m.kind === 'SHARE' && !m.rev);
+    const lebendTag = lebend.map((m) => dbQ(BIZ_DB, 'SELECT substr(occurred_at,1,10) AS d FROM agent_share_movements WHERE id = ?', [m.id])[0]?.d);
+    ok(verkauftAm(i1.id).startsWith(TAG2) && S(tage('INVOICE', i1.inv)) === S([TAG2]) && lebend.length === 1 && r3(lebend[0].amount) === 60
+      && S(lebendTag) === S([TAG2]) && S(tage('AGENT_SHARE', lebend[0].id)) === S([TAG2]) && offen(i1.id) === 60,
+      `I Verkauf, Rechnungsbuchung und Anteil am 27.11.; Anteil 60 offen (${S(tage('INVOICE', i1.inv))} ${S(lebendTag)} ${S(bewegungen(i1.id))})`);
+    ok(saldo("account = 'ACCOUNTS_RECEIVABLE' AND source_id = ?", [i1.inv]) === 250 && ausgeglichen(), 'I Forderung Endkunde 250, ausgeglichen');
+    ok(zahl("SELECT COUNT(*) AS n FROM audit_log WHERE entity_id = ? AND field_name = 'sold_at'", [i1.id]) === 1, 'I Protokoll mit Grund');
+    // I5 PC2: kein „Correct sale date" (nur am Primary), das neue Datum kommt an.
+    await syncRuhe();
+    client = await lade(client, '/transfers/' + i1.id);
+    await waitFor(client, '[data-agent-share-figures]', 40000);
+    ok(!(await exists(client, '[data-transfer-correct-sale-date]')), 'I PC2 zeigt „Correct sale date" nicht (nur am Primary)');
+    ok(await warteBis(client, `document.body.innerText.includes('sold ${TAG2}')`, 30000), 'I PC2 sieht den berichtigten Verkaufstag');
   }
 
 } catch (e) {

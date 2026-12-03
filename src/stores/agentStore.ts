@@ -108,6 +108,7 @@ import { agentUpdateInput } from '@/core/masterdata/masterdata-rules';
 // CENTRAL-UI-PARITY R6E — „Undo convert" storniert die Rechnung über die geteilte Grundlage.
 import { reverseInvoiceInHouse } from '@/core/invoices/invoice-reversal';
 import { TransferActionRejected, transferICollectedBlocker } from '@/core/agents/transfer-rules';
+import { correctionDateIssue } from '@/core/ledger/correction-dates';
 // v0.8.121 — „I collected from customer": Abrechnungsart, Agentenanteil (Abgleich nur der Differenz), Sperren.
 import {
   readCollection, writeCollection, reconcileAgentShare, shareMovements, shareStateOf, shareStateOfTransfer,
@@ -165,7 +166,7 @@ function verkaufsforderungWiederStellen(transferId: string, occurredAt: string):
  * Abrechnungsart am Transfer und der Agentenanteil wird gebucht (Aufwand an Verbindlichkeit).
  * Läuft in der Transaktion des Aufrufers; jeder Fehler (auch eine abgefangene Buchung) bricht dort alles ab.
  */
-function convertICollected(transfer: AgentTransfer, customerId: string, flags: { deductVat: boolean; deductCardFees: boolean }): Invoice {
+function convertICollected(transfer: AgentTransfer, customerId: string, flags: { deductVat: boolean; deductCardFees: boolean }, invoiceDate?: string): Invoice {
   const transferId = transfer.id;
   const prod = query(`SELECT id, tax_scheme, purchase_price FROM products WHERE id = ?`, [transfer.productId])[0];
   const scheme = ((prod?.tax_scheme as TaxScheme | undefined) || 'MARGIN') as TaxScheme;
@@ -191,7 +192,8 @@ function convertICollected(transfer: AgentTransfer, customerId: string, flags: {
     }],
     // Keine internen Agentenangaben auf der Kundenrechnung.
     undefined,
-    undefined, undefined, undefined, undefined,
+    // v0.8.122 — das gewählte Rechnungsdatum (sonst heute, wie bisher).
+    invoiceDate, undefined, undefined, undefined,
     { allowWithAgent: true },
   );
   useAgentStore.getState().updateTransfer(transferId, { invoiceId: invoice.id });
@@ -200,11 +202,38 @@ function convertICollected(transfer: AgentTransfer, customerId: string, flags: {
     postAgentTransferSoldReversed(transferId);
   }
   writeCollection(transferId, { mode: 'CUSTOMER', deductVat: flags.deductVat, deductCardFees: flags.deductCardFees, invoiceId: invoice.id, plannedMode: 'CUSTOMER' });
-  // Die Agentenschuld entsteht JETZT, mit der Rechnung — unabhängig von Kundenzahlungen.
-  reconcileAgentShare(transferId);
+  // Die Agentenschuld entsteht mit der Rechnung (an ihrem Tag) — unabhängig von Kundenzahlungen.
+  reconcileAgentShare(transferId, invoiceDate ? invoice.issuedAt : undefined);
   useCustomerStore.getState().loadCustomers();
   eventBus.emit('agent_transfer.invoice_created', 'agent_transfer', transferId, { invoiceId: invoice.id, collection: 'CUSTOMER' });
   return invoice;
+}
+
+/**
+ * v0.8.122 — ein gewählter Geschäftstag als Zeitpunkt: ohne Wahl (oder heute) der jetzige Zeitpunkt wie bisher; sonst der
+ * Tag mittags (UTC). Nicht in der Zukunft, nicht vor `notBefore` (Übergabe- bzw. Verkaufstag), nicht vor dem
+ * Buchungsstichtag und nicht in einem gemeldeten Quartal.
+ */
+export function saleDayIso(day: string | undefined, notBefore: string, what: 'sale' | 'invoice'): string {
+  const now = new Date().toISOString();
+  if (day === undefined || day === null || day === '') return now;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) {
+    throw new TransferActionRejected(what === 'sale' ? 'SALE_DATE_INVALID' : 'INVOICE_DATE_INVALID', 'choose a day (YYYY-MM-DD)');
+  }
+  const d = new Date();
+  const heute = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  if (day === heute) return now;
+  if (day > heute) throw new TransferActionRejected(what === 'sale' ? 'SALE_DATE_FUTURE' : 'INVOICE_DATE_FUTURE', `the ${what} date cannot be in the future`);
+  const grenze = notBefore.slice(0, 10);
+  if (grenze && day < grenze) {
+    throw new TransferActionRejected(what === 'sale' ? 'SALE_DATE_BEFORE_TRANSFER' : 'INVOICE_DATE_BEFORE_SALE',
+      what === 'sale' ? `the sale date cannot be before the transfer date (${grenze})` : `the invoice date cannot be before the sale date (${grenze})`);
+  }
+  const iso = `${day}T12:00:00.000Z`;
+  let branchId: string; try { branchId = currentBranchId(); } catch { branchId = 'branch-main'; }
+  const issue = correctionDateIssue(branchId, [{ iso, what: what === 'sale' ? 'the sale' : 'the invoice' }]);
+  if (issue) throw new TransferActionRejected(issue.code, issue.message);
+  return what === 'invoice' ? `${day}T00:00:00.000Z` : iso;
 }
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
@@ -230,7 +259,7 @@ interface AgentStore {
   createTransfer: (data: Partial<AgentTransfer>) => AgentTransfer;
   updateTransfer: (id: string, data: Partial<AgentTransfer>) => void;
   /** v0.8.121 — `flags`: die Abzüge für „I collected" beim Verkauf festlegen (übernimmt sie später „Create Invoice"). */
-  markTransferSold: (id: string, actualPrice: number, buyerInfo?: string, acknowledgeBelowPrice?: boolean, flags?: { deductVat: boolean; deductCardFees: boolean; plan?: 'AGENT' | 'CUSTOMER' | null }) => void;
+  markTransferSold: (id: string, actualPrice: number, buyerInfo?: string, acknowledgeBelowPrice?: boolean, flags?: { deductVat: boolean; deductCardFees: boolean; plan?: 'AGENT' | 'CUSTOMER' | null }, opts?: { soldDate?: string }) => void;
   // Vereinfachtes Approval-Flow (User-Spec): vom Customer ausgehend einen
   // Agent-Account finden oder anlegen. Im neuen Flow ist "Approval" =
   // automatisch erzeugter Account pro Customer beim ersten Transfer.
@@ -247,7 +276,7 @@ interface AgentStore {
   // wird in der UI ausgeblendet.
   // v0.8.121 — `opts.collection = 'CUSTOMER'` („I collected from customer"): Kundenrechnung über den VOLLEN Verkaufspreis,
   // der Agentenanteil wird Aufwand/Verbindlichkeit. Ohne `opts` exakt wie bisher („Agent collected").
-  convertTransferToInvoice: (transferId: string, customerId: string, opts?: { collection?: 'AGENT' | 'CUSTOMER'; deductVat?: boolean; deductCardFees?: boolean }) => Invoice;
+  convertTransferToInvoice: (transferId: string, customerId: string, opts?: { collection?: 'AGENT' | 'CUSTOMER'; deductVat?: boolean; deductCardFees?: boolean; invoiceDate?: string }) => Invoice;
   // Plan §Agent §Convert §Bulk (User-Spec): mehrere sold-Transfers EINES Agents in EINE
   // gemeinsame Multi-Line-Invoice umwandeln. Validiert atomisch: alle sold, kein invoiceId,
   // alle gleicher Agent. Migriert pro Transfer bestehende Settle-Payments in die neue Invoice.
@@ -491,7 +520,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     get().loadTransfers();
   },
 
-  markTransferSold: (id, actualPrice, buyerInfo, acknowledgeBelowPrice, flags) => {
+  markTransferSold: (id, actualPrice, buyerInfo, acknowledgeBelowPrice, flags, opts) => {
     const transfer = get().getTransfer(id);
     if (!transfer) return;
     // STOCK-LOT-INTEGRITY — nur ein Vorgang, der noch draußen ist, wird verkauft: ein zweiter
@@ -516,7 +545,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       );
     }
     const settlement = econ.ourSettlement;
-    const now = new Date().toISOString();
+    // v0.8.122 — der Verkaufstag: heute (wie bisher) oder ein gewählter vergangener Tag (nicht vor der Übergabe, offen).
+    const now = saleDayIso(opts?.soldDate, String(query('SELECT transferred_at FROM agent_transfers WHERE id = ?', [id])[0]?.transferred_at ?? ''), 'sale');
     // STOCK-LOT-INTEGRITY — VOR jedem Schreiben: ist das Stück da? Mit Los: ein offenes Los
     // (ältestes zuerst); ohne Los: `products.quantity` ≥ 1. Sonst kein Verkauf.
     const lotTracked = hasLotHistory(transfer.productId);
@@ -551,7 +581,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       `UPDATE products SET
          stock_status = CASE WHEN COALESCE(quantity,0) > 0 THEN stock_status ELSE 'sold' END,
          last_sale_price = ?, updated_at = ? WHERE id = ?`,
-      [actualPrice, now, transfer.productId]);
+      [actualPrice, new Date().toISOString(), transfer.productId]);
     trackProductRow(transfer.productId);   // LAN-Sync Phase 1b
     db.run('UPDATE agent_transfers SET stock_lot_id = ?, stock_taken = 1 WHERE id = ?', [heldLot ? String(heldLot.id) : null, id]);
     trackChange('agent_transfers', id, 'update', {});
@@ -843,7 +873,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         throw new AgentShareRejected('I_COLLECTED_BILL_TO_AGENT',
           'with "I collected from customer" the invoice goes to the END customer, not to the agent — pick the buyer, or use "Agent collected"');
       }
-      return convertICollected(transfer, customerId, { deductVat: opts.deductVat === true, deductCardFees: opts.deductCardFees === true });
+      return convertICollected(transfer, customerId, { deductVat: opts.deductVat === true, deductCardFees: opts.deductCardFees === true }, opts.invoiceDate);
     }
     // Plan §Agent §Settle+Invoice (User-Spec): bestehende Settle-Payments
     // werden in die neue Invoice migriert (statt zu blocken). Kein Geld-Verlust,
@@ -887,7 +917,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       `Agent settlement · transfer ${transfer.transferNumber}`,
       // B5 — Agent-Settlement IST der kanonische, legitime Verkauf des with_agent-Stuecks →
       // den With-Agent-Guard in createDirectInvoice bewusst umgehen (opts.allowWithAgent).
-      undefined, undefined, undefined, undefined,
+      // v0.8.122 — das gewählte Rechnungsdatum (sonst heute, wie bisher).
+      opts?.invoiceDate, undefined, undefined, undefined,
       { allowWithAgent: true },
     );
 

@@ -33,7 +33,7 @@ import { AgentSharePanel } from '@/components/agents/AgentSharePanel';
 import { WriteError } from '@/components/shared/WriteError';
 import { TransferEditModal } from '@/components/agents/TransferEditModal';
 import {
-  canUndoTransferConvert, convertTransferOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
+  canUndoTransferConvert, convertTransferOnPrimary, correctTransferSaleDateOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
 } from '@/core/agents/transfer-house';
 import { customerFullName } from '@/core/customers/customer-name';
 
@@ -103,6 +103,16 @@ export function TransferDetail() {
   // Owner 14.11.2026 — „Edit" und „Remove" im gemeinsamen Fenster (TransferEditModal); `'remove'` öffnet es dort.
   const [editOpen, setEditOpen] = useState<false | 'edit' | 'remove'>(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // v0.8.122 — „Correct sale date" (nur am Primary): Verkaufstag, bei unbezahlter Rechnung auch deren Datum — Nummer bleibt.
+  const [sdOpen, setSdOpen] = useState(false);
+  const [sdDay, setSdDay] = useState('');
+  const [sdReason, setSdReason] = useState('');
+  const [sdError, setSdError] = useState('');
+  const [sdBusy, setSdBusy] = useState(false);
+  // v0.8.122 — Verkaufstag im Record Sale und Rechnungsdatum im Create Invoice (vorbelegt: heute bzw. Verkaufstag).
+  const [soldDay, setSoldDay] = useState('');
+  const [invDay, setInvDay] = useState('');
+  const heuteJetzt = (): string => (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
 
   if (!transfer) {
     return (
@@ -148,6 +158,7 @@ export function TransferDetail() {
     setConvertError('');
     setConvertCollection(transfer?.collectionPlan === 'CUSTOMER' ? 'CUSTOMER' : 'AGENT');
     setConvertFlags({ deductVat: transfer?.deductVat === true, deductCardFees: transfer?.deductCardFees === true });
+    setInvDay(transfer?.soldAt ? transfer.soldAt.slice(0, 10) : heuteJetzt());
     setConvertOpen(true);
   }
 
@@ -166,8 +177,11 @@ export function TransferDetail() {
       return;
     }
     const r = await w.save('transfers.convert_to_invoice', {
-      local: () => convertTransferOnPrimary(t.id, billTo, collection),
-      remote: () => transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
+      local: () => convertTransferOnPrimary(t.id, billTo, collection, invDay && invDay !== heuteJetzt() ? invDay : undefined),
+      remote: () => ({
+        ...transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
+        ...(invDay && invDay !== heuteJetzt() ? { invoiceDate: invDay } : {}),
+      }),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertOpen(false);
@@ -188,9 +202,10 @@ export function TransferDetail() {
     const fassung = fassungVon('marking this transfer sold');
     if (fassung === null) return;
     if (!await w.ok('transfers.mark_sold', {
-      local: () => { markTransferSold(t.id, soldPrice, undefined, soldAck, soldFlags); return {}; },
+      local: () => { markTransferSold(t.id, soldPrice, undefined, soldAck, soldFlags, soldDay && soldDay !== heuteJetzt() ? { soldDate: soldDay } : undefined); return {}; },
       remote: () => ({
         transferId: t.id, salePrice: soldPrice, expectedRevision: fassung,
+        ...(soldDay && soldDay !== heuteJetzt() ? { soldDate: soldDay } : {}),
         ...(soldAck ? { acknowledgeBelowPrice: true } : {}),
         ...deductFlagsBody(soldFlags, t.collectionPlan ?? null),
       }),
@@ -221,7 +236,21 @@ export function TransferDetail() {
     loadTransfers(); loadInvoices(); loadProducts();
   }
 
+  /** v0.8.122 — „Correct sale date": am Primary, solange nichts bezahlt ist (die Hausfunktion prüft alles noch einmal). */
+  async function verkaufstagBerichtigen() {
+    const t = transfer!;
+    setSdBusy(true); setSdError('');
+    try {
+      await correctTransferSaleDateOnPrimary(t.id, sdDay, sdReason, t.revision || undefined);
+      setSdOpen(false);
+      loadTransfers(); loadInvoices();
+    } catch (e) {
+      setSdError(e instanceof Error ? e.message : String(e));
+    } finally { setSdBusy(false); }
+  }
+
   const formattedTransferred = (transfer.transferredAt || transfer.createdAt || '').split('T')[0];
+  const heuteTag = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
   const formattedSold = transfer.soldAt ? transfer.soldAt.split('T')[0] : '';
   const formattedReturned = transfer.returnedAt ? transfer.returnedAt.split('T')[0] : '';
 
@@ -284,7 +313,7 @@ export function TransferDetail() {
           <div className="flex flex-wrap gap-2">
             {transfer.status === 'transferred' && (
               <>
-                <Button variant="primary" onClick={() => { w.clear(); setSoldPrice(transfer.agentPrice); setSoldFlags(deductFlagsOf(transfer)); setSoldOpen(true); }}
+                <Button variant="primary" onClick={() => { w.clear(); setSoldPrice(transfer.agentPrice); setSoldFlags(deductFlagsOf(transfer)); setSoldDay(heuteJetzt()); setSoldOpen(true); }}
                   data-transfer-detail-sold>
                   Mark as Sold
                 </Button>
@@ -309,6 +338,13 @@ export function TransferDetail() {
                   </Button>
                 )}
               </>
+            )}
+            {transfer.status === 'sold' && !w.remote && (!linkedInvoice || (linkedInvoice.paidAmount || 0) <= 0.005) && (
+              <Button variant="ghost" data-transfer-correct-sale-date onClick={() => {
+                setSdDay(formattedSold || heuteTag); setSdReason(''); setSdError(''); setSdOpen(true);
+              }}>
+                Correct sale date
+              </Button>
             )}
             <Button variant="ghost" onClick={() => { w.clear(); setEditOpen('edit'); }}
               data-transfer-detail-edit>
@@ -460,6 +496,8 @@ export function TransferDetail() {
                 placeholder="Actually sold — may differ"
                 value={soldPrice || ''}
                 onChange={e => { setSoldPrice(Number(e.target.value)); setSoldAck(false); }} />
+              <Input label="SALE DATE" type="date" value={soldDay} min={formattedTransferred || undefined} max={heuteJetzt()}
+                onChange={e => setSoldDay(e.target.value)} data-sold-day />
               <AgentDeductCheckboxes withPlan value={soldFlags} onChange={setSoldFlags} />
 
               {/* Live-Vorschau */}
@@ -514,6 +552,8 @@ export function TransferDetail() {
       {/* Convert Modal */}
       <Modal open={convertOpen} onClose={() => setConvertOpen(false)} title="Create Invoice from Transfer" width={460}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Input label="INVOICE DATE" type="date" value={invDay} min={formattedSold || undefined} max={heuteJetzt()}
+            onChange={e => setInvDay(e.target.value)} data-convert-invoice-day />
           {(() => {
             const iBlock = transferICollectedBlocker(transfer);
             return (
@@ -600,6 +640,28 @@ export function TransferDetail() {
             <Button variant="ghost" onClick={() => setConvertOpen(false)}>Cancel</Button>
             <Button variant="primary" onClick={() => void handleConvertConfirm()} disabled={w.busy} data-transfer-convert-confirm>
               <FileText size={14} /> Create Invoice
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* v0.8.122 — Correct sale date */}
+      <Modal open={sdOpen} onClose={() => setSdOpen(false)} title="Correct sale date" width={420}>
+        <div className="flex flex-col gap-3" data-sale-date-modal>
+          <p style={{ fontSize: 12, color: '#4B5563', margin: 0 }}>
+            {linkedInvoice
+              ? `The sale date and the date of invoice ${formatInvoiceDisplayShort(linkedInvoice)} move to this day. The invoice number stays; the bookings are reversed on their old day and booked again on the new day.`
+              : 'The sale date moves to this day; the sale booking is reversed on its old day and booked again on the new day.'}
+          </p>
+          <Input label="SALE DATE" type="date" value={sdDay} min={formattedTransferred || undefined} max={heuteTag}
+            onChange={e => setSdDay(e.target.value)} data-sale-date-day />
+          <Input label="REASON" value={sdReason} onChange={e => setSdReason(e.target.value)} placeholder="e.g. agent sold on this day" data-sale-date-reason />
+          {sdError && <div style={{ fontSize: 12, color: '#DC2626' }} data-sale-date-error>{sdError}</div>}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setSdOpen(false)}>Cancel</Button>
+            <Button variant="primary" disabled={sdBusy || !sdDay || sdReason.trim().length < 3 || sdDay === formattedSold}
+              onClick={() => void verkaufstagBerichtigen()} data-sale-date-confirm>
+              Correct date
             </Button>
           </div>
         </div>

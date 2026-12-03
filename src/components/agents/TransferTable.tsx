@@ -115,12 +115,13 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
 
   /** R4C.2 — verkauft. Der Preis unter „Our Price" braucht die ausdrueckliche Bestaetigung — dieselbe wie auf der
    *  Detailseite (Checkbox im Dialog); ohne sie lehnten beide Rechner den Verkauf aus der Liste immer ab. */
-  async function transferVerkauft(transferId: string, salePrice: number, ack: boolean, flags?: DeductFlags): Promise<boolean> {
+  async function transferVerkauft(transferId: string, salePrice: number, ack: boolean, flags?: DeductFlags, day?: string): Promise<boolean> {
+    const tag = day && day !== heuteJetzt() ? day : undefined;
     const fassung = fassungVon(transferId, 'marking this transfer sold');
     if (fassung === null) return false;
     if (!await w.ok('transfers.mark_sold', {
-      local: () => { markTransferSold(transferId, salePrice, undefined, ack, flags); return {}; },
-      remote: () => ({ transferId, salePrice, expectedRevision: fassung, ...(ack ? { acknowledgeBelowPrice: true } : {}),
+      local: () => { markTransferSold(transferId, salePrice, undefined, ack, flags, tag ? { soldDate: tag } : undefined); return {}; },
+      remote: () => ({ transferId, salePrice, expectedRevision: fassung, ...(ack ? { acknowledgeBelowPrice: true } : {}), ...(tag ? { soldDate: tag } : {}),
         ...(flags ? deductFlagsBody(flags, findTransfer(transferId)?.collectionPlan ?? null) : {}) }),
     })) return false;
     loadTransfers();
@@ -149,12 +150,17 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
 
   // Sold
   const [soldModal, setSoldModal] = useState<string | null>(null);
+  // v0.8.122 — Verkaufstag (vorbelegt heute; ein anderer Tag geht als soldDate mit).
+  const [soldDay, setSoldDay] = useState('');
+  const heuteJetzt = (): string => (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
   const [soldPrice, setSoldPrice] = useState(0);
   const [soldAck, setSoldAck] = useState(false);
   const [soldFlags, setSoldFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
 
   // Convert (single)
   const [convertModal, setConvertModal] = useState<string | null>(null);
+  // v0.8.122 — Rechnungsdatum (vorbelegt: Verkaufstag; heute = wie bisher, ohne Feld im Rumpf).
+  const [invDay, setInvDay] = useState('');
   const [convertCustomerId, setConvertCustomerId] = useState<string>('');
   const [convertMode, setConvertMode] = useState<'existing' | 'auto'>('existing');
   const [convertError, setConvertError] = useState('');
@@ -314,6 +320,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     // Die Vormerkung belegt die Wahl vor (änderbar); ohne Vormerkung wie bisher „Agent collected".
     setConvertCollection(t.collectionPlan === 'CUSTOMER' ? 'CUSTOMER' : 'AGENT');
     setConvertFlags({ deductVat: t.deductVat === true, deductCardFees: t.deductCardFees === true });
+    setInvDay(t.soldAt ? t.soldAt.slice(0, 10) : heuteJetzt());
     setConvertModal(transferId);
   }
 
@@ -334,8 +341,11 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     if (fassung === null) return;
     const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const r = await w.save('transfers.convert_to_invoice', {
-      local: () => convertTransferOnPrimary(t.id, billTo, collection),
-      remote: () => transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
+      local: () => convertTransferOnPrimary(t.id, billTo, collection, invDay && invDay !== heuteJetzt() ? invDay : undefined),
+      remote: () => ({
+        ...transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
+        ...(invDay && invDay !== heuteJetzt() ? { invoiceDate: invDay } : {}),
+      }),
     });
     if (r.kind !== 'ok') { setConvertError(fehlertext(r)); return; }
     setConvertModal(null);
@@ -479,7 +489,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             <div className="flex gap-1 flex-wrap" onClick={e => e.stopPropagation()}>
               {t.status === 'transferred' && (
                 <>
-                  <button data-transfer-sold onClick={() => { setSoldModal(t.id); setSoldPrice(t.agentPrice); setSoldAck(false); setSoldFlags(deductFlagsOf(t)); }}
+                  <button data-transfer-sold onClick={() => { setSoldModal(t.id); setSoldPrice(t.agentPrice); setSoldAck(false); setSoldFlags(deductFlagsOf(t)); setSoldDay(heuteJetzt()); }}
                     className="cursor-pointer" style={{ padding: '3px 8px', fontSize: 11, border: '1px solid #7EAA6E', color: '#7EAA6E', borderRadius: 4, background: 'none' }}>Sold</button>
                   <button data-transfer-return onClick={() => void transferZurueck(t.id)} disabled={w.busy}
                     className="cursor-pointer" style={{ padding: '3px 8px', fontSize: 11, border: '1px solid #6B7280', color: '#6B7280', borderRadius: 4, background: 'none' }}>Return</button>
@@ -548,6 +558,9 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
             placeholder="Actually sold — may differ"
             value={soldPrice || ''}
             onChange={e => { setSoldPrice(Number(e.target.value)); setSoldAck(false); }} />
+          <Input label="SALE DATE" type="date" value={soldDay} max={heuteJetzt()}
+            min={(soldModal ? (findTransfer(soldModal)?.transferredAt || '').slice(0, 10) : '') || undefined}
+            onChange={e => setSoldDay(e.target.value)} data-sold-day />
           <AgentDeductCheckboxes withPlan value={soldFlags} onChange={setSoldFlags} />
           {(() => {
             // Dieselbe Unter-Preis-Warnung wie auf der Detailseite (nur split): ohne Bestätigung kein Verkauf.
@@ -578,7 +591,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   <Button variant="ghost" onClick={() => { setSoldModal(null); setSoldAck(false); }}>Cancel</Button>
                   <Button variant="primary" onClick={() => {
                     if (soldModal && soldPrice > 0) {
-                      void transferVerkauft(soldModal, soldPrice, needsAck && soldAck, soldFlags).then((gut) => { if (gut) { setSoldModal(null); setSoldAck(false); } });
+                      void transferVerkauft(soldModal, soldPrice, needsAck && soldAck, soldFlags, soldDay).then((gut) => { if (gut) { setSoldModal(null); setSoldAck(false); } });
                     }
                   }} disabled={soldPrice <= 0 || (needsAck && !soldAck) || w.busy} data-transfer-sold-confirm>Confirm Sale</Button>
                 </div>
@@ -593,6 +606,9 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
           läuft Payment + VAT + Customer-Outstanding über die Invoice. */}
       <Modal open={!!convertModal} onClose={() => setConvertModal(null)} title="Create Invoice from Transfer" width={460}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Input label="INVOICE DATE" type="date" value={invDay} max={heuteJetzt()}
+            min={(convertModal ? (findTransfer(convertModal)?.soldAt || '').slice(0, 10) : '') || undefined}
+            onChange={e => setInvDay(e.target.value)} data-convert-invoice-day />
           {convertModal && (() => {
             const t = findTransfer(convertModal);
             if (!t) return null;

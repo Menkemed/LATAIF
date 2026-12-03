@@ -27,7 +27,9 @@ import { runExclusive } from '@/core/bridge/command-scheduler';
 import { runOnPrimary } from '@/core/data/primary-action';
 import { isClientMode } from '@/core/bridge/client-mode';
 import { watchSyncTracks } from '@/core/sync/sync-service';
-import { useAgentStore, type TransferConvertUndone } from '@/stores/agentStore';
+import { planUnpaidInvoiceDateMove, moveUnpaidInvoiceDate, type InvoiceDatePlan } from '@/core/invoices/invoice-date-move';
+import { assertNoActiveOffsetAgainst, moveShareToDate, shareMovements, shareStateOfTransfer } from '@/core/agents/agent-share';
+import { useAgentStore, saleDayIso, type TransferConvertUndone } from '@/stores/agentStore';
 import { useCustomerStore } from '@/stores/customerStore';
 import { useInvoiceStore } from '@/stores/invoiceStore';
 import { useProductStore } from '@/stores/productStore';
@@ -151,8 +153,18 @@ export interface TransferConversion {
 /** Die EINE Folge beider Umwandlungen: prüfen, ggf. den Kunden anlegen, dann die Hausfunktion. */
 function umwandeln(
   ids: readonly string[], billTo: TransferBillTo, branchId: string, combined: boolean, collection?: TransferCollectionChoice,
+  invoiceDate?: string,
 ): TransferConversion {
   const iCollected = collection?.mode === 'CUSTOMER';
+  // v0.8.122 — gewähltes Rechnungsdatum (nur Einzelrechnung): nicht vor dem Verkaufstag, nicht in der Zukunft, offen.
+  // Heute oder ohne Wahl: wie bisher (die Rechnung trägt den Zeitpunkt des Anlegens).
+  let invoiceDay: string | undefined;
+  if (invoiceDate !== undefined && invoiceDate !== '') {
+    if (combined) throw new TransferActionRejected('INVOICE_DATE_NOT_COMBINED', 'a combined invoice is dated today — choose the date on single invoices');
+    const sold = String(query('SELECT sold_at FROM agent_transfers WHERE id = ? AND branch_id = ?', [ids[0], branchId])[0]?.sold_at ?? '');
+    const iso = saleDayIso(invoiceDate, sold, 'invoice');
+    invoiceDay = iso.endsWith('T00:00:00.000Z') ? invoiceDate : undefined;
+  }
   if (iCollected && combined) {
     throw new TransferActionRejected('I_COLLECTED_NOT_COMBINED',
       '"I collected from customer" is not available for a combined invoice — invoice each transfer on its own');
@@ -221,9 +233,10 @@ function umwandeln(
   // Abrechnungsbeträge in die Rechnung umgezogen.
   const invoice = combined
     ? as.convertTransfersToInvoice([...ids], customerId)
-    : as.convertTransferToInvoice(ids[0], customerId, iCollected
-      ? { collection: 'CUSTOMER', deductVat: collection?.deductVat === true, deductCardFees: collection?.deductCardFees === true }
-      : undefined);
+    : as.convertTransferToInvoice(ids[0], customerId, {
+      ...(iCollected ? { collection: 'CUSTOMER' as const, deductVat: collection?.deductVat === true, deductCardFees: collection?.deductCardFees === true } : {}),
+      ...(invoiceDay ? { invoiceDate: invoiceDay } : {}),
+    });
   buchung();
   abgleich();
   return { invoiceId: invoice.id, customerId, customerCreated };
@@ -231,9 +244,9 @@ function umwandeln(
 
 /** „Create Invoice" eines Transfers (Liste und Detailseite). */
 export function convertTransferInHouse(
-  transferId: string, billTo: TransferBillTo, branchId: string, collection?: TransferCollectionChoice,
+  transferId: string, billTo: TransferBillTo, branchId: string, collection?: TransferCollectionChoice, invoiceDate?: string,
 ): TransferConversion {
-  return umwandeln([transferId], billTo, branchId, false, collection);
+  return umwandeln([transferId], billTo, branchId, false, collection, invoiceDate);
 }
 
 /** „Create Combined Invoice": mehrere verkaufte Transfers EINES Agenten in EINE Rechnung. */
@@ -272,9 +285,9 @@ export function createTransfersOnPrimary(form: TransferBatchForm): Promise<Agent
 
 /** „Create Invoice" am Primary. */
 export function convertTransferOnPrimary(
-  transferId: string, billTo: TransferBillTo, collection?: TransferCollectionChoice,
+  transferId: string, billTo: TransferBillTo, collection?: TransferCollectionChoice, invoiceDate?: string,
 ): Promise<TransferConversion> {
-  return amPrimary(() => convertTransferInHouse(transferId, billTo, currentBranchId(), collection));
+  return amPrimary(() => convertTransferInHouse(transferId, billTo, currentBranchId(), collection, invoiceDate));
 }
 
 /** „Create Combined Invoice" am Primary. */
@@ -574,4 +587,145 @@ export function undoTransferConversionOnPrimary(transferId: string, expectedRevi
   }
   const branchId = currentBranchId();
   return runOnPrimary(() => undoTransferConversionInHouse(transferId, branchId, expectedRevision), frischLesen);
+}
+
+// ── v0.8.122 — „Correct sale date": der Verkaufstag eines Agentenverkaufs, auch nach „Create Invoice" ──────────
+
+export interface SaleDateCorrected {
+  transferId: string;
+  /** Die Rechnung, deren Datum mitging (Nummer bleibt) — oder null (noch nicht umgewandelt). */
+  invoiceId: string | null;
+  from: string;
+  to: string;
+  /** Wurde die Verkaufsforderung an den Agenten (ohne Rechnung) an ihrem Tag gegen- und am neuen Tag neu gebucht? */
+  saleRebooked: boolean;
+  invoiceRebooked: boolean;
+  /** Wie viele Agentenanteil-Bewegungen auf den neuen Tag gingen. */
+  shareMoved: number;
+}
+
+const tagIso = (d: string): string => `${d}T12:00:00.000Z`;
+const heuteLokal = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const istTag = (d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
+
+/**
+ * Den Verkaufstag eines verkauften Transfers berichtigen — die Rechnungsnummer bleibt. Am Primary, in der Transaktion
+ * des Aufrufers. Was mitgeht, jeweils periodengerecht (Gegenbuchung am Tag des Originals, Neubuchung am neuen Tag):
+ *   • ohne Rechnung: die Verkaufsforderung an den Agenten (AGENT_TRANSFER_SOLD);
+ *   • mit Rechnung (nur EIN Transfer darauf, unbezahlt, ohne Gutschrift/Retoure, keine Endrechnung): Rechnungsdatum
+ *     (Fälligkeit um dieselben Tage), die Rechnungsbuchung und bei „I collected" der Agentenanteil.
+ * Gesperrt (vor jedem Schreiben, verständlich): Zahlungen an Transfer, Rechnung oder Agentenanteil, aktive
+ * Verrechnung, ein Tag vor der Übergabe, in der Zukunft, vor dem Buchungsstichtag oder in einem gemeldeten Quartal.
+ */
+export function correctTransferSaleDateInHouse(
+  transferId: string, dayIn: unknown, reasonIn: unknown, branchId: string, opts: { expectedRevision?: number } = {},
+): SaleDateCorrected {
+  if (isClientMode()) {
+    throw new TransferActionRejected('TRANSFER_PRIMARY_ONLY', 'the sale date is corrected on the main computer — this window has no business database');
+  }
+  const reason = transferCorrectionReason(reasonIn);
+  if (!istTag(dayIn)) throw new TransferActionRejected('SALE_DATE_INVALID', 'choose a day (YYYY-MM-DD)');
+  const day = dayIn;
+  if (day > heuteLokal()) throw new TransferActionRejected('SALE_DATE_FUTURE', 'the sale date cannot be in the future');
+  const row = query(`SELECT id, revision, status, invoice_id, sold_at, transferred_at, settlement_paid_amount, transfer_number
+    FROM agent_transfers WHERE id = ? AND branch_id = ?`, [transferId, branchId])[0];
+  if (!row) throw new TransferActionRejected('TRANSFER_NOT_FOUND', 'no such transfer in this branch');
+  if (opts.expectedRevision !== undefined && Number(row.revision ?? 0) !== opts.expectedRevision) {
+    throw new TransferActionRejected('RECORD_CHANGED',
+      `this transfer changed since you opened it (you saw ${opts.expectedRevision}, it is now ${Number(row.revision ?? 0)}) — reopen it`);
+  }
+  if (String(row.status ?? '') !== 'sold') {
+    throw new TransferActionRejected('SALE_DATE_NOT_SOLD', 'only a sold transfer (not yet settled) has a sale date to correct');
+  }
+  const from = String(row.sold_at ?? '');
+  if (from.slice(0, 10) === day) {
+    return { transferId, invoiceId: row.invoice_id ? String(row.invoice_id) : null, from, to: from, saleRebooked: false, invoiceRebooked: false, shareMoved: 0 };
+  }
+  const uebergabe = String(row.transferred_at ?? '').slice(0, 10);
+  if (uebergabe && day < uebergabe) {
+    throw new TransferActionRejected('SALE_DATE_BEFORE_TRANSFER', `the sale date cannot be before the transfer date (${uebergabe})`);
+  }
+  if (zahlungenErfasst(transferId, row.settlement_paid_amount)) {
+    throw new TransferActionRejected('SALE_DATE_HAS_PAYMENTS', 'this transfer has settlement payments — the sale date can no longer be corrected. Nothing was changed.');
+  }
+  assertNoActiveOffsetAgainst(transferId, 'correct the sale date');
+  if (shareStateOfTransfer(transferId).hasSettlement) {
+    throw new TransferActionRejected('SALE_DATE_SHARE_SETTLED', 'the agent share of this sale was already paid, offset or repaid — reverse that first. Nothing was changed.');
+  }
+
+  const invoiceId = row.invoice_id ? String(row.invoice_id) : null;
+  let rechnungPlan: InvoiceDatePlan | null = null;
+  if (invoiceId) {
+    const andere = Number(query('SELECT COUNT(*) AS n FROM agent_transfers WHERE invoice_id = ? AND id != ?', [invoiceId, transferId])[0]?.n ?? 0);
+    if (andere > 0) {
+      throw new TransferActionRejected('SALE_DATE_COMBINED_INVOICE', 'this invoice combines several transfers — undo the conversion, correct the dates and convert again. Nothing was changed.');
+    }
+    // Die Rechnungsregeln (unbezahlt, keine Retoure/Gutschrift, keine Endrechnung) stehen beim Haus der Rechnung.
+    try { rechnungPlan = planUnpaidInvoiceDateMove(invoiceId, day, branchId); }
+    catch (e) { const x = e as { code?: string; message?: string }; throw new TransferActionRejected(x.code ?? 'INVOICE_DATE_REJECTED', x.message ?? String(e)); }
+  }
+
+  const neuVerkauf = tagIso(day);
+  const shareTage = shareMovements({ transferId }).filter((m) => m.kind === 'SHARE' && !m.reversedAt)
+    .flatMap((m) => activeSourceDates('AGENT_SHARE', m.id));
+  const verkaufLebt = activeSourceDates('AGENT_TRANSFER_SOLD', transferId);
+  const rechnungTage = rechnungPlan ? rechnungPlan.activeDays : [];
+  const issue = correctionDateIssue(branchId, [
+    ...verkaufLebt.map((iso) => ({ iso, what: 'the reversal of this sale' })),
+    ...(verkaufLebt.length ? [{ iso: neuVerkauf, what: 'the sale' }] : []),
+    ...rechnungTage.map((iso) => ({ iso, what: 'the reversal of this invoice' })),
+    ...(rechnungPlan ? [{ iso: rechnungPlan.issuedAt, what: 'the invoice' }] : []),
+    ...shareTage.map((iso) => ({ iso, what: 'the reversal of the agent share' })),
+    ...(shareTage.length ? [{ iso: neuVerkauf, what: 'the agent share' }] : []),
+  ]);
+  if (issue) throw new TransferActionRejected(issue.code, issue.message);
+
+  const now = new Date().toISOString();
+  frischLesen();
+  const buchung = watchLedgerPosts('correct sale date');
+  const abgleich = watchSyncTracks('correct sale date');
+
+  // 1. Verkauf ohne Rechnung: die lebende Forderung an ihrem Tag zurück, am neuen Tag neu (Betrag, Kunde, Einstand gleich).
+  let saleRebooked = false;
+  if (verkaufLebt.length > 0) {
+    const beine = query(`SELECT e1.account, e1.direction, e1.amount, e1.counterparty_id FROM ledger_entries e1
+        WHERE e1.source_module = 'AGENT_TRANSFER_SOLD' AND e1.source_id = ? AND e1.reverses_entry_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`, [transferId]);
+    const ar = beine.find((b) => b.account === 'ACCOUNTS_RECEIVABLE' && b.direction === 'DEBIT');
+    const cogs = beine.find((b) => b.account === 'COGS' && b.direction === 'DEBIT');
+    if (!ar) throw new TransferActionRejected('TRANSFER_SALE_UNREADABLE', 'the sale posting of this transfer has no receivable — nothing was changed');
+    reverseSource('AGENT_TRANSFER_SOLD', transferId, now, { mirrorOriginalDates: true });
+    postAgentTransferSold({ transferId, amount: Number(ar.amount ?? 0), soldAt: neuVerkauf, cost: Number(cogs?.amount ?? 0) },
+      String(ar.counterparty_id ?? ''));
+    saleRebooked = true;
+  }
+  useAgentStore.getState().updateTransfer(transferId, { soldAt: neuVerkauf });
+
+  // 2. Rechnung: Datum (Fälligkeit um dieselben Tage), Buchung an ihren Tagen zurück und zum neuen Rechnungstag neu.
+  const invoiceRebooked = rechnungPlan
+    ? moveUnpaidInvoiceDate(rechnungPlan, branchId, now, { reason, via: String(row.transfer_number ?? '') })
+    : false;
+
+  // 3. Agentenanteil („I collected"): an seinem Tag zurück, am neuen Tag neu — Stand unverändert.
+  const shareMoved = moveShareToDate(transferId, neuVerkauf, `sale date corrected: ${reason}`);
+
+  logAuditOrThrow({ module: 'Agent', entityType: 'agent_transfers', entityId: transferId, action: 'UPDATE', field: 'sold_at',
+    oldValue: { soldAt: from }, newValue: { soldAt: neuVerkauf, reason, invoiceId, saleRebooked, invoiceRebooked, shareMoved } });
+  buchung();
+  abgleich();
+  return { transferId, invoiceId, from, to: neuVerkauf, saleRebooked, invoiceRebooked, shareMoved };
+}
+
+/** „Correct sale date" am Primary — exklusiv, EINE Transaktion, erst danach durabel. */
+export function correctTransferSaleDateOnPrimary(
+  transferId: string, day: string, reason: string, expectedRevision?: number,
+): Promise<SaleDateCorrected> {
+  if (isClientMode()) {
+    return Promise.reject(new TransferActionRejected('TRANSFER_PRIMARY_ONLY',
+      'the sale date is corrected on the main computer — this window has no business database'));
+  }
+  return amPrimary(() => correctTransferSaleDateInHouse(transferId, day, reason, currentBranchId(), { expectedRevision }));
 }

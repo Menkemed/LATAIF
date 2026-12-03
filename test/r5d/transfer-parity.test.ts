@@ -780,8 +780,8 @@ async function bruchWelt(weg: 'primary' | 'fern', sammel: boolean, brich: (db: D
   ok(/runExclusive\(/.test(h) && /beginLedgerTransaction\(\)/.test(h) && /rollbackLedgerTransaction\(\)/.test(h) && /saveDatabaseDurably\(\)/.test(h),
     'DOMAIN die Maske des Primary schreibt in EINER Klammer');
   // Owner 14.11.2026 — dazu „Transfer N items" (`createTransfersOnPrimary`) und „Edit" (`editTransferOnPrimary`): fünf
-  // Handlungen in derselben Klammer.
-  ok((h.match(/return amPrimary\(/g) || []).length === 5, 'DOMAIN …fuer alle fuenf Handlungen');
+  // Handlungen in derselben Klammer. v0.8.122 — dazu „Correct sale date" (`correctTransferSaleDateOnPrimary`): sechs.
+  ok((h.match(/return amPrimary\(/g) || []).length === 6, 'DOMAIN …fuer alle sechs Handlungen');
 }
 
 // ════════════════════════════════════════════════════════════════════════════

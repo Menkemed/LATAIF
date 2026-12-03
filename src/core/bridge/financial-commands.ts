@@ -614,11 +614,16 @@ export interface MarkSoldRequest {
   buyerInfo?: string;
   acknowledgeBelowPrice?: boolean;
   flags?: { deductVat: boolean; deductCardFees: boolean; plan?: 'AGENT' | 'CUSTOMER' | null };
+  /** v0.8.122 — ein gewählter vergangener Verkaufstag (JJJJ-MM-TT); fehlt = heute (alter PC2). */
+  soldDate?: string;
 }
 
 export function parseMarkSold(raw: unknown): MarkSoldRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transferId', 'salePrice', 'expectedRevision', 'buyerInfo', 'acknowledgeBelowPrice', 'deductVat', 'deductCardFees', 'collectionPlan']);
+  onlyKnownFields(raw, ['transferId', 'salePrice', 'expectedRevision', 'buyerInfo', 'acknowledgeBelowPrice', 'deductVat', 'deductCardFees', 'collectionPlan', 'soldDate']);
+  if (raw.soldDate !== undefined && (typeof raw.soldDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.soldDate))) {
+    throw new FinancialPayloadError('soldDate must be a day (YYYY-MM-DD)');
+  }
   // v0.8.121 — die Abzüge für einen späteren „I collected"-Verkauf; ein alter PC2 schickt sie nicht (dann unverändert).
   for (const k of ['deductVat', 'deductCardFees'] as const) {
     if (raw[k] !== undefined && typeof raw[k] !== 'boolean') throw new FinancialPayloadError(`${k} must be true or false`);
@@ -633,6 +638,7 @@ export function parseMarkSold(raw: unknown): MarkSoldRequest {
     } : undefined;
   return {
     ...(flags ? { flags } : {}),
+    ...(typeof raw.soldDate === 'string' ? { soldDate: raw.soldDate } : {}),
     transferId: reqString(raw.transferId, 'transferId'),
     salePrice: positive(raw.salePrice, 'salePrice'),
     expectedRevision: expectedRevisionOf(raw.expectedRevision),
@@ -668,6 +674,7 @@ export function runMarkSold(deps: EngineDeps, identity: CommandIdentity, raw: un
     try {
       useAgentStore.getState().markTransferSold(
         req.transferId, req.salePrice, req.buyerInfo, req.acknowledgeBelowPrice, req.flags,
+        req.soldDate ? { soldDate: req.soldDate } : undefined,
       );
     } catch (err) {
       if (err instanceof TransferActionRejected) throw new CommandRejected(err.code, err.message);

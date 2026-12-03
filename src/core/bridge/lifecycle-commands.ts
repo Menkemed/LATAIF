@@ -1242,6 +1242,8 @@ export interface ConvertTransferRequest extends BillToFields {
   collection?: TransferCollectionChoice;
   /** v0.8.121 — `collection: 'AGENT'` ausdrücklich gewählt (aktueller PC2); fehlt bei einem alten PC2. */
   agentChosen?: true;
+  /** v0.8.122 — gewähltes Rechnungsdatum (JJJJ-MM-TT); fehlt = heute (alter PC2). */
+  invoiceDate?: string;
 }
 
 /**
@@ -1282,7 +1284,10 @@ function parseCollection(raw: Record<string, unknown>): TransferCollectionChoice
 
 export function parseConvertTransfer(raw: unknown): ConvertTransferRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transferId', 'customerId', 'autoCustomer', 'expectedRevision', 'collection', 'deductVat', 'deductCardFees']);
+  onlyKnownFields(raw, ['transferId', 'customerId', 'autoCustomer', 'expectedRevision', 'collection', 'deductVat', 'deductCardFees', 'invoiceDate']);
+  if (raw.invoiceDate !== undefined && (typeof raw.invoiceDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.invoiceDate))) {
+    throw new FinancialPayloadError('invoiceDate must be a day (YYYY-MM-DD)');
+  }
   const collection = parseCollection(raw);
   return {
     transferId: reqString(raw.transferId, 'transferId'),
@@ -1290,6 +1295,7 @@ export function parseConvertTransfer(raw: unknown): ConvertTransferRequest {
     expectedRevision: expectedRevisionOf(raw.expectedRevision),
     ...(collection ? { collection } : {}),
     ...(raw.collection === 'AGENT' ? { agentChosen: true as const } : {}),
+    ...(typeof raw.invoiceDate === 'string' ? { invoiceDate: raw.invoiceDate } : {}),
   };
 }
 
@@ -1345,7 +1351,7 @@ export function runConvertTransfer(deps: EngineDeps, identity: CommandIdentity, 
       // Kunde aus dem Agenten, dann der Weg des Hauses — eine Rechnung über den Abrechnungsbetrag,
       // die alte Forderung aus dem Verkauf zurückgenommen, bereits gezahlte Abrechnungsbeträge in
       // die Rechnung umgezogen. Alles in DIESER Transaktion.
-      out = convertTransferInHouse(req.transferId, billToOf(req), identity.branchId, req.collection);
+      out = convertTransferInHouse(req.transferId, billToOf(req), identity.branchId, req.collection, req.invoiceDate);
     } catch (err) {
       throw alsUrteil(err);
     }

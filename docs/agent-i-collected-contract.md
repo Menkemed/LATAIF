@@ -110,3 +110,28 @@ Full:   kein Agentenanteil (bestehende Regel)
 Cost 130, Our Price 130, Verkauf 250, Split 50/50 → Kundenrechnung 250, Margin-VAT 10,909, Anteil ohne Abzüge 60,
 Wareneinsatz 130 einmal, Forderung 190 rückgebucht (Test `i-collected.test.ts`, E2E Szene A).
 **PINV-2026-000058 bleibt produktiv unverändert**, bis die Installation und eine gesonderte Owner-Freigabe vorliegen.
+
+## 8. Verkaufstag, Rechnungsdatum und „Correct sale date" (v0.8.122)
+
+Anlass: PINV-2026-000059 (TRF-2026-00030) trug den 03.12.2026, weil „Sold" und „Create Invoice" immer den Zeitpunkt des
+Klicks nahmen; verkauft hatte der Agent am 26.11.2026. Die Nummer soll bleiben.
+
+- **Sold**: Feld SALE DATE (vorbelegt heute). Ein anderer Tag geht als `soldDate` (JJJJ-MM-TT) mit `transfers.mark_sold`;
+  nicht in der Zukunft, nicht vor dem Übergabetag, nicht vor dem Buchungsstichtag, nicht in einem gemeldeten Quartal.
+  Ohne Feld (alter PC2) wie bisher heute.
+- **Create Invoice** (Einzelrechnung): Feld INVOICE DATE, vorbelegt mit dem Verkaufstag. Ein anderer Tag als heute geht als
+  `invoiceDate` mit `transfers.convert_to_invoice`; nicht vor dem Verkaufstag, sonst dieselben Grenzen. Der Agentenanteil
+  („I collected") wird am Rechnungstag gebucht. Ohne Feld (alter PC2) wie bisher heute. Sammelrechnung: immer heute.
+- **Correct sale date** (Detailseite, nur am Primary, kein Fernbefehl): für einen verkauften Transfer ohne Zahlungen. Mit
+  Rechnung nur, wenn sie EINEN Transfer trägt, unbezahlt ist und keine Retoure/Gutschrift hat. Grund Pflicht.
+  Periodengerecht — Gegenbuchung jedes Originals an seinem Tag, Neubuchung am neuen Tag:
+  - ohne Rechnung: die Verkaufsforderung (AGENT_TRANSFER_SOLD);
+  - mit Rechnung: Rechnungsdatum (Fälligkeit um dieselben Tage verschoben), Rechnungsbuchung (INVOICE) und der
+    Agentenanteil (die alte SHARE-Bewegung wird als „storniert" markiert, dieselbe Summe steht neu am neuen Tag;
+    `shareStateOf` zählt stornierte SHARE-Bewegungen nicht).
+  Nummer, Beträge, VAT und Wareneinsatz bleiben; Protokoll an Transfer und Rechnung. Gesperrt: Anteil schon
+  ausgezahlt/verrechnet, aktive Verrechnung, Abrechnungszahlung, bezahlte Rechnung, Sammelrechnung, Zukunft, vor der
+  Übergabe, vor dem Stichtag, gemeldetes Quartal. Neue Hauptbuchzeilen gehen wie jede Buchung als neue Zeilen an PC2.
+- Warum keine direkte DB-Korrektur: Hauptbuchzeilen synchronisieren nur als Einfügung — ein geändertes Datum käme
+  bei Sync-Server und PC2 nie an.
+- Tests: `test/agent-share/sale-date.test.ts`; E2E-Szene I in `test/e2e/agent-i-collected.e2e.mjs`.

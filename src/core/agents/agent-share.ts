@@ -194,7 +194,7 @@ export function invoiceFigures(invoiceId: string): { live: boolean; gross: numbe
   if (!inv || String(inv.status ?? '') === 'CANCELLED') return { live: false, gross: 0, vat: 0, cardFees: 0 };
   const cn = query(
     `SELECT COALESCE(SUM(total_amount), 0) AS t, COALESCE(SUM(vat_amount), 0) AS v FROM credit_notes
-      WHERE invoice_id = ? AND COALESCE(status, 'ISSUED') != 'CANCELLED'`, [invoiceId])[0];
+      WHERE invoice_id = ? AND status != 'CANCELLED'`, [invoiceId])[0];   // Spalte mit Vorgabe ISSUED (nie NULL)
   // Die VAT der Rechnung aus ihren ZEILEN (unverändert durch Retouren) minus der wirksamen Gutschriften. Nicht aus
   // `invoices.vat_amount`: die Retoure mindert ihn beim Genehmigen schon selbst — sonst zählte sie doppelt.
   const lineVat = query('SELECT COUNT(*) AS n, COALESCE(SUM(vat_amount), 0) AS v FROM invoice_lines WHERE invoice_id = ?', [invoiceId])[0];
@@ -268,8 +268,10 @@ export interface AgentShareState {
 export function shareStateOf(movements: readonly AgentShareMovement[]): AgentShareState {
   let share = 0, paid = 0, offset = 0, repaid = 0, hasSettlement = false;
   for (const m of movements) {
-    if (m.kind === 'SHARE') { share += m.amount; continue; }
+    // v0.8.122 — eine SHARE-Bewegung ist nur storniert, wenn ihr Tag berichtigt wurde (`moveShareToDate`: dieselbe
+    // Summe steht dann als neue Bewegung am richtigen Tag). Von Hand wird der Anteil nie storniert.
     if (m.reversedAt) continue;
+    if (m.kind === 'SHARE') { share += m.amount; continue; }
     hasSettlement = true;
     if (m.kind === 'PAYMENT') paid += m.amount;
     else if (m.kind === 'OFFSET') offset += m.amount;
@@ -335,6 +337,39 @@ export function reconcileAgentShare(transferId: string, occurredAt?: string): nu
   }, now);
   postAgentShareMovement({ id, agentId: t.agentId, transferId, kind: 'SHARE', amount: diff, occurredAt: at });
   return diff;
+}
+
+/**
+ * v0.8.122 — „Correct sale date": der gebuchte Anteil wandert auf den berichtigten Tag. Jede lebende SHARE-Bewegung
+ * wird an IHREM Tag gegengebucht (Hauptbuch: Spiegel des Originals) und als storniert markiert; dieselbe Summe steht
+ * danach als neue SHARE-Bewegung am neuen Tag (Aufwand an Verbindlichkeit). Der Stand (Anteil, offen) bleibt gleich.
+ * In der Transaktion des Aufrufers. Gibt die Zahl der verschobenen Bewegungen zurück.
+ */
+export function moveShareToDate(transferId: string, occurredAt: string, reason: string): number {
+  if (!tableReady()) return 0;
+  const t = transferRow(transferId);
+  if (!t) return 0;
+  const live = shareMovements({ transferId }).filter((m) => m.kind === 'SHARE' && !m.reversedAt);
+  const zuVerschieben = live.filter((m) => m.occurredAt.slice(0, 10) !== occurredAt.slice(0, 10));
+  if (zuVerschieben.length === 0) return 0;
+  const now = new Date().toISOString();
+  const userId = (() => { try { return currentUserId(); } catch { return null; } })();
+  for (const m of zuVerschieben) {
+    getDatabase().run('UPDATE agent_share_movements SET reversed_at = ?, reversed_by = ?, reverse_reason = ? WHERE id = ?',
+      [now, userId, reason, m.id]);
+    if (hasLedgerEntries('AGENT_SHARE', m.id) && !hasReversalFor('AGENT_SHARE', m.id)) {
+      reverseSource('AGENT_SHARE', m.id, now, { mirrorOriginalDates: true });
+    }
+    const id = uuid();
+    insertMovement({
+      id, branchId: t.branchId, transferId, agentId: t.agentId, kind: 'SHARE', amount: m.amount, method: null, occurredAt,
+      // Die Grundlage (Rechnung, Abzüge) bleibt dieselbe — die Anzeige liest sie aus der letzten SHARE-Bewegung.
+      targetTransferId: null, basis: m.basis,
+      note: `${m.note || 'Agent share'} — moved from ${m.occurredAt.slice(0, 10)} (sale date corrected)`,
+    }, now);
+    postAgentShareMovement({ id, agentId: t.agentId, transferId, kind: 'SHARE', amount: m.amount, occurredAt });
+  }
+  return zuVerschieben.length;
 }
 
 // ── Haken: welche Buchung betrifft eine „I collected"-Rechnung? ───────────────

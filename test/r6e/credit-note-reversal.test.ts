@@ -703,6 +703,9 @@ marker('CENTRAL_UI_R6E_PAID_REFUND_CANCEL_CONTRACT_PINNED');
     // Gutschrift (ohne CANCELLED); seit dem Review an EINER Stelle.
     'src/core/invoices/sold-line-cost-correction.ts': 'Sperre der Einstandsberichtigung bei wirksamer Gutschrift ohne CANCELLED',
     'src/core/invoices/invoice-cancel-house.ts': 'Storno-Sperre bei wirksamer Gutschrift ohne CANCELLED',
+    // v0.8.121/122 — Agentenverkauf: Rechnungszahlen des Anteils und Sperre der Datumsverschiebung, je ohne CANCELLED.
+    'src/core/agents/agent-share.ts': 'Rechnungszahlen des Agentenanteils: Gutschriften ohne CANCELLED',
+    'src/core/invoices/invoice-date-move.ts': 'Sperre der Datumsverschiebung (Correct sale date) bei wirksamer Gutschrift ohne CANCELLED',
     'src/core/invoices/edit-lines.ts': 'Edit-Grenzen (INVOICE-EDIT S2): Gutschriften-Deckel und Forderungsminderung ohne CANCELLED',
     'src/core/invoices/customer-change.ts': 'Kundenwechsel (INVOICE-EDIT S3): wirksame Gutschrift (ohne CANCELLED) sperrt den Wechsel',
     'src/core/invoices/invoice-reversal.ts': 'requireNoReturns ohne CANCELLED',
