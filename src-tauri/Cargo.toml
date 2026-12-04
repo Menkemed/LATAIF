@@ -1,6 +1,6 @@
 [package]
 name = "lataif"
-version = "0.8.122"
+version = "0.8.123"
 description = "LATAIF — Luxury Trading Operating System"
 authors = ["LATAIF"]
 edition = "2021"
