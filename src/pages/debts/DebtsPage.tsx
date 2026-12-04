@@ -835,11 +835,16 @@ export function DebtsPage() {
                   </div>
                   <div>
                     <span className="text-overline" style={{ marginBottom: 6 }}>SOURCE</span>
+                    {/* v0.8.123 — das Konto eines gebuchten Darlehens: nur über „Change method" (Banking), am Originaltag. */}
+                    <div data-debt-edit-source-locked style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>
+                      To correct the method of a booked loan use „Change method&quot; in Banking.
+                    </div>
                     <div className="flex gap-2" style={{ marginTop: 6 }}>
                       {(['cash', 'bank', 'benefit'] as CashSource[]).map(s => (
-                        <button key={s} onClick={() => setEditForm({ ...editForm, source: s })} data-debt-edit-source={s}
+                        <button key={s} onClick={() => { if (s === detail.source) setEditForm({ ...editForm, source: s }); }} data-debt-edit-source={s}
+                          disabled={s !== detail.source}
                           className="cursor-pointer rounded"
-                          style={{ padding: '6px 14px', fontSize: 12,
+                          style={{ padding: '6px 14px', fontSize: 12, opacity: s !== detail.source ? 0.4 : 1,
                             border: `1px solid ${editForm.source === s ? '#0F0F10' : '#D5D9DE'}`,
                             color: editForm.source === s ? '#0F0F10' : '#6B7280',
                             background: editForm.source === s ? 'rgba(15,15,16,0.06)' : 'transparent',

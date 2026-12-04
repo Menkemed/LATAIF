@@ -5,15 +5,18 @@
 // Nachweis je Kennung (Wiederholung = eingefrorenes Ergebnis, nichts doppelt). Der Rumpf trägt nur Art, Kennung,
 // neuen Weg, Kartenart, Grund und die gesehene Fassung; WAS gebucht wird, entscheidet das Haus.
 //
-//   payments.change_method  {kind: purchase|expense|invoice|repair|order, paymentId, newMethod: cash|bank|benefit|card,
-//                            cardBrand?: normal|amex|debit (nur bei card), reason, expectedRevision?}
+//   payments.change_method  {kind: purchase|expense|invoice|repair|order|agent_settlement|agent_share|partner|partner_item|
+//                                  metal|loan|loan_payment|tax|customer_credit_refund|supplier_credit_refund|
+//                                  supplier_prepayment|scrap,
+//                            paymentId, newMethod: cash|bank|benefit|card, cardBrand?: normal|amex|debit (nur bei card),
+//                            reason, expectedRevision (Pflicht bei Belegen mit Fassung), expectedMethod (sonst Pflicht)}
 // ═════════════════════════════════════════════════════════════════
 
 import { getDatabase, saveDatabaseDurably } from '@/core/db/database';
 import { beginLedgerTransaction, commitLedgerTransaction, rollbackLedgerTransaction } from '@/core/ledger/posting';
 import { InvoiceActionRejected } from '@/core/invoices/invoice-cancel';
 import {
-  changePaymentMethodInHouse, PaymentMethodChangeRejected, PAYMENT_KINDS, MONEY_METHODS,
+  changePaymentMethodInHouse, PaymentMethodChangeRejected, PAYMENT_KINDS, MONEY_METHODS, KIND_HAS_REVISION,
   type PaymentMethodChangeRequest, type PaymentKind, type MoneyMethod,
 } from '@/core/payments/payment-method-change';
 import { BusinessError, registerCommand, type CommandActor } from './command-registry';
@@ -36,7 +39,7 @@ const BRANDS = ['normal', 'amex', 'debit'] as const;
 export function parseChangePaymentMethod(raw: unknown): PaymentMethodChangeRequest {
   if (!isPlain(raw)) throw new PaymentMethodPayloadError('payload must be an object');
   for (const k of Object.keys(raw)) {
-    if (!['kind', 'paymentId', 'newMethod', 'cardBrand', 'reason', 'expectedRevision'].includes(k)) {
+    if (!['kind', 'paymentId', 'newMethod', 'cardBrand', 'reason', 'expectedRevision', 'expectedMethod'].includes(k)) {
       throw new PaymentMethodPayloadError(`unknown field: ${k}`);
     }
   }
@@ -60,6 +63,18 @@ export function parseChangePaymentMethod(raw: unknown): PaymentMethodChangeReque
     && (typeof raw.expectedRevision !== 'number' || !Number.isInteger(raw.expectedRevision) || raw.expectedRevision < 0)) {
     throw new PaymentMethodPayloadError('expectedRevision must be a whole number');
   }
+  if (raw.expectedMethod !== undefined && raw.expectedMethod !== null
+    && (typeof raw.expectedMethod !== 'string' || !raw.expectedMethod.trim() || raw.expectedMethod.length > 40)) {
+    throw new PaymentMethodPayloadError('expectedMethod must be the method you saw');
+  }
+  // Vom zweiten Rechner ist die gesehene Fassung Pflicht — bei einem Beleg ohne Fassungsspalte der gesehene Weg.
+  const kind = raw.kind as PaymentKind;
+  if (KIND_HAS_REVISION[kind] && typeof raw.expectedRevision !== 'number') {
+    throw new PaymentMethodPayloadError('expectedRevision is required (the revision you saw)');
+  }
+  if (!KIND_HAS_REVISION[kind] && typeof raw.expectedMethod !== 'string') {
+    throw new PaymentMethodPayloadError('expectedMethod is required (the method you saw)');
+  }
   return {
     kind: raw.kind as PaymentKind,
     paymentId: raw.paymentId.trim(),
@@ -67,6 +82,7 @@ export function parseChangePaymentMethod(raw: unknown): PaymentMethodChangeReque
     ...(raw.newMethod === 'card' ? { cardBrand: (raw.cardBrand ?? 'normal') as 'normal' | 'amex' | 'debit' } : {}),
     reason: raw.reason,
     ...(typeof raw.expectedRevision === 'number' ? { expectedRevision: raw.expectedRevision } : {}),
+    ...(typeof raw.expectedMethod === 'string' ? { expectedMethod: raw.expectedMethod.trim() } : {}),
   };
 }
 

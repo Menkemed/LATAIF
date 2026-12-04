@@ -286,6 +286,14 @@ function seed() {
     insert(db, 'orders', { id: 'pm-ord', branch_id, order_number: 'ORD-E2E-1', customer_id: 'pm-kunde', requested_brand: 'Rolex', requested_model: 'Daytona', status: 'pending', agreed_price: 500, created_at: now, updated_at: now });
     insert(db, 'order_payments', { id: 'pm-ord-pay', order_id: 'pm-ord', amount: 50, paid_at: DAY, method: 'bank', created_at: now });
     buche(db, branch_id, 'ORDER_PAYMENT', 'pm-ord-pay', [['BANK', 'DEBIT', 50], ['CUSTOMER_DEPOSITS', 'CREDIT', 50]], ['CUSTOMER', 'pm-kunde']);
+    // G — v0.8.123: Darlehen 300 gegeben (Bank), Rückzahlung 100 per Bank am 01.12.
+    insert(db, 'debts', { id: 'pm-debt', branch_id, loan_number: 'LOAN-E2E-1', direction: 'MONEY_GIVEN', counterparty: 'PM Darlehen', amount: 300, source: 'bank', status: 'open', revision: 1, created_at: T_PAY, updated_at: now });
+    buche(db, branch_id, 'LOAN', 'pm-debt', [['LOAN_RECEIVABLE', 'DEBIT', 300], ['BANK', 'CREDIT', 300]]);
+    insert(db, 'debt_payments', { id: 'pm-dp', debt_id: 'pm-debt', amount: 100, source: 'bank', paid_at: T_PAY, created_at: now });
+    buche(db, branch_id, 'LOAN_PAYMENT', 'pm-dp', [['BANK', 'DEBIT', 100], ['LOAN_RECEIVABLE', 'CREDIT', 100]]);
+    // H — v0.8.123: Steuerzahlung 20 für 2026 Q3 (bezahlt am 01.12., Q4 bleibt offen — sonst sperrt die VAT-Sperre alles im Dezember).
+    insert(db, 'tax_payments', { id: 'pm-tax', branch_id, year: 2026, quarter: 3, amount: 20, source: 'bank', paid_at: T_PAY, created_at: now });
+    buche(db, branch_id, 'TAX_PAYMENT', 'pm-tax', [['TAX_PAID', 'DEBIT', 20], ['BANK', 'CREDIT', 20]]);
   } finally { db.close(); }
 }
 const saldo = (where, params = []) => r3(dbQ(BIZ_DB, `SELECT COALESCE(SUM(CASE direction WHEN 'DEBIT' THEN amount ELSE -amount END), 0) AS s FROM ledger_entries WHERE ${where}`, params)[0]?.s);
@@ -487,14 +495,62 @@ try {
     ok(await warteBis(client, "document.body.innerText.includes('benefit')", 30000), 'E PC2 sieht den neuen Weg');
   }
 
+  // ── G PC2: Darlehensrückzahlung in Banking, Bank → Cash ──
+  if (szene('G')) {
+    client = await lade(client, '/banking');
+    const c0 = await anzahl(client, OP);
+    const r = await wegAendern(client, 'pm-dp', 'cash', 'repayment came in cash');
+    ok(r === 'OK', `G PC2 Banking „Change method" Darlehensrückzahlung Bank → Cash (${r})`);
+    await dateiBis(() => wert('SELECT source AS v FROM debt_payments WHERE id = ?', ['pm-dp']) === 'cash', 30000);
+    ok(netto('BANK', 'LOAN_PAYMENT', 'pm-dp', DAY) === 0 && netto('CASH', 'LOAN_PAYMENT', 'pm-dp', DAY) === 100
+      && S(tage('LOAN_PAYMENT', 'pm-dp')) === S([DAY]), 'G Bank netto 0, Cash +100 — alles am 01.12.');
+    ok(netto('LOAN_RECEIVABLE', 'LOAN_PAYMENT', 'pm-dp') === -100 && r3(wert('SELECT amount AS v FROM debt_payments WHERE id = ?', ['pm-dp'])) === 100
+      && String(wert('SELECT paid_at AS v FROM debt_payments WHERE id = ?', ['pm-dp'])).slice(0, 10) === DAY && ausgeglichen(), 'G Forderung, Betrag und Tag unverändert, ausgeglichen');
+    ok(zahl("SELECT COUNT(*) AS n FROM audit_log WHERE entity_id = 'pm-dp' AND field_name = 'payment_method' AND new_value LIKE '%in cash%'") === 1, 'G Audit mit Grund');
+    ok((await anzahl(client, OP)) === c0 + 1 && (await treffer(client)).length === 0, 'G PC2 genau EIN payments.change_method, keine lokale Datenbank');
+  }
+
+  // ── H Primary: Steuerzahlung in Analytics → Finance, Bank → Cash ──
+  if (szene('H')) {
+    await gehFrisch(primary, '/analytics');
+    await warteBis(primary, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='FINANCE')", 30000);
+    await mausText(primary, 'FINANCE');
+    const r = await wegAendern(primary, 'pm-tax', 'cash', 'VAT paid at the counter in cash');
+    ok(r === 'OK', `H Primary „Change method" Steuerzahlung Bank → Cash (${r})`);
+    await dateiBis(() => wert('SELECT source AS v FROM tax_payments WHERE id = ?', ['pm-tax']) === 'cash', 30000);
+    ok(netto('BANK', 'TAX_PAYMENT', 'pm-tax', DAY) === 0 && netto('CASH', 'TAX_PAYMENT', 'pm-tax', DAY) === -20
+      && netto('TAX_PAID', 'TAX_PAYMENT', 'pm-tax') === 20 && S(tage('TAX_PAYMENT', 'pm-tax')) === S([DAY]) && ausgeglichen(),
+      'H Bank 0, Cash −20, Steuer bezahlt 20 — alles am 01.12., ausgeglichen');
+  }
+
+  // ── I Reparatur: gebuchte Zahlung — „Save" ändert den Weg nicht (Maske gesperrt, alter PC2 Nein) ──
+  if (szene('I') && wert('SELECT customer_paid_from AS v FROM repairs WHERE id = ?', ['pm-rep']) === 'bank') {
+    await gehFrisch(primary, '/repairs/pm-rep');
+    await waitFor(primary, '[data-repair-edit-open]', 30000);
+    await maus(primary, '[data-repair-edit-open]');
+    await waitFor(primary, '[data-repair-paid-from="bank"]', 15000);
+    const zu = await primary.ev(`const q = (o) => document.querySelector('[data-repair-paid-from="' + o + '"]');
+      return JSON.stringify({ hinweis: !!document.querySelector('[data-repair-paid-from-locked]'), cash: !!q('cash')?.disabled, card: !!q('card')?.disabled, bank: !!q('bank')?.disabled, none: !!q('null')?.disabled });`);
+    const z = JSON.parse(zu);
+    ok(z.hinweis && z.cash && z.card && !z.bank && !z.none, `I Primary Maske: andere Wege gesperrt, Hinweis auf „Change method" (${zu})`);
+    await mausText(primary, 'Cancel').catch(() => null);
+    const l0 = zahl("SELECT COUNT(*) AS n FROM ledger_entries WHERE source_module = 'REPAIR_PAYMENT'");
+    const revR = Number(wert('SELECT revision AS v FROM repairs WHERE id = ?', ['pm-rep']));
+    const alt = await altPc2(client, 'repairs.update', { id: 'pm-rep', expectedRevision: revR, customerPaidFrom: 'cash' });
+    ok(/REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD/.test(alt) && wert('SELECT customer_paid_from AS v FROM repairs WHERE id = ?', ['pm-rep']) === 'bank'
+      && zahl("SELECT COUNT(*) AS n FROM ledger_entries WHERE source_module = 'REPAIR_PAYMENT'") === l0,
+      `I alter PC2 (Weg über „Save") ⇒ klares Nein, nichts gebucht (${String(alt).slice(0, 140)})`);
+  }
+
   // ── F Sync: jede neue Buchung und jede geänderte Zeile liegt beim Sync-Server ──
   {
     await syncRuhe();
-    const neu = dbQ(BIZ_DB, `SELECT id FROM ledger_entries WHERE created_at > ? AND source_id IN ('pm-pur-pay','pm-inv-pay','pm-fee','pm-exp-pay','pm-rep-pay','pm-rfee','pm-ord-pay')`, [SEED_AT]).map((x) => x.id);
+    const neu = dbQ(BIZ_DB, `SELECT id FROM ledger_entries WHERE created_at > ? AND source_id IN ('pm-pur-pay','pm-inv-pay','pm-fee','pm-exp-pay','pm-rep-pay','pm-rfee','pm-ord-pay','pm-dp','pm-tax')`, [SEED_AT]).map((x) => x.id);
     const fehlt = neu.filter((id) => serverHat('ledger_entries', id) === 0);
     ok(neu.length >= 20 && fehlt.length === 0, `F alle ${neu.length} neuen Buchungen (Gegen- und Neubuchungen) beim Sync-Server (fehlt: ${fehlt.length})`);
     ok(serverHat('purchase_payments', 'pm-pur-pay', '%cash%') > 0 && serverHat('payments', 'pm-inv-pay', '%cash%') > 0 && serverHat('expense_payments', 'pm-exp-pay', '%cash%') > 0
-      && serverHat('repairs', 'pm-rep', '%bank%') > 0 && serverHat('order_payments', 'pm-ord-pay', '%benefit%') > 0 && serverHat('expenses', 'pm-fee', '%CANCELLED%') > 0,
+      && serverHat('repairs', 'pm-rep', '%bank%') > 0 && serverHat('order_payments', 'pm-ord-pay', '%benefit%') > 0 && serverHat('expenses', 'pm-fee', '%CANCELLED%') > 0
+      && (!szene('G') || serverHat('debt_payments', 'pm-dp', '%cash%') > 0),
       'F geänderte Zahlungszeilen und stornierte Gebühr beim Sync-Server');
     ok(ausgeglichen(), 'F Hauptbuch ausgeglichen');
   }

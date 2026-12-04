@@ -468,11 +468,13 @@ async function aendernZwilling(weg: 'lokal' | 'fern') {
       issueDescription: 'Glas ersetzen', diagnosis: 'Glas gesprungen', actualCost: 55, chargeToCustomer: 150,
       images: [...galerie(db, rid), alsDataUrl(bild(3))],
     }),
-    // Nur die Kartenart wechselt: die Gebühr MUSS neu gebucht werden (2,5 % → 2,2 %).
-    (seen) => ({ ...seen, customerCardBrand: 'normal' }),
-    // Bar statt Karte, Foto entfernt, Kategorie geleert.
+    // v0.8.123 — eine GEBUCHTE Kundenzahlung wechselt Weg/Kartenart nur über „Change method" (Originaltag, Grund).
+    // Über „Save" bleibt: die Zahlung entfernen („None") und neu erfassen — die Gebühr wird dabei zurückgenommen.
+    (seen) => ({ ...seen, customerPaidFrom: null }),
+    // Bar neu erfasst, Foto entfernt, Kategorie geleert.
     (seen) => ({ ...seen, customerPaidFrom: 'cash', itemCategoryId: undefined, itemAttributes: {}, images: [] }),
-    // Zurück auf Karte: die versteckte alte Kartenart kommt NICHT wieder — die Maske zeigt „Normal".
+    (seen) => ({ ...seen, customerPaidFrom: null }),
+    // Wieder Karte: die versteckte alte Kartenart kommt NICHT wieder — die Maske zeigt „Normal".
     (seen) => ({ ...seen, customerPaidFrom: 'card' }),
   ];
   const bilder: Array<ReturnType<typeof bildDerReparatur> & { buchungen: string; gebuehren: string }> = [];
@@ -503,7 +505,7 @@ async function aendernZwilling(weg: 'lokal' | 'fern') {
 {
   const lokal = await aendernZwilling('lokal');
   const fern = await aendernZwilling('fern');
-  ok(lokal.bilder.length === 4 && fern.bilder.length === 4, 'EDIT vier Speichervorgaenge auf beiden Wegen');
+  ok(lokal.bilder.length === 5 && fern.bilder.length === 5, 'EDIT fuenf Speichervorgaenge auf beiden Wegen');
   for (let i = 0; i < lokal.bilder.length; i++) {
     const d = unterschiede(lokal.bilder[i].zeile, fern.bilder[i].zeile);
     ok(d.length === 0, `EDIT Schritt ${i + 1}: lokal == fern, Spalte fuer Spalte${d.length ? ' — ' + d.join(' | ') : ''}`);
@@ -528,16 +530,29 @@ async function aendernZwilling(weg: 'lokal' | 'fern') {
   ok(JSON.parse(fern.bilder[2].galerie).length === 0, 'EDIT ein entferntes Foto ist danach nicht mehr verknuepft');
   ok(/"active"|"ACTIVE"|PENDING|PAID/.test(fern.bilder[0].gebuehren) || fern.bilder[0].gebuehren !== '[]',
     `EDIT bei Kartenzahlung entsteht die Kartengebuehr (${fern.bilder[0].gebuehren})`);
-  ok(fern.bilder[1].gebuehren !== fern.bilder[0].gebuehren, 'EDIT ein Wechsel der Kartenart bucht die Gebuehr neu');
+  ok(fern.bilder[1].gebuehren !== fern.bilder[0].gebuehren, 'EDIT die Zahlung entfernt: die Kartengebuehr ist zurueckgenommen');
   const z3 = fern.bilder[2].zeile;
   ok(z3.customer_paid_from === 'cash' && z3.customer_card_brand === null && z3.item_category_id === null && z3.images === '[]',
     'EDIT bar statt Karte: keine Kartenart mehr; Kategorie und Fotos geleert');
-  const z4 = fern.bilder[3].zeile;
-  ok(z4.customer_paid_from === 'card' && z4.customer_card_brand === 'normal' && lokal.bilder[3].zeile.customer_card_brand === 'normal',
+  const z4 = fern.bilder[4].zeile;
+  ok(z4.customer_paid_from === 'card' && z4.customer_card_brand === 'normal' && lokal.bilder[4].zeile.customer_card_brand === 'normal',
     'HIDDEN zurueck auf Karte: die versteckte alte Kartenart (amex) kommt nicht wieder — es gilt die angezeigte');
   ok(z4.external_vendor === 'Alt-Werkstatt' && z4.tax_scheme === 'MARGIN'
-    && lokal.bilder[3].zeile.external_vendor === 'Alt-Werkstatt' && lokal.bilder[3].zeile.tax_scheme === 'MARGIN',
-    'HIDDEN nach vier Mal „Save": gespeicherte Daten ohne Feld in der Maske bleiben unberuehrt (lokal und fern)');
+    && lokal.bilder[4].zeile.external_vendor === 'Alt-Werkstatt' && lokal.bilder[4].zeile.tax_scheme === 'MARGIN',
+    'HIDDEN nach fuenf Mal „Save": gespeicherte Daten ohne Feld in der Maske bleiben unberuehrt (lokal und fern)');
+  // v0.8.123 — Weg oder Kartenart einer gebuchten Zahlung über „Save": klares Nein, lokal wie fern, nichts geändert.
+  {
+    const dbG = fern.db; const ridG = fern.rid;
+    const vorG = bildDerReparatur(dbG, ridG).zeile; const bG = buchungen(dbG);
+    const wegG = await cmd.runRepairUpdate(deps(dbG), identity('445', 'repairs.update'), { id: ridG, expectedRevision: rev(dbG, ridG), customerPaidFrom: 'bank' });
+    const karteG = await cmd.runRepairUpdate(deps(dbG), identity('446', 'repairs.update'), { id: ridG, expectedRevision: rev(dbG, ridG), customerCardBrand: 'amex' });
+    let lokalG = '';
+    try { await house.updateRepairOnPrimary(ridG, { customerPaidFrom: 'cash' } as never, rev(dbG, ridG)); } catch (e) { lokalG = String((e as { code?: string }).code ?? e); }
+    ok(wegG.kind === 'rejected' && wegG.code === 'REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD'
+      && karteG.kind === 'rejected' && karteG.code === 'REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD' && /REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD/.test(lokalG)
+      && unterschiede(vorG, bildDerReparatur(dbG, ridG).zeile).length === 0 && buchungen(dbG) === bG,
+      `GUARD gebuchte Zahlung: Weg/Kartenart über „Save" abgewiesen, lokal und fern, nichts geändert (${wegG.kind}/${karteG.kind}/${lokalG.slice(0, 60)})`);
+  }
 
   // §8 — was ein Änderungsauftrag nicht darf, und was der Primary ablehnt.
   const db = fern.db; const rid = fern.rid;

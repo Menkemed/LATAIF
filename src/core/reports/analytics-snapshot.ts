@@ -378,7 +378,7 @@ export function financeFor(ctx: BusinessReadContext) {
     const cardFeeRate = cardReceived > 0 ? Math.round((cardFeeLost / cardReceived) * 10000) / 100 : 0;
     // Quarterly tax paid (outflow)
     const taxPaidRows = qry(
-      `SELECT year, quarter, amount, source FROM tax_payments WHERE branch_id = ?`,
+      `SELECT id, year, quarter, amount, source, paid_at FROM tax_payments WHERE branch_id = ? ORDER BY paid_at, created_at`,
       [branchId]
     );
     let taxPaidTotal = 0, taxPaidFromCash = 0, taxPaidFromBank = 0;
@@ -705,6 +705,7 @@ export function financeFor(ctx: BusinessReadContext) {
     type QuarterRow = {
       year: number; quarter: number; vat: number; inputVat: number; netVat: number; refund: number; paid: number; filedAt: string | null;
       basis: 'filed' | 'live'; liveVat: number; invoiceCount: number;
+      payments: Array<{ id: string; amount: number; source: string; paidAt: string }>;
     };
     // VAT-PERIOD-LOCK — die NBR-Meldeperioden sind KALENDERquartale (Q1 Jan–Mär … Q4 Okt–Dez).
     // Übersicht, „Mark paid"/„Mark VAT filed" und die Periodensperre verwenden dieselben — der
@@ -721,9 +722,14 @@ export function financeFor(ctx: BusinessReadContext) {
     for (const [key, q] of liveVat) quarterlyVatOwed[key] = q.vat;
     const vatPartial = partialVatSummary(branchId);
     const quarterlyVatPaid: Record<string, number> = {};
+    // v0.8.123 — die einzelnen Steuerzahlungen je Quartal (für „Change method" in der Übersicht).
+    const quarterlyTaxPayments: Record<string, Array<{ id: string; amount: number; source: string; paidAt: string }>> = {};
     for (const t of taxPaidRows) {
       const key = `${t.year}-Q${t.quarter}`;
       quarterlyVatPaid[key] = (quarterlyVatPaid[key] || 0) + ((t.amount as number) || 0);
+      (quarterlyTaxPayments[key] ??= []).push({
+        id: String(t.id), amount: (t.amount as number) || 0, source: String(t.source ?? ''), paidAt: String(t.paid_at ?? ''),
+      });
     }
     // Plan §Purchase §Tax: Input-VAT per Fiscal-Quarter — wird gegen Output-VAT
     // verrechnet, sodass nur die Netto-Schuld an die NBR ausgewiesen wird.
@@ -782,6 +788,7 @@ export function financeFor(ctx: BusinessReadContext) {
           basis: filed !== undefined ? 'filed' as const : 'live' as const,
           liveVat: live,
           invoiceCount: liveVat.get(k)?.invoiceCount ?? 0,
+          payments: quarterlyTaxPayments[k] ?? [],
         };
       });
 

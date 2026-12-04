@@ -325,7 +325,7 @@ const code = (m: string): string => m.split('|')[0];
     ['Kunde', () => aendere(A.inv, A.z, 'pA', { customerId: 'cust-2', confirm: true }), CUSTOMER_CHANGE_VAT_FILED],
     ['weitere Zahlung', () => { const m = meldung(() => imHaus(() => useInvoiceStore.getState().recordPayment(A.inv, 10, 'cash'))); reload(); return m; }, VAT_PERIOD_FILED],
     ['Zahlungsdatum', () => { const m = meldung(() => imHaus(() => useInvoiceStore.getState().updatePayment(A.pay, A.inv, { receivedAt: '2026-07-15T12:00:00.000Z' }))); reload(); return m; }, VAT_PERIOD_FILED],
-    ['Zahlungsart', () => { const m = meldung(() => imHaus(() => useInvoiceStore.getState().updatePayment(A.pay, A.inv, { method: 'bank_transfer' }))); reload(); return m; }, VAT_PERIOD_FILED],
+    ['Zahlungsart', () => { const m = meldung(() => imHaus(() => useInvoiceStore.getState().updatePayment(A.pay, A.inv, { method: 'bank_transfer', reason: 'paid by transfer' } as never))); reload(); return m; }, VAT_PERIOD_FILED],
     ['Zahlung löschen', () => { const m = meldung(() => imHaus(() => useInvoiceStore.getState().deletePayment(A.pay, A.inv))); reload(); return m; }, VAT_PERIOD_FILED],
     ['Stornieren', () => { const m = meldung(() => imHaus(() => reverseInvoiceInHouse(A.inv, 'branch-main'))); reload(); return m; }, VAT_PERIOD_FILED],
   ];

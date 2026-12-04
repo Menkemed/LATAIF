@@ -558,7 +558,8 @@ marker('CENTRAL_UI_R6D_DEBT_PAYMENT_PROVED');
     await save.recordDebtPaymentOnPrimary(house.debtPaymentInput({ debtId: dd.id, expectedRevision: dd.revision, amount: 100, source: 'cash', paidAt: '2026-09-10' }));
     return { db, id: dd.id, revision: rev(db, dd.id) };
   };
-  const edit = { amount: 600, source: 'bank', notes: null };
+  // v0.8.123 — das Konto eines gebuchten Darlehens ändert sich nur über „Change method" (Originaltag): hier nur der Betrag.
+  const edit = { amount: 600, notes: null };
   const P = await setup();
   const p = await primary(() => save.updateDebtOnPrimary(house.debtUpdateInput({ debtId: P.id, expectedRevision: P.revision, ...edit })));
   const C = await setup();
@@ -566,11 +567,19 @@ marker('CENTRAL_UI_R6D_DEBT_PAYMENT_PROVED');
   ok(p.ok && c.kind === 'ok' && norm(rows(P.db, 'SELECT * FROM debts')[0]) === norm(rows(C.db, 'SELECT * FROM debts')[0]), 'PARITY Berichtigung: Primary == PC2');
   const sig = ledgerSig(C.db, 'LOAN', C.id);
   ok(sig === ledgerSig(P.db, 'LOAN', P.id) && sig === S([
-    ['BANK', 'CREDIT', 600, null, 0], ['CASH', 'CREDIT', 500, null, 0], ['LOAN_RECEIVABLE', 'DEBIT', 500, null, 0], ['LOAN_RECEIVABLE', 'DEBIT', 600, null, 0],
+    ['CASH', 'CREDIT', 500, null, 0], ['CASH', 'CREDIT', 600, null, 0], ['LOAN_RECEIVABLE', 'DEBIT', 500, null, 0], ['LOAN_RECEIVABLE', 'DEBIT', 600, null, 0],
     ['CASH', 'DEBIT', 500, null, 1], ['LOAN_RECEIVABLE', 'CREDIT', 500, null, 1],
-  ]), `LEDGER Betrag/Konto geändert: die alte Darlehensbuchung gespiegelt, die neue gebucht (vorher: Hauptbuch lief auseinander) (${sig})`);
-  ok(netOf(C.db, 'LOAN', C.id, 'LOAN_RECEIVABLE') === 600 && netOf(C.db, 'LOAN', C.id, 'CASH') === 0 && netOf(C.db, 'LOAN', C.id, 'BANK') === -600 && balanced(C.db),
-    'LEDGER netto: Forderung 600 aus der Bank, die Kasse unberührt — ausgeglichen');
+  ]), `LEDGER Betrag geändert: die alte Darlehensbuchung gespiegelt, die neue gebucht (vorher: Hauptbuch lief auseinander) (${sig})`);
+  ok(netOf(C.db, 'LOAN', C.id, 'LOAN_RECEIVABLE') === 600 && netOf(C.db, 'LOAN', C.id, 'CASH') === -600 && netOf(C.db, 'LOAN', C.id, 'BANK') === 0 && balanced(C.db),
+    'LEDGER netto: Forderung 600 aus der Kasse — ausgeglichen');
+  {
+    const lS = lc(C.db); const rS = rev(C.db, C.id);
+    const src = await fern(() => cmd.runDebtUpdate(deps(C.db), identity(nextId(), 'debts.update'), { debtId: C.id, expectedRevision: rS, source: 'bank' }));
+    const srcP = await primary(() => save.updateDebtOnPrimary(house.debtUpdateInput({ debtId: C.id, expectedRevision: rS, source: 'bank' })));
+    ok(src.kind === 'rejected' && src.code === house.DEBT_METHOD_VIA_CHANGE_METHOD && !srcP.ok
+      && one(C.db, 'SELECT source FROM debts WHERE id = ?', [C.id]) === 'cash' && lc(C.db) === lS && rev(C.db, C.id) === rS,
+    `GUARD gebuchtes Darlehen: Konto über „Edit" abgewiesen (Primary + PC2), nichts geändert (${src.kind}/${(src as { code?: string }).code})`);
+  }
   ok(c.value.status === 'PARTIALLY_REPAID' && c.value.reposted === true && one(C.db, 'SELECT notes FROM debts WHERE id = ?', [C.id]) === null && Number(c.value.revision) > C.revision,
     'UPDATE Status neu abgeleitet, Notiz gelöscht (null), neue Fassung');
 

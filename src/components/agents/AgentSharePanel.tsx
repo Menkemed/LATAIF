@@ -18,6 +18,7 @@ import {
   agentShareActionBody, agentShareActionOnPrimary, setTransferCollectionOnPrimary, transferCollectionBody, type AgentShareAction,
 } from '@/core/agents/agent-share-house';
 import { AgentDeductCheckboxes, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 
 const KIND_LABEL: Record<string, string> = {
   SHARE: 'Agent share', PAYMENT: 'Paid to agent', REPAYMENT: 'Repaid by agent', OFFSET: 'Offset against agent receivable',
@@ -254,6 +255,11 @@ export function AgentSharePanel({ transfer }: { transfer: AgentTransfer }) {
               </span>
               <span className="flex items-center gap-2">
                 <span className="font-mono"><Bhd v={m.amount}/></span>
+                {/* v0.8.123 — Auszahlung/Rückzahlung mit echtem Geld: Weg korrigieren (Originaltag, Grund). */}
+                {(m.kind === 'PAYMENT' || m.kind === 'REPAYMENT') && !m.reversedAt && m.method && m.method !== 'offset' && (
+                  <ChangePaymentMethod kind="agent_share" paymentId={m.id} currentMethod={m.method}
+                    revision={transfer.revision} onDone={() => loadTransfers()} />
+                )}
                 {m.kind !== 'SHARE' && !m.reversedAt && reversing === m.id && (
                   <>
                     <input type="text" placeholder="Reason" value={reason} onChange={(e) => setReason(e.target.value)}

@@ -176,6 +176,32 @@ function syncRepairCustomerPayment(repairId: string, prevBrand?: string | null):
   saveDatabase();
 }
 
+/**
+ * v0.8.123 — Würde dieses Speichern den Weg einer schon gebuchten Kundenzahlung ändern? Verglichen wird mit der
+ * DATENBANK: nur ein Feld, das sich gegenüber der Zeile wirklich ändert (das Formular schickt alle Felder mit), und nur
+ * gegen den gebuchten Weg (`customer_payment_method`). „None" (Zahlung entfernen) bleibt der bisherige Weg.
+ */
+export function repairBookedMethodChangeIssue(repairId: string, data: Partial<Repair>): { code: string; message: string } | null {
+  if (data.customerPaidFrom === undefined && data.customerCardBrand === undefined) return null;
+  const r = query(
+    `SELECT customer_payment_ledger_id, customer_payment_method, customer_card_brand, customer_paid_from, invoice_id
+       FROM repairs WHERE id = ?`, [repairId])[0];
+  if (!r || !r.customer_payment_ledger_id || r.invoice_id) return null;
+  const posted = String(r.customer_payment_method ?? '');
+  if (!posted) return null;
+  const neu = data.customerPaidFrom !== undefined ? (data.customerPaidFrom ?? null) : ((r.customer_paid_from as string | null) ?? null);
+  const message = 'The customer payment of this repair is already booked — change its method with „Change method" (correction on the original day, reason required). Nothing was changed.';
+  const feldGeaendert = data.customerPaidFrom !== undefined && (data.customerPaidFrom ?? null) !== ((r.customer_paid_from as string | null) ?? null);
+  if (neu && feldGeaendert && neu !== posted) return { code: 'REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD', message };
+  if (neu === 'card' && posted === 'card' && data.customerCardBrand !== undefined) {
+    const vorher = normalizeCardBrand((r.customer_card_brand as string | null) || undefined);
+    if (normalizeCardBrand((data.customerCardBrand as string | null) || undefined) !== vorher) {
+      return { code: 'REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD', message };
+    }
+  }
+  return null;
+}
+
 // Hybrid-Margin-Bug: Bei Hybrid fließen BEIDE Kostenarten ein — der interne Anteil
 // (internalCost) und der externe Workshop-Anteil (estimatedCost). Bei pure
 // internal/external wird der relevante Cost-Wert vom Form bereits in internalCost
@@ -916,6 +942,15 @@ export const useRepairStore = create<RepairStore>((set, get) => ({
       && Math.abs((Number(data.chargeToCustomer) || 0) - (Number(before.chargeToCustomer) || 0)) > 0.0005) {
       throw new RepairActionRejected('REPAIR_ALREADY_INVOICED',
         'this repair is already invoiced — its charge is on the invoice and is not changed here (correct it with Edit Invoice)');
+    }
+
+    // v0.8.123 (Owner 04.12.2026) — der Weg einer schon GEBUCHTEN Kundenzahlung ändert sich nur über „Change method"
+    // (Originaltag, Grund, Audit). Das Formular buchte sonst am heutigen Tag neu. Erstes Erfassen, Entfernen („None")
+    // und ein unverändert mitgeschicktes Feld bleiben wie bisher. Dieselbe Regel für „Save", Quick Edit und den
+    // Fernbefehl (auch einen alten PC2) — ein Nein VOR jedem Schreiben.
+    {
+      const methodIssue = repairBookedMethodChangeIssue(id, data);
+      if (methodIssue) throw new RepairActionRejected(methodIssue.code, methodIssue.message);
     }
 
     // Owner 12.11.2026 — NEUE Kopfkosten entstehen nicht mehr (eigene Kosten im Kopf, „Actual" von Hand, eine Werkstatt im

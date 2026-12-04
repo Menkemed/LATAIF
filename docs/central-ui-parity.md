@@ -4025,9 +4025,20 @@ Eine neue benannte Fernbuchung mit derselben Hausfolge wie am Primary (`core/pay
 
 | Name | Wirkung | Recht |
 |---|---|---|
-| `payments.change_method` | Zahlungsweg einer Einkaufs-, Ausgaben-, Rechnungs-, Reparatur- oder Anzahlungszahlung berichtigen: Gegenbuchung und Neubuchung am Originaltag, Kartengebühr und Agentenanteil mit | nur ADMIN (`owner`) |
+| `payments.change_method` | Zahlungsweg einer gebuchten Geldzahlung berichtigen (17 Arten: Einkauf, Ausgabe, Rechnung, Reparatur, Anzahlung, Agentenabrechnung, Agentenanteil inkl. Rückzahlung, Partner, Partner-Artikel, Metall, Darlehen, Darlehensrückzahlung, Steuer, Kunden-/Lieferantenerstattung, Lieferantenvorauszahlung, Altgold): Gegenbuchung und Neubuchung am Originaltag, Kartengebühr und Agentenanteil mit | nur ADMIN (`owner`) |
 
 `invoices.update_payment` nimmt einen Wegwechsel nur noch mit Grund an (dieselbe Regel). Ein alter PC2 bekommt `PAYMENT_METHOD_REASON_REQUIRED`.
+
+Am PC2:
+- Arten mit Fassungsspalte verlangen `expectedRevision`.
+- Die anderen verlangen `expectedMethod` (den gesehenen Weg).
+
+Kein Umgehen über alte Wege:
+- `repairs.update` lehnt einen Wegwechsel einer gebuchten Reparaturzahlung ab (`REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD`).
+- `debts.update` lehnt einen Kontowechsel eines gebuchten Darlehens ab (`DEBT_METHOD_VIA_CHANGE_METHOD`).
+- Beides gilt auch für einen alten PC2.
+
+Masken: Banking (gemeinsam, Primary + PC2), Agenten-Share-Panel, Analytics → Finance (Steuer).
 
 Beweise: `test/payment-method/payment-method-change.test.ts`, `test/e2e/payment-method-change.e2e.mjs`.
 

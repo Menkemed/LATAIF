@@ -16,6 +16,7 @@ import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
 import { saveBankTransfer } from '@/core/finance/money-save';
 import { WriteError } from '@/components/shared/WriteError';
 import { useListState } from '@/hooks/useListNav';
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 
 
 const TYPE_LABELS: Record<BankTransactionType, string> = {
@@ -261,6 +262,13 @@ export function BankingPage() {
                     {t.description || '—'}
                   </span>
                   {linkable && <ChevronRight size={12} style={{ flexShrink: 0, opacity: 0.65 }} />}
+                  {/* v0.8.123 — „Change method" (Originaltag, Grund) für die Geldzahlungen ohne eigene Maske. */}
+                  {t.change && (
+                    <span data-banking-change={t.id} style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                      <ChangePaymentMethod kind={t.change.kind} paymentId={t.change.paymentId} currentMethod={t.change.method}
+                        revision={t.change.revision} onDone={() => loadTransfers()} />
+                    </span>
+                  )}
                 </span>
                 <span className="font-mono" style={{
                   fontSize: 13, textAlign: 'right',

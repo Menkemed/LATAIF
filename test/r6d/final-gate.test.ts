@@ -233,7 +233,9 @@ marker('CENTRAL_UI_R6D_SSOT_UPDATED');
   const erlaubt = ['src/core/finance/money-house.ts', 'src/core/reports/analytics-snapshot.ts', 'src/core/reports/context.ts',
     'src/core/reports/reconciliation-snapshot.ts', 'src/core/ledger/backfill.ts', 'src/core/db/database.ts', 'src/core/sync/track.ts',
     // VAT-PERIOD-LOCK — der Periodenschutz liest „bezahlt = zu" am Primary (Hausprüfung jeder Rechnungsänderung).
-    'src/core/tax/vat-period-lock.ts'];
+    'src/core/tax/vat-period-lock.ts',
+    // v0.8.123 — „Change method“ einer Steuerzahlung: am Primary (Hausfolge), ohne Sync-Meldung (wie das Erfassen).
+    'src/core/payments/payment-method-change.ts'];
   ok(dateien.every((p) => erlaubt.includes(p)),
     `SYNC jeder Leser und Schreiber sitzt am Primary (Hausfolge, Auswertung, Abgleich, Nachbuchung, Schema) (${dateien.filter((p) => !erlaubt.includes(p)).join(', ') || 'keine anderen'})`);
   ok(readOps.STORE_READ_OPS.includes('store.analytics.get') && !/tax_payments/.test(codeOf(src('src/pages/analytics/AnalyticsPage.tsx'))),

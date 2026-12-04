@@ -19,6 +19,7 @@ import { num, safeDiv } from '@/core/reports/analytics-snapshot';
 import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
 import { saveTaxPayment } from '@/core/finance/money-save';
 import { vatQuarterState } from '@/core/finance/money-house';
+import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { saveVatFiling } from '@/core/tax/vat-filing-save';
 import { usePermission } from '@/hooks/usePermission';
 import { exportCsv } from '@/core/utils/export-file';
@@ -767,7 +768,7 @@ export function AnalyticsPage() {
                   return (
                     <div key={`${q.year}-${q.quarter}`}
                       className="flex items-center justify-between"
-                      style={{ padding: '14px 0', borderBottom: '1px solid #E5E9EE', gap: 16 }}>
+                      style={{ padding: '14px 0', borderBottom: '1px solid #E5E9EE', gap: 16, flexWrap: 'wrap' }}>
                       <div className="flex items-center gap-3" style={{ flex: 1 }}>
                         {isRefund ? <CheckCircle2 size={16} style={{ color: '#3D7FFF' }} />
                           : isSettled ? <CheckCircle2 size={16} style={{ color: '#7EAA6E' }} />
@@ -850,6 +851,17 @@ export function AnalyticsPage() {
                           >Mark paid</button>
                         )}
                       </div>
+                      {/* v0.8.123 — die einzelnen Steuerzahlungen: Weg korrigieren (Originaltag, Grund). */}
+                      {(q.payments ?? []).length > 0 && (
+                        <div data-tax-payments={`${q.year}-Q${q.quarter}`} style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: '#6B7280' }}>
+                          {(q.payments ?? []).map(p => (
+                            <div key={p.id} data-tax-payment={p.id} className="flex items-center gap-3">
+                              <span>Paid {p.paidAt.slice(0, 10)} · {p.source === 'cash' ? 'Cash' : 'Bank'} · {fmtDec(p.amount, 3)} BHD</span>
+                              <ChangePaymentMethod kind="tax" paymentId={p.id} currentMethod={p.source} onDone={() => setRefreshTick(t => t + 1)} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

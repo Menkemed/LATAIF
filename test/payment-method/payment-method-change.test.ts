@@ -473,6 +473,249 @@ const prev = (table: string, id: string): number => n(`SELECT revision FROM ${ta
   ok(wirft(() => change({ kind: 'order', paymentId: p.id, newMethod: 'cash', reason: 'x' })) === 'PAYMENT_ON_INVOICE', 'ORD auf die Rechnung übertragen: abgewiesen');
 }
 
+// ── N) Owner 04.12.2026 — alle übrigen echten Geldzahlungen (derselbe Kern) ─────────────
+const scrapH = await import('../../src/core/metals/scrap-house.ts');
+const money = await import('../../src/core/finance/money-house.ts');
+const { useBankingStore } = await import('../../src/stores/bankingStore.ts');
+const T0 = `${DAY}T00:00:00Z`;
+/** Ein Fall: Ausgangsbuchung über die echte Buchungsfunktion, dann „Change method" mit den üblichen Beweisen. */
+function fall(p: {
+  tag: string; kind: string; id: string; mod: string; src?: string; from: string; to: string; fromAcc: string; toAcc: string;
+  amount: number; sign: 1 | -1; table: string; col: string; rowId?: string; rev?: () => number; keep?: [string, string];
+}): void {
+  const sid = p.src ?? p.id;
+  const keep0 = p.keep ? bal(p.keep[0], p.keep[1]) : 0;
+  const rows0 = ledgerCount();
+  ok(near(net(p.fromAcc, p.mod, sid, DAY), p.sign * p.amount), `${p.tag} Ausgang ${p.fromAcc} ${p.sign * p.amount} am 01.12.`);
+  const snap = snapshot();
+  ok(wirft(() => change({ kind: p.kind, paymentId: p.id, newMethod: p.to, reason: 'x', expectedMethod: p.to })) === 'RECORD_CHANGED' && snapshot() === snap,
+    `${p.tag} gesehener Weg veraltet → RECORD_CHANGED, nichts geschrieben`);
+  if (p.rev) {
+    ok(wirft(() => change({ kind: p.kind, paymentId: p.id, newMethod: p.to, reason: 'x', expectedRevision: p.rev!() + 3 })) === 'RECORD_CHANGED' && snapshot() === snap,
+      `${p.tag} veraltete Fassung → RECORD_CHANGED`);
+  }
+  ok(wirft(() => change({ kind: p.kind, paymentId: p.id, newMethod: p.to, reason: ' ' })) === 'PAYMENT_METHOD_REASON_REQUIRED', `${p.tag} ohne Grund abgewiesen`);
+  const out = change({ kind: p.kind, paymentId: p.id, newMethod: p.to, reason: `${p.tag} falsch erfasst`, expectedMethod: p.from,
+    ...(p.rev ? { expectedRevision: p.rev() } : {}) });
+  ok(out.ledgerRebooked === true && out.oldMethod === p.from && out.newMethod === p.to, `${p.tag} Ergebnis ${p.from}→${p.to}`);
+  ok(near(net(p.fromAcc, p.mod, sid, DAY), 0) && near(net(p.toAcc, p.mod, sid, DAY), p.sign * p.amount),
+    `${p.tag} ${p.fromAcc} netto 0, ${p.toAcc} ${p.sign * p.amount} am 01.12. (${net(p.fromAcc, p.mod, sid, DAY)} / ${net(p.toAcc, p.mod, sid, DAY)})`);
+  ok(JSON.stringify(days(p.mod, sid)) === JSON.stringify([DAY]), `${p.tag} alle Buchungen am Originaltag (${days(p.mod, sid)})`);
+  ok(p.table === '-' || s(`SELECT ${p.col} FROM ${p.table} WHERE id = ?`, [p.rowId ?? p.id]) === p.to, `${p.tag} Zeile trägt den neuen Weg`);
+  ok(!p.keep || near(bal(p.keep[0], p.keep[1]), keep0), `${p.tag} Gegenkonto unverändert`);
+  ok(n("SELECT COUNT(*) FROM audit_log WHERE field_name = 'payment_method' AND new_value LIKE ?", [`%${p.tag} falsch erfasst%`]) === 1, `${p.tag} Audit mit Grund`);
+  ok(ledgerCount() > rows0 && balanced(), `${p.tag} nur neue Zeilen, ausgeglichen`);
+  ok(wirft(() => change({ kind: p.kind, paymentId: p.id, newMethod: p.to, reason: 'x' })) === 'PAYMENT_METHOD_UNCHANGED', `${p.tag} zweites Mal gleicher Weg: abgewiesen`);
+}
+{
+  resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb(); seedSupplier();
+  const P = posting;
+  // Agentenabrechnung (Legacy, ohne Rechnung): Bank → Cash.
+  seedProduct('p-ag', 50, 'MARGIN');
+  DB.run(`INSERT INTO agents (id, branch_id, name, customer_id, created_at, updated_at) VALUES ('ag-1','branch-main','Agent A','cust-2',?,?)`, [NOW, NOW]);
+  DB.run(`INSERT INTO agent_transfers (id, branch_id, transfer_number, agent_id, product_id, agent_price, commission_rate, status, transferred_at, created_at, updated_at)
+    VALUES ('at-1','branch-main','TRF-1','ag-1','p-ag',150,0,'sold',?,?,?)`, [NOW, NOW, NOW]);
+  DB.run(`INSERT INTO agent_settlement_payments (id, transfer_id, amount, method, paid_at, note, created_at) VALUES ('asp-1','at-1',120,'bank',?,'Final',?)`, [DAY, NOW]);
+  imHaus(() => P.postAgentSettlementPayment({ id: 'asp-1', transferId: 'at-1', amount: 120, method: 'bank', paidAt: DAY }, 'cust-2'));
+  fall({ tag: 'AGS', kind: 'agent_settlement', id: 'asp-1', mod: 'AGENT_SETTLEMENT', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 120, sign: 1, table: 'agent_settlement_payments', col: 'method', rev: () => prev('agent_transfers', 'at-1'), keep: ['ACCOUNTS_RECEIVABLE', 'cust-2'] });
+  ok(n("SELECT COUNT(*) FROM sync_changelog WHERE table_name = 'agent_settlement_payments' AND record_id = 'asp-1' AND action = 'insert'") >= 1, 'AGS Sync: Zeile als insert (Vertrag: insert/delete)');
+  DB.run("UPDATE agent_transfers SET invoice_id = 'inv-x' WHERE id = 'at-1'");
+  ok(wirft(() => change({ kind: 'agent_settlement', paymentId: 'asp-1', newMethod: 'bank', reason: 'x' })) === 'PAYMENT_ON_INVOICE', 'AGS umgewandelt: auf der Rechnung ändern');
+  DB.run("UPDATE agent_transfers SET invoice_id = NULL WHERE id = 'at-1'");
+
+  // Agentenanteil: Auszahlung Cash → Benefit, Rückzahlung Bank → Cash; Verrechnung/Anteil ausgeschlossen.
+  DB.run(`INSERT INTO agent_transfers (id, branch_id, transfer_number, agent_id, product_id, agent_price, commission_rate, status, transferred_at, created_at, updated_at)
+    VALUES ('at-2','branch-main','TRF-2','ag-1','p-ag',150,0,'sold',?,?,?)`, [NOW, NOW, NOW]);
+  for (const [id, kind, method, amt] of [['asm-pay', 'PAYMENT', 'cash', 30], ['asm-rep', 'REPAYMENT', 'bank', 5], ['asm-share', 'SHARE', null, 35]] as const) {
+    DB.run(`INSERT INTO agent_share_movements (id, branch_id, transfer_id, agent_id, kind, amount, method, occurred_at, created_at)
+      VALUES (?, 'branch-main', 'at-2', 'ag-1', ?, ?, ?, ?, ?)`, [id, kind, amt, method, T0, NOW]);
+    imHaus(() => P.postAgentShareMovement({ id, agentId: 'ag-1', transferId: 'at-2', kind, amount: amt, method, occurredAt: T0 }));
+  }
+  fall({ tag: 'ASH', kind: 'agent_share', id: 'asm-pay', mod: 'AGENT_SHARE', from: 'cash', to: 'benefit', fromAcc: 'CASH', toAcc: 'BENEFIT',
+    amount: 30, sign: -1, table: 'agent_share_movements', col: 'method', rev: () => prev('agent_transfers', 'at-2'), keep: ['COMMISSION_PAYABLE_AGENT', 'ag-1'] });
+  fall({ tag: 'ASR', kind: 'agent_share', id: 'asm-rep', mod: 'AGENT_SHARE', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 5, sign: 1, table: 'agent_share_movements', col: 'method', rev: () => prev('agent_transfers', 'at-2') });
+  ok(wirft(() => change({ kind: 'agent_share', paymentId: 'asm-share', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_MONEY', 'ASH Anteil selbst: keine Geldbewegung');
+
+  // Partner: Einlage Bank → Cash (Zahlstatus bleibt).
+  DB.run(`INSERT INTO partners (id, branch_id, name, created_at, updated_at) VALUES ('pa-1','branch-main','Partner P',?,?)`, [NOW, NOW]);
+  DB.run(`INSERT INTO partner_transactions (id, branch_id, partner_id, transaction_number, type, amount, method, transaction_date, created_at, payment_status)
+    VALUES ('pt-1','branch-main','pa-1','PST-1','INVESTMENT',500,'bank',?,?,'PENDING')`, [DAY, NOW]);
+  imHaus(() => P.postPartnerTransaction({ id: 'pt-1', partnerId: 'pa-1', type: 'INVESTMENT', amount: 500, method: 'bank', transactionDate: DAY, transactionNumber: 'PST-1' }));
+  fall({ tag: 'PTX', kind: 'partner', id: 'pt-1', mod: 'PARTNER_TX', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 500, sign: 1, table: 'partner_transactions', col: 'method', keep: ['PARTNER_EQUITY', 'pa-1'] });
+  ok(s("SELECT payment_status FROM partner_transactions WHERE id = 'pt-1'") === 'PENDING', 'PTX Zahlstatus unverändert');
+
+  // Partner-Artikelbeteiligung: Auszahlung Benefit → Bank; Verrechnung ausgeschlossen.
+  DB.run(`INSERT INTO item_partner_movements (id, branch_id, purchase_id, purchase_line_id, partner_id, kind, amount, method, occurred_at, created_at)
+    VALUES ('ipm-1','branch-main','pu-x','pl-x','pa-1','PAYOUT',80,'benefit',?,?)`, [T0, NOW]);
+  imHaus(() => P.postItemPartnerMovement({ id: 'ipm-1', partnerId: 'pa-1', kind: 'PAYOUT', amount: 80, method: 'benefit', occurredAt: T0, purchaseLineId: 'pl-x' }));
+  fall({ tag: 'IPM', kind: 'partner_item', id: 'ipm-1', mod: 'PARTNER_ITEM', from: 'benefit', to: 'bank', fromAcc: 'BENEFIT', toAcc: 'BANK',
+    amount: 80, sign: -1, table: 'item_partner_movements', col: 'method', keep: ['PARTNER_ITEM_BALANCE', 'pa-1'] });
+  DB.run(`INSERT INTO item_partner_movements (id, branch_id, purchase_id, purchase_line_id, partner_id, kind, amount, method, occurred_at, created_at)
+    VALUES ('ipm-off','branch-main','pu-x','pl-x','pa-1','PAYOUT',10,'offset',?,?)`, [T0, NOW]);
+  ok(wirft(() => change({ kind: 'partner_item', paymentId: 'ipm-off', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_MONEY', 'IPM Verrechnung: keine Geldbewegung');
+
+  // Metallverkauf: Karte → Bank (ohne Kartengebühr, wie beim Erfassen) und Bank → Karte.
+  DB.run(`INSERT INTO precious_metals (id, branch_id, metal_type, karat, weight_grams, status, created_at, updated_at)
+    VALUES ('pm-1','branch-main','gold','21K',10,'sold',?,?)`, [NOW, NOW]);
+  DB.run(`INSERT INTO metal_payments (id, metal_id, amount, method, paid_at, created_at) VALUES ('mp-1','pm-1',250,'card',?,?)`, [DAY, NOW]);
+  imHaus(() => P.postMetalPayment({ id: 'mp-1', metalId: 'pm-1', amount: 250, method: 'card', paidAt: DAY }));
+  const fees0 = n("SELECT COUNT(*) FROM expenses WHERE category = 'CardFees'");
+  fall({ tag: 'MET', kind: 'metal', id: 'mp-1', mod: 'METAL_PAYMENT', from: 'card', to: 'bank', fromAcc: 'CARD_CLEARING', toAcc: 'BANK',
+    amount: 250, sign: 1, table: 'metal_payments', col: 'method', rev: () => prev('precious_metals', 'pm-1') });
+  ok(wirft(() => change({ kind: 'metal', paymentId: 'mp-1', newMethod: 'benefit', reason: 'x' })) === 'PAYMENT_METHOD_INVALID', 'MET Benefit gibt es beim Metallverkauf nicht');
+  change({ kind: 'metal', paymentId: 'mp-1', newMethod: 'card', reason: 'doch Karte' });
+  ok(n("SELECT COUNT(*) FROM expenses WHERE category = 'CardFees'") === fees0 && near(net('CARD_CLEARING', 'METAL_PAYMENT', 'mp-1', DAY), 250),
+    'MET zurück auf Karte: keine Kartengebühr (Modul ohne Gebühr), Clearing 250');
+
+  // Darlehen + Rückzahlung: Cash → Bank; Verrechnung ausgeschlossen; „Edit Loan" ändert das Konto nicht mehr still.
+  DB.run(`INSERT INTO debts (id, branch_id, loan_number, direction, counterparty, customer_id, amount, source, status, created_at, updated_at)
+    VALUES ('d-1','branch-main','LOA-1','MONEY_GIVEN','Endkunde','cust-1',300,'cash','OPEN',?,?)`, [T0, NOW]);
+  imHaus(() => P.postLoanCreated({ id: 'd-1', loanNumber: 'LOA-1', direction: 'MONEY_GIVEN', counterparty: 'Endkunde', amount: 300, source: 'cash', createdAt: T0 } as never));
+  DB.run(`INSERT INTO debt_payments (id, debt_id, amount, source, paid_at, created_at) VALUES ('dp-1','d-1',100,'benefit',?,?)`, [T0, NOW]);
+  imHaus(() => P.postLoanPayment({ id: 'dp-1', debtId: 'd-1', amount: 100, source: 'benefit', paidAt: T0 } as never, 'MONEY_GIVEN'));
+  const lr0 = bal('LOAN_RECEIVABLE');
+  fall({ tag: 'LOA', kind: 'loan', id: 'd-1', mod: 'LOAN', from: 'cash', to: 'bank', fromAcc: 'CASH', toAcc: 'BANK',
+    amount: 300, sign: -1, table: 'debts', col: 'source', rev: () => prev('debts', 'd-1') });
+  fall({ tag: 'LOP', kind: 'loan_payment', id: 'dp-1', mod: 'LOAN_PAYMENT', from: 'benefit', to: 'cash', fromAcc: 'BENEFIT', toAcc: 'CASH',
+    amount: 100, sign: 1, table: 'debt_payments', col: 'source', rev: () => prev('debts', 'd-1') });
+  ok(near(bal('LOAN_RECEIVABLE'), lr0), 'LOA Darlehensforderung unverändert');
+  ok(n("SELECT COUNT(*) FROM sync_changelog WHERE table_name = 'debt_payments' AND record_id = 'dp-1' AND action = 'insert'") >= 1, 'LOP Sync: Zeile als insert (Vertrag: nur insert)');
+  DB.run(`INSERT INTO debt_payments (id, debt_id, amount, source, paid_at, created_at) VALUES ('dp-off','d-1',10,'offset',?,?)`, [T0, NOW]);
+  ok(wirft(() => change({ kind: 'loan_payment', paymentId: 'dp-off', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_MONEY', 'LOP Verrechnung: keine Geldbewegung');
+  const snapL = snapshot();
+  ok(wirft(() => imHaus(() => money.updateDebtInHouse({ debtId: 'd-1', source: 'benefit' } as never,
+    { tenantId: 'tenant-1', branchId: 'branch-main', userId: 'user-test' } as never))) === 'DEBT_METHOD_VIA_CHANGE_METHOD' && snapshot() === snapL
+    && s("SELECT source FROM debts WHERE id = 'd-1'") === 'bank', 'LOA „Edit Loan" Kontowechsel eines gebuchten Darlehens: abgewiesen, nichts geschrieben');
+
+  // Steuerzahlung: Bank → Cash; Benefit gibt es nicht.
+  DB.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tx-1','branch-main',2026,3,77,'bank',?,?)`, [T0, NOW]);
+  imHaus(() => P.postTaxPayment({ id: 'tx-1', amount: 77, source: 'bank', paidAt: T0, year: 2026, quarter: 3 }));
+  fall({ tag: 'TAX', kind: 'tax', id: 'tx-1', mod: 'TAX_PAYMENT', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 77, sign: -1, table: 'tax_payments', col: 'source', keep: ['TAX_PAID', ''] });
+  ok(wirft(() => change({ kind: 'tax', paymentId: 'tx-1', newMethod: 'benefit', reason: 'x' })) === 'PAYMENT_METHOD_INVALID', 'TAX Benefit: abgewiesen');
+
+  // Kunden- und Lieferantenguthaben-Rückzahlung.
+  DB.run(`INSERT INTO customer_credit_refunds (id, branch_id, customer_credit_id, customer_id, amount, method, paid_at, created_at)
+    VALUES ('ccr-1','branch-main','cc-x','cust-1',45,'cash',?,?)`, [T0, NOW]);
+  imHaus(() => P.postCustomerCreditRefund('ccr-1', 'cust-1', 45, 'cash', T0, { creditId: 'cc-x' }));
+  fall({ tag: 'CCR', kind: 'customer_credit_refund', id: 'ccr-1', mod: 'CUSTOMER_CREDIT_REFUND', from: 'cash', to: 'benefit', fromAcc: 'CASH', toAcc: 'BENEFIT',
+    amount: 45, sign: -1, table: 'customer_credit_refunds', col: 'method', keep: ['CUSTOMER_CREDIT', 'cust-1'] });
+  DB.run(`INSERT INTO supplier_credit_refunds (id, branch_id, supplier_credit_id, supplier_id, amount, method, received_at, created_at)
+    VALUES ('scr-1','branch-main','sc-x','sup-1',60,'bank',?,?)`, [T0, NOW]);
+  imHaus(() => P.postSupplierCreditRefund('scr-1', 'sup-1', 60, 'bank', T0, { creditId: 'sc-x' }));
+  fall({ tag: 'SCR', kind: 'supplier_credit_refund', id: 'scr-1', mod: 'SUPPLIER_CREDIT_REFUND', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 60, sign: 1, table: 'supplier_credit_refunds', col: 'method', keep: ['SUPPLIER_CREDIT', 'sup-1'] });
+
+  // Lieferanten-Vorauszahlung (Weg nur in der Buchung): Bank → Benefit; danach „Refund Credit" kehrt den NEUEN Weg um.
+  DB.run(`INSERT INTO supplier_credits (id, branch_id, supplier_id, amount, used_amount, status, created_at) VALUES ('spp-1','branch-main','sup-1',90,0,'OPEN',?)`, [NOW]);
+  imHaus(() => P.postStandaloneSupplierCredit('spp-1', 'sup-1', 90, 'bank', T0));
+  fall({ tag: 'SPP', kind: 'supplier_prepayment', id: 'spp-1', mod: 'SUPPLIER_PREPAYMENT', from: 'bank', to: 'benefit', fromAcc: 'BANK', toAcc: 'BENEFIT',
+    amount: 90, sign: -1, table: '-', col: '-', keep: ['SUPPLIER_CREDIT', 'sup-1'] });
+  imHaus(() => P.reverseSource('SUPPLIER_PREPAYMENT', 'spp-1', NOW));
+  ok(near(net('BENEFIT', 'SUPPLIER_PREPAYMENT', 'spp-1'), 0) && near(net('BANK', 'SUPPLIER_PREPAYMENT', 'spp-1'), 0) && balanced(),
+    'SPP späterer Refund kehrt den berichtigten Weg um (Benefit), Bank bleibt netto 0');
+  ok(wirft(() => change({ kind: 'supplier_prepayment', paymentId: 'spp-1', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NO_LEDGER', 'SPP erstattet: nichts mehr zu ändern');
+  DB.run(`INSERT INTO supplier_credits (id, branch_id, supplier_id, source_purchase_id, amount, used_amount, status, created_at) VALUES ('spp-ov','branch-main','sup-1','pu-x',5,0,'OPEN',?)`, [NOW]);
+  ok(wirft(() => change({ kind: 'supplier_prepayment', paymentId: 'spp-ov', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_MONEY', 'SPP Überzahlungsguthaben eines Einkaufs: kein Geld');
+
+  // Altgold: zwei Ankaufs-Teilzahlungen (Cash 200, Benefit 300), Verkauf (Cash 300, Bank 600) — nur die Benefit-Zeile tauscht.
+  const tr = imHaus(() => scrapH.createScrapTradeInHouse({
+    sellerName: 'Verkäufer', buyerName: 'Käufer', tradeDate: DAY,
+    lines: [{ weightGrams: 10, karat: '21K', purchasePrice: 500, salePrice: 900 }] as never,
+    paymentsOut: [{ method: 'cash', amount: 200 }, { method: 'benefit', amount: 300 }],
+    paymentsIn: [{ method: 'cash', amount: 300 }, { method: 'bank', amount: 600 }],
+  }, 'branch-main'));
+  const sp = (dir: string, m: string) => s('SELECT id FROM scrap_trade_payments WHERE scrap_trade_id = ? AND direction = ? AND method = ?', [tr.tradeId, dir, m]);
+  const spOut = sp('OUT', 'benefit');
+  const cash0 = net('CASH', 'SCRAP_TRADE', tr.tradeId, DAY), bank0 = net('BANK', 'SCRAP_TRADE', tr.tradeId, DAY), rev0 = bal('REVENUE');
+  const snapS = snapshot();
+  ok(wirft(() => change({ kind: 'scrap', paymentId: spOut, newMethod: 'bank', reason: 'x', expectedRevision: tr.version + 1 })) === 'RECORD_CHANGED' && snapshot() === snapS,
+    'SGT veraltete Fassung → RECORD_CHANGED');
+  const so = change({ kind: 'scrap', paymentId: spOut, newMethod: 'bank', reason: 'SGT Ankauf per Bank', expectedRevision: tr.version, expectedMethod: 'benefit' });
+  ok(so.ledgerRebooked === true && near(net('BENEFIT', 'SCRAP_TRADE', tr.tradeId, DAY), 0) && near(net('BANK', 'SCRAP_TRADE', tr.tradeId, DAY), bank0 - 300)
+    && near(net('CASH', 'SCRAP_TRADE', tr.tradeId, DAY), cash0), `SGT nur die Benefit-Teilzahlung → Bank, Cash-Zeilen unverändert (${net('BANK', 'SCRAP_TRADE', tr.tradeId, DAY)})`);
+  ok(near(bal('REVENUE'), rev0) && JSON.stringify(days('SCRAP_TRADE', tr.tradeId)) === JSON.stringify([DAY]) && balanced(), 'SGT Spread unverändert, Originaltag, ausgeglichen');
+  ok(s('SELECT method FROM scrap_trade_payments WHERE id = ?', [spOut]) === 'bank' && n('SELECT version FROM scrap_trades WHERE id = ?', [tr.tradeId]) === tr.version + 1
+    && s('SELECT method FROM scrap_trade_payments WHERE id = ?', [sp('OUT', 'cash')]) === 'cash', 'SGT Teilzahlung bank, Fassung +1, andere Teilzahlung unverändert');
+  const metas = (DB.exec(`SELECT account, metadata_json FROM ledger_entries WHERE source_module = 'SCRAP_TRADE' AND source_id = ? AND reverses_entry_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM ledger_entries r WHERE r.reverses_entry_id = ledger_entries.id)`, [tr.tradeId])[0]?.values ?? [])
+    .map(([a, m]) => `${a}:${JSON.parse(String(m)).method ?? ''}`).sort();
+  ok(JSON.stringify(metas) === JSON.stringify(['BANK:bank', 'BANK:bank', 'CASH:cash', 'CASH:cash', 'REVENUE:']), `SGT Metadaten je Zeile richtig (${metas})`);
+  // Bearbeiten danach: kehrt die berichtigte Buchung mit um (keine Leiche).
+  const afterEdit = imHaus(() => scrapH.updateScrapTradeInHouse(tr.tradeId, n('SELECT version FROM scrap_trades WHERE id = ?', [tr.tradeId]), {
+    sellerName: 'Verkäufer', buyerName: 'Käufer', tradeDate: DAY,
+    lines: [{ weightGrams: 10, karat: '21K', purchasePrice: 500, salePrice: 900 }] as never,
+    paymentsOut: [{ method: 'cash', amount: 500 }], paymentsIn: [{ method: 'cash', amount: 900 }],
+  }, 'branch-main'));
+  ok(afterEdit.version > tr.version && near(net('BANK', 'SCRAP_TRADE', tr.tradeId), 0) && near(net('BENEFIT', 'SCRAP_TRADE', tr.tradeId), 0)
+    && near(net('CASH', 'SCRAP_TRADE', tr.tradeId), 400) && balanced(), 'SGT späteres Bearbeiten kehrt auch die Korrektur um (keine Leiche)');
+
+  // Banking: jede neue Art trägt ihre Korrekturdaten an der Zeile (Primary und PC2 lesen dieselbe Liste).
+  const tx = useBankingStore.getState().getTransactions();
+  const kinds = new Set(tx.filter((t) => t.change).map((t) => t.change!.kind));
+  for (const k of ['agent_settlement', 'partner', 'partner_item', 'metal', 'loan', 'loan_payment', 'customer_credit_refund', 'supplier_credit_refund', 'scrap']) {
+    ok(kinds.has(k as never), `BANK Zeile mit „Change method": ${k}`);
+  }
+  const lp = tx.find((t) => t.change?.kind === 'loan_payment');
+  ok(!!lp && lp.change!.paymentId === 'dp-1' && lp.change!.method === 'cash' && lp.change!.revision === prev('debts', 'd-1'), 'BANK Rückzahlung: Kennung, Weg, Fassung');
+  ok(!tx.some((t) => t.change?.paymentId === 'dp-off'), 'BANK Verrechnung ohne Knopf');
+
+  // Sync-Vertrag über alle Arten: nur erlaubte Operationen im Änderungsprotokoll.
+  const man = JSON.parse(src('src/core/sync/sync-business-schema.json')).tables as Record<string, { allowed_operations: string[] }>;
+  const bad = (DB.exec('SELECT DISTINCT table_name, action FROM sync_changelog')[0]?.values ?? []).filter(([t, a]) => !man[String(t)]?.allowed_operations.includes(String(a)));
+  ok(bad.length === 0, `ALL Sync-Vertrag: nur erlaubte Operationen (${JSON.stringify(bad)})`);
+
+  // PC2: Pflichtfeld je Art — Fassung bei Belegen mit Fassung, sonst der gesehene Weg.
+  const pe = (body: Record<string, unknown>): string => { try { pmCmd.parseChangePaymentMethod(body); return ''; } catch (e) { return (e as { code?: string }).code ?? 'x'; } };
+  ok(pe({ kind: 'tax', paymentId: 'tx-1', newMethod: 'bank', reason: 'r' }) === 'PAYMENT_METHOD_PAYLOAD_INVALID'
+    && pe({ kind: 'tax', paymentId: 'tx-1', newMethod: 'bank', reason: 'r', expectedMethod: 'cash' }) === '', 'PC2 Steuer: gesehener Weg Pflicht');
+  ok(pe({ kind: 'loan', paymentId: 'd-1', newMethod: 'bank', reason: 'r', expectedMethod: 'cash' }) === 'PAYMENT_METHOD_PAYLOAD_INVALID'
+    && pe({ kind: 'loan', paymentId: 'd-1', newMethod: 'bank', reason: 'r', expectedRevision: 2 }) === '', 'PC2 Darlehen: Fassung Pflicht');
+  const r1 = await pmCmd.runChangePaymentMethod(deps() as never, identity('payments.change_method', 'pm-tax') as never,
+    { kind: 'tax', paymentId: 'tx-1', newMethod: 'bank', reason: 'PC2 Steuer', expectedMethod: 'cash' });
+  const rows1 = ledgerCount();
+  const r2 = await pmCmd.runChangePaymentMethod(deps() as never, identity('payments.change_method', 'pm-tax') as never,
+    { kind: 'tax', paymentId: 'tx-1', newMethod: 'bank', reason: 'PC2 Steuer', expectedMethod: 'cash' });
+  ok((r1 as { kind: string }).kind === 'ok' && (r2 as { replayed?: boolean }).replayed === true && ledgerCount() === rows1
+    && near(net('BANK', 'TAX_PAYMENT', 'tx-1', DAY), -77), 'PC2 Steuer zurück auf Bank, Wiederholung eingefroren');
+  const st = await pmCmd.runChangePaymentMethod(deps() as never, identity('payments.change_method') as never,
+    { kind: 'partner', paymentId: 'pt-1', newMethod: 'benefit', reason: 'r', expectedMethod: 'bank' });
+  ok(code(st) === 'RECORD_CHANGED', `PC2 Partner mit veraltetem Weg → RECORD_CHANGED (${code(st)})`);
+}
+
+// ── RG) Reparatur: der Weg einer GEBUCHTEN Zahlung nur über „Change method" ─────────────
+{
+  resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb();
+  DB.run(`INSERT INTO repairs (id, branch_id, repair_number, customer_id, issue_description, received_at, status, internal_cost, created_at, updated_at)
+    VALUES ('rep-g', 'branch-main', 'REP-G', 'cust-1', 'Band', ?, 'received', 0, ?, ?)`, [`${DAY}T09:00:00.000Z`, NOW, NOW]);
+  useRepairStore.getState().loadRepairs();
+  imHaus(() => useRepairStore.getState().updateRepair('rep-g', { chargeToCustomer: 80, customerPaidFrom: 'card', customerCardBrand: 'normal' } as never));
+  const payId = s("SELECT customer_payment_ledger_id FROM repairs WHERE id = 'rep-g'");
+  ok(payId !== '' && near(net('CARD_CLEARING', 'REPAIR_PAYMENT', payId), 80), 'RG erstes Erfassen bucht wie bisher');
+  useRepairStore.getState().loadRepairs();
+  const snapR = snapshot();
+  ok(wirft(() => imHaus(() => useRepairStore.getState().updateRepair('rep-g', { customerPaidFrom: 'cash' } as never))) === 'REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD'
+    && snapshot() === snapR && s("SELECT customer_paid_from FROM repairs WHERE id = 'rep-g'") === 'card', 'RG Formular Weg ändern: abgewiesen, nichts geschrieben');
+  ok(wirft(() => imHaus(() => useRepairStore.getState().updateRepair('rep-g', { customerPaidFrom: 'card', customerCardBrand: 'amex' } as never))) === 'REPAIR_PAYMENT_METHOD_VIA_CHANGE_METHOD'
+    && snapshot() === snapR, 'RG Formular Kartenart ändern: abgewiesen');
+  const rowsR = ledgerCount();
+  imHaus(() => useRepairStore.getState().updateRepair('rep-g', { customerPaidFrom: 'card', customerCardBrand: 'normal', notes: 'unverändert mitgeschickt' } as never));
+  ok(ledgerCount() === rowsR && s("SELECT notes FROM repairs WHERE id = 'rep-g'") === 'unverändert mitgeschickt', 'RG unverändert mitgeschicktes Feld: Speichern geht');
+  // Fernbefehl (auch ein alter PC2): dieselbe Funktion `updateRepair` — dieselbe Sperre.
+  ok(/house\(\(\) => rs\.updateRepair\(req\.id, patch\)\)/.test(src('src/core/bridge/service-commands.ts')), 'RG repairs.update läuft durch updateRepair (Primary, PC2, alte Fernbefehle)');
+  change({ kind: 'repair', paymentId: payId, newMethod: 'cash', reason: 'bar', expectedRevision: prev('repairs', 'rep-g') });
+  ok(s("SELECT customer_paid_from FROM repairs WHERE id = 'rep-g'") === 'cash' && near(net('CASH', 'REPAIR_PAYMENT', payId), 80), 'RG „Change method" bleibt der Weg');
+  useRepairStore.getState().loadRepairs();
+  imHaus(() => useRepairStore.getState().updateRepair('rep-g', { customerPaidFrom: null } as never));
+  ok(!s("SELECT customer_payment_ledger_id FROM repairs WHERE id = 'rep-g'") && near(net('CASH', 'REPAIR_PAYMENT', payId), 0) && balanced(), 'RG „None" (Zahlung entfernen) wie bisher');
+  imHaus(() => useRepairStore.getState().updateRepair('rep-g', { customerPaidFrom: 'bank' } as never));
+  ok(!!s("SELECT customer_payment_ledger_id FROM repairs WHERE id = 'rep-g'") && s("SELECT customer_payment_method FROM repairs WHERE id = 'rep-g'") === 'bank', 'RG erneutes erstes Erfassen wie bisher');
+  ok(/zahlungGebucht/.test(src('src/pages/repairs/RepairDetail.tsx')) && /data-repair-paid-from-locked/.test(src('src/pages/repairs/RepairDetail.tsx')), 'RG Maske: Wege gesperrt + Hinweis');
+}
+
 // ── Z) Registrierung, Recht, Rust, Masken ─────────────────────────────────
 {
   ok(registry.ALLOWED_MUTATIONS.includes('payments.change_method'), 'REG freigegeben (ALLOWED_MUTATIONS)');
@@ -485,6 +728,11 @@ const prev = (table: string, id: string): number => n(`SELECT revision FROM ${ta
   }
   ok(!/zahlungBerichtigen\(p\.id, \{ method:/.test(src('src/pages/invoices/InvoiceDetail.tsx')), 'UI Rechnung: keine Weg-Auswahl ohne Grund mehr');
   ok(/perm\.isOwner/.test(src('src/components/payments/ChangePaymentMethod.tsx')), 'UI nur für ADMIN sichtbar');
+  for (const f of ['src/pages/banking/BankingPage.tsx', 'src/components/agents/AgentSharePanel.tsx', 'src/pages/analytics/AnalyticsPage.tsx']) {
+    ok(src(f).includes('<ChangePaymentMethod kind='), `UI Knopf an ${f.split('/').pop()}`);
+  }
+  ok(pm.PAYMENT_KINDS.length === 17 && pm.PAYMENT_KINDS.every((k) => pm.ALLOWED_METHODS[k] && typeof pm.KIND_HAS_REVISION[k] === 'boolean'),
+    'REG 17 Arten, je Wege + Fassungsregel');
   void perms;
 }
 

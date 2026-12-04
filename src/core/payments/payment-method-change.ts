@@ -1,21 +1,27 @@
 // ════════════════════════════════════════════════════════════════════════════
 // v0.8.123 — „Change payment method": den Zahlweg einer erfassten Zahlung nachträglich berichtigen.
 //
-// EIN Kern für fünf Zahlungsarten (Adapter unten): Einkaufszahlung, Ausgabenzahlung, Rechnungszahlung, Reparatur-
-// Kundenzahlung, Anzahlung eines Auftrags. Dieselbe Zahlung bleibt (Kennung, Betrag, Tag, Referenz, Erfassung); nur der
-// Weg ändert sich. Das Hauptbuch folgt periodengerecht und ohne eine bestehende Zeile anzufassen:
+// EIN Kern für ALLE echten Geldzahlungen (Adapter unten): Einkaufszahlung, Ausgabenzahlung, Rechnungszahlung,
+// Reparatur-Kundenzahlung, Anzahlung eines Auftrags — und (Owner 04.12.2026) Agentenabrechnung, Agentenanteil
+// (Auszahlung/Rückzahlung), Partnerbewegung, Partner-Artikelbeteiligung (Beitrag/Auszahlung), Metallverkauf, Darlehen,
+// Darlehensrückzahlung, Steuerzahlung, Kunden- und Lieferantenguthaben-Rückzahlung, Lieferanten-Vorauszahlung und
+// Altgold (Scrap Gold Ankauf/Verkauf je Teilzahlung). Dieselbe Zahlung bleibt (Kennung, Betrag, Tag, Referenz,
+// Erfassung); nur der Weg ändert sich. Das Hauptbuch folgt periodengerecht und ohne eine bestehende Zeile anzufassen:
 //   • jede lebende Buchung der Zahlung wird an IHREM Tag gegengebucht (`mirrorOriginalDates`),
 //   • dieselben Zeilen (Beträge, Gegenpartei, Aufteilung z. B. Forderung/Guthaben) werden am selben Tag neu gebucht —
-//     nur das Geldkonto ist das des neuen Wegs (CASH / BANK / BENEFIT / CARD_CLEARING).
+//     nur das Geldkonto ist das des neuen Wegs (CASH / BANK / BENEFIT / CARD_CLEARING). Trägt EINE Buchung mehrere
+//     Geldzeilen (Altgold: je Teilzahlung eine), wird genau die Zeile dieser Teilzahlung getauscht (`pick`).
 // Kartengebühr (Rechnung, Reparatur, Auftrag): die alte Gebühr dieser Zahlung wird an ihrem Tag gegengebucht und
 // storniert, eine neue nach dem Satz der gewählten Karte (Normal / Amex / Debit) am Zahlungstag gebucht — nie zwei.
+// Ein Modul ohne Kartengebühr (Metallverkauf) bucht auch nach der Änderung keine — wie sein Erfassungsweg.
 // Rechnung mit „I collected from customer" + „Deduct Credit Card Fees": der Agentenanteil wird nach der bestehenden
 // Regel neu abgeglichen (Differenzbewegung am Zahlungstag; war schon mehr ausgezahlt, steht der Rest als Rückforderung).
 //
-// Fail-closed: Grund Pflicht, gesehene Fassung des Belegs, nur echte Geldwege (keine Guthaben-/Anzahlungs-/
-// Verrechnungszeilen), kein Tag vor dem Buchungsstichtag oder in einem eingereichten/VAT-bezahlten Quartal (alter Tag
-// der Buchungen = neuer Tag), keine teilweise zurückerstattete Kartengebühr. In der Transaktion des Aufrufers; jeder
-// Fehler (auch eine abgefangene Buchung oder ein nicht geschriebener Abgleich-Eintrag) nimmt alles zurück.
+// Fail-closed: Grund Pflicht, gesehene Fassung des Belegs (ohne Fassungsspalte: der gesehene Weg), nur echte Geldwege
+// (keine Guthaben-/Anzahlungs-/Verrechnungszeilen), kein Tag vor dem Buchungsstichtag oder in einem eingereichten/
+// VAT-bezahlten Quartal (alter Tag der Buchungen = neuer Tag), keine teilweise zurückerstattete Kartengebühr. In der
+// Transaktion des Aufrufers; jeder Fehler (auch eine abgefangene Buchung oder ein nicht geschriebener Abgleich-Eintrag)
+// nimmt alles zurück.
 // ════════════════════════════════════════════════════════════════════════════
 import { v4 as uuid } from 'uuid';
 import { getDatabase } from '@/core/db/database';
@@ -32,11 +38,41 @@ import { assertCardFeeConfigured, normalizeCardBrand, type CardBrand } from '@/c
 import { reconcileAgentShare } from '@/core/agents/agent-share';
 import { vatFingerprint, assertVatUnchanged } from '@/core/tax/vat-period-lock';
 
-export const PAYMENT_KINDS = ['purchase', 'expense', 'invoice', 'repair', 'order'] as const;
+export const PAYMENT_KINDS = [
+  'purchase', 'expense', 'invoice', 'repair', 'order',
+  'agent_settlement', 'agent_share', 'partner', 'partner_item', 'metal', 'loan', 'loan_payment', 'tax',
+  'customer_credit_refund', 'supplier_credit_refund', 'supplier_prepayment', 'scrap',
+] as const;
 export type PaymentKind = typeof PAYMENT_KINDS[number];
 /** Die echten Geldwege. */
 export type MoneyMethod = 'cash' | 'bank' | 'benefit' | 'card';
 export const MONEY_METHODS: readonly MoneyMethod[] = ['cash', 'bank', 'benefit', 'card'];
+
+const CBB: readonly MoneyMethod[] = ['cash', 'bank', 'benefit'];
+/** Welche Wege je Art möglich sind — dieselbe Liste zeigt die Maske (`methodsFor`). Je Art der Erfassungsweg. */
+export const ALLOWED_METHODS: Record<PaymentKind, readonly MoneyMethod[]> = {
+  purchase: CBB, expense: CBB, invoice: MONEY_METHODS, repair: MONEY_METHODS, order: MONEY_METHODS,
+  agent_settlement: CBB, agent_share: CBB, partner: CBB, partner_item: CBB,
+  // `METAL_PAYMENT_METHODS` (Mark Sold): cash, bank, card — ohne Kartengebühr.
+  metal: ['cash', 'bank', 'card'],
+  loan: CBB, loan_payment: CBB,
+  // „Record VAT Payment": Kasse oder Bank (`postTaxPayment` bucht genau diese zwei).
+  tax: ['cash', 'bank'],
+  customer_credit_refund: CBB, supplier_credit_refund: CBB, supplier_prepayment: CBB, scrap: CBB,
+};
+/** Arten mit Kartengebühr (die Kartenart bestimmt den Satz) — nur dort fragt die Maske nach der Karte. */
+export const CARD_FEE_KINDS: readonly PaymentKind[] = ['invoice', 'repair', 'order'];
+/**
+ * Arten, deren Beleg eine Fassung (`revision`/`version`) trägt: dort ist am PC2 die gesehene Fassung Pflicht. Die
+ * übrigen (ohne Fassungsspalte) prüfen den gesehenen Weg (`expectedMethod`) — eine inzwischen geänderte Zahlung wird
+ * ebenso abgewiesen.
+ */
+export const KIND_HAS_REVISION: Record<PaymentKind, boolean> = {
+  purchase: true, expense: true, invoice: true, repair: true, order: true,
+  agent_settlement: true, agent_share: true, metal: true, loan: true, loan_payment: true, scrap: true,
+  partner: false, partner_item: false, tax: false, customer_credit_refund: false, supplier_credit_refund: false,
+  supplier_prepayment: false,
+};
 
 export class PaymentMethodChangeRejected extends Error {
   readonly code: string;
@@ -48,11 +84,13 @@ export interface PaymentMethodChangeRequest {
   kind: PaymentKind;
   paymentId: string;
   newMethod: MoneyMethod;
-  /** Nur bei `card`: Normal / Amex / Debit (bestimmt den Gebührensatz). */
+  /** Nur bei `card` (und nur bei Arten mit Kartengebühr): Normal / Amex / Debit (bestimmt den Gebührensatz). */
   cardBrand?: CardBrand | null;
   reason: string;
-  /** Die Fassung des BELEGS (Einkauf, Ausgabe, Rechnung, Reparatur, Auftrag), die der Bildschirm gesehen hat. */
+  /** Die Fassung des BELEGS (Einkauf, Ausgabe, Rechnung, Reparatur, Auftrag, Transfer, Darlehen …), die der Bildschirm sah. */
   expectedRevision?: number;
+  /** Der Weg, den der Bildschirm sah (z. B. 'bank'). Bei Arten ohne Fassungsspalte die Fassung. */
+  expectedMethod?: string;
 }
 
 export interface PaymentMethodChanged {
@@ -77,10 +115,19 @@ export interface PaymentMethodCtx { branchId: string; userId: string; now: strin
 
 // ── Adapter ────────────────────────────────────────────────────────────────
 
+interface LiveRow {
+  id: string; transaction_id: string; occurred_at: string; branch_id: string; account: string; direction: string; amount: number;
+  counterparty_type: string | null; counterparty_id: string | null; source_line_id: string | null;
+  tax_scheme_snapshot: string | null; vat_rate_snapshot: number | null; metadata_json: string | null;
+}
+
 interface Loaded {
   documentId: string;
   documentNumber: string;
-  docTable: 'purchases' | 'expenses' | 'invoices' | 'repairs' | 'orders';
+  /** Die Kopfzeile, die nach der Änderung berührt wird (Fassung/Abgleich) — null: keine. */
+  docTable: string | null;
+  /** Wo die Fassung steht (Tabelle, Spalte, Zeile) — null: keine Fassungsspalte (dann zählt der gesehene Weg). */
+  rev: { table: string; col: 'revision' | 'version'; id: string } | null;
   amount: number;
   /** Der gespeicherte Weg (roh, z. B. 'bank_transfer'). */
   rawMethod: string;
@@ -89,10 +136,15 @@ interface Loaded {
   paidDay: string;
   createdAt: string;
   sourceModule: SourceModule;
+  /** Die Quelle im Hauptbuch (Standard: die Kennung der Zahlung; Altgold: das Geschäft). */
+  sourceId: string;
   /** Kartengebühr: Modul und Verknüpfung (created_at der Zahlung; bei der Reparatur alle Gebühren des Belegs). */
   feeModule: 'invoice' | 'order' | 'repair' | null;
   feeCreatedAt: string | null;
   allowed: readonly MoneyMethod[];
+  /** Trägt die Buchung mehrere Geldzeilen, die EINE dieser Zahlung (sonst: genau eine Zeile mit dem alten Konto). */
+  pick?: (rows: LiveRow[], from: LedgerAccount) => LiveRow | null;
+  audit: { module: string; entityType: string; entityId: string };
 }
 
 interface Adapter {
@@ -101,10 +153,13 @@ interface Adapter {
   /** Der gespeicherte Wert für den neuen Weg (z. B. Rechnung: 'bank_transfer'). */
   rowMethod(m: MoneyMethod): string;
   write(paymentId: string, l: Loaded, m: MoneyMethod, brand: CardBrand | null, now: string): void;
+  /** Den Kopf berühren (Fassung, Abgleich). Ohne: `updated_at` + Abgleich des `docTable`. */
+  touch?(l: Loaded, now: string): void;
 }
 
 const F = (v: unknown) => Number(v ?? 0) || 0;
 const dayOf = (v: unknown) => String(v ?? '').slice(0, 10);
+const S = (v: unknown) => String(v ?? '');
 
 /** Der Geldweg einer gespeicherten Zeile; null = kein Geld (Guthaben, Anzahlung, Verrechnung, Partner …). */
 function moneyOf(raw: string): MoneyMethod | null {
@@ -130,6 +185,21 @@ function notMoney(raw: string, what: string): PaymentMethodChangeRejected {
     `This ${what} is not a cash, bank, Benefit or card payment (${raw || 'no method'}) — a credit, deposit or offset is not changed here. Nothing was changed.`);
 }
 
+/** Der Geldweg einer Zeile, die nur Bargeld/Bank/Benefit kennt — sonst kein Geld. */
+function moneyNoCard(raw: string, what: string): MoneyMethod {
+  const m = moneyOf(raw);
+  if (!m || m === 'card') throw notMoney(raw, what);
+  return m;
+}
+
+const rev = (table: string, id: string, col: 'revision' | 'version' = 'revision') => ({ table, col, id });
+
+/** Kopf berühren: `updated_at` + Abgleich (die Fassung steigt per Trigger). */
+function touchHeader(table: string, id: string, now: string): void {
+  getDatabase().run(`UPDATE ${table} SET updated_at = ? WHERE id = ?`, [now, id]);
+  trackChange(table, id, 'update', {});
+}
+
 const PURCHASE: Adapter = {
   label: 'purchase payment',
   load(paymentId, branchId) {
@@ -143,12 +213,13 @@ const PURCHASE: Adapter = {
       throw nein('PAYMENT_CONSIGNMENT', 'This is the automatic purchase of a consignment sale — correct it through the consignment.');
     }
     const raw = String(r.method ?? '');
-    const m = moneyOf(raw);
-    if (!m || m === 'card') throw notMoney(raw, 'purchase payment');
+    const m = moneyNoCard(raw, 'purchase payment');
     return {
       documentId: String(r.purchase_id), documentNumber: String(r.purchase_number ?? ''), docTable: 'purchases',
+      rev: rev('purchases', String(r.purchase_id)),
       amount: F(r.amount), rawMethod: raw, method: m, cardBrand: null, paidDay: dayOf(r.paid_at), createdAt: String(r.created_at ?? ''),
-      sourceModule: 'PURCHASE_PAYMENT', feeModule: null, feeCreatedAt: null, allowed: ['cash', 'bank', 'benefit'],
+      sourceModule: 'PURCHASE_PAYMENT', sourceId: paymentId, feeModule: null, feeCreatedAt: null, allowed: ALLOWED_METHODS.purchase,
+      audit: { module: 'Purchase', entityType: 'purchase_payments', entityId: paymentId },
     };
   },
   rowMethod: (m) => m,
@@ -168,12 +239,13 @@ const EXPENSE: Adapter = {
     if (String(r.doc_status) === 'CANCELLED') throw nein('DOCUMENT_CANCELLED', 'The expense is cancelled — its payments are not changed.');
     if (String(r.category) === 'CardFees') throw nein('PAYMENT_CARD_FEE', 'An automatic card fee follows its card payment — change that payment instead.');
     const raw = String(r.method ?? '');
-    const m = moneyOf(raw);
-    if (!m || m === 'card') throw notMoney(raw, 'expense payment');
+    const m = moneyNoCard(raw, 'expense payment');
     return {
       documentId: String(r.expense_id), documentNumber: String(r.expense_number ?? ''), docTable: 'expenses',
+      rev: rev('expenses', String(r.expense_id)),
       amount: F(r.amount), rawMethod: raw, method: m, cardBrand: null, paidDay: dayOf(r.paid_at), createdAt: String(r.created_at ?? ''),
-      sourceModule: 'EXPENSE_PAYMENT', feeModule: null, feeCreatedAt: null, allowed: ['cash', 'bank', 'benefit'],
+      sourceModule: 'EXPENSE_PAYMENT', sourceId: paymentId, feeModule: null, feeCreatedAt: null, allowed: ALLOWED_METHODS.expense,
+      audit: { module: 'Expense', entityType: 'expense_payments', entityId: paymentId },
     };
   },
   rowMethod: (m) => m,
@@ -188,6 +260,11 @@ const EXPENSE: Adapter = {
       `SELECT method FROM expense_payments WHERE expense_id = ? AND method IN ('cash', 'bank', 'benefit')
         ORDER BY paid_at DESC, created_at DESC, rowid DESC LIMIT 1`, [l.documentId])[0];
     if (last) db.run('UPDATE expenses SET payment_method = ? WHERE id = ?', [String(last.method), l.documentId]);
+  },
+  touch(l) {
+    // Die Ausgabe hat keine Spalte updated_at: ihr Kopf wird über den Anzeige-Weg berührt (Fassung weiter per Trigger).
+    getDatabase().run('UPDATE expenses SET payment_method = payment_method WHERE id = ?', [l.documentId]);
+    trackChange('expenses', l.documentId, 'update', {});
   },
 };
 
@@ -204,9 +281,11 @@ const INVOICE: Adapter = {
     if (!m) throw notMoney(raw, 'invoice payment');
     return {
       documentId: String(r.invoice_id), documentNumber: String(r.invoice_number ?? ''), docTable: 'invoices',
+      rev: rev('invoices', String(r.invoice_id)),
       amount: F(r.amount), rawMethod: raw, method: m, cardBrand: m === 'card' ? normalizeCardBrand(r.card_brand ?? undefined) : null,
       paidDay: dayOf(r.received_at), createdAt: String(r.created_at ?? ''),
-      sourceModule: 'PAYMENT', feeModule: 'invoice', feeCreatedAt: String(r.created_at ?? ''), allowed: MONEY_METHODS,
+      sourceModule: 'PAYMENT', sourceId: paymentId, feeModule: 'invoice', feeCreatedAt: String(r.created_at ?? ''), allowed: ALLOWED_METHODS.invoice,
+      audit: { module: 'Invoice', entityType: 'payments', entityId: paymentId },
     };
   },
   rowMethod: (m) => (m === 'bank' ? 'bank_transfer' : m),
@@ -232,10 +311,12 @@ const REPAIR: Adapter = {
     if (!m) throw notMoney(raw, 'repair payment');
     return {
       documentId: String(r.id), documentNumber: String(r.repair_number ?? ''), docTable: 'repairs',
+      rev: rev('repairs', String(r.id)),
       amount: F(r.customer_paid_amount), rawMethod: raw, method: m,
       cardBrand: m === 'card' ? normalizeCardBrand(r.customer_card_brand ?? undefined) : null,
       paidDay: dayOf(r.customer_payment_date), createdAt: String(r.updated_at ?? ''),
-      sourceModule: 'REPAIR_PAYMENT', feeModule: 'repair', feeCreatedAt: null, allowed: MONEY_METHODS,
+      sourceModule: 'REPAIR_PAYMENT', sourceId: paymentId, feeModule: 'repair', feeCreatedAt: null, allowed: ALLOWED_METHODS.repair,
+      audit: { module: 'Repair', entityType: 'repairs', entityId: String(r.id) },
     };
   },
   rowMethod: (m) => m,
@@ -267,9 +348,11 @@ const ORDER: Adapter = {
     if (!m) throw notMoney(raw, 'order payment');
     return {
       documentId: String(r.order_id), documentNumber: String(r.order_number ?? ''), docTable: 'orders',
+      rev: rev('orders', String(r.order_id)),
       amount: F(r.amount), rawMethod: raw, method: m, cardBrand: m === 'card' ? normalizeCardBrand(r.card_brand ?? undefined) : null,
       paidDay: dayOf(r.paid_at), createdAt: String(r.created_at ?? ''),
-      sourceModule: 'ORDER_PAYMENT', feeModule: 'order', feeCreatedAt: String(r.created_at ?? ''), allowed: MONEY_METHODS,
+      sourceModule: 'ORDER_PAYMENT', sourceId: paymentId, feeModule: 'order', feeCreatedAt: String(r.created_at ?? ''), allowed: ALLOWED_METHODS.order,
+      audit: { module: 'Order', entityType: 'order_payments', entityId: paymentId },
     };
   },
   rowMethod: (m) => m,
@@ -279,15 +362,326 @@ const ORDER: Adapter = {
   },
 };
 
-const ADAPTERS: Record<PaymentKind, Adapter> = { purchase: PURCHASE, expense: EXPENSE, invoice: INVOICE, repair: REPAIR, order: ORDER };
+// ── Owner 04.12.2026 — die übrigen echten Geldzahlungen ─────────────────────
+
+/** Gemeinsamer Teil einer Zahlung ohne Kartengebühr. */
+function plain(p: {
+  documentId: string; documentNumber: string; docTable: string | null; rev: Loaded['rev']; amount: unknown; raw: string;
+  method: MoneyMethod; paidAt: unknown; createdAt: unknown; sourceModule: SourceModule; sourceId: string; kind: PaymentKind;
+  audit: Loaded['audit']; pick?: Loaded['pick'];
+}): Loaded {
+  return {
+    documentId: p.documentId, documentNumber: p.documentNumber, docTable: p.docTable, rev: p.rev,
+    amount: F(p.amount), rawMethod: p.raw, method: p.method, cardBrand: null, paidDay: dayOf(p.paidAt), createdAt: S(p.createdAt),
+    sourceModule: p.sourceModule, sourceId: p.sourceId, feeModule: null, feeCreatedAt: null, allowed: ALLOWED_METHODS[p.kind],
+    audit: p.audit, ...(p.pick ? { pick: p.pick } : {}),
+  };
+}
+
+/** Agentenabrechnung ohne Rechnung (Settle, Legacy-Pfad `agent_settlement_payments`). */
+const AGENT_SETTLEMENT: Adapter = {
+  label: 'agent settlement payment',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT asp.*, at.branch_id AS doc_branch, at.invoice_id AS doc_invoice, a.name AS agent_name
+         FROM agent_settlement_payments asp JOIN agent_transfers at ON at.id = asp.transfer_id
+         LEFT JOIN agents a ON a.id = at.agent_id WHERE asp.id = ?`, [paymentId])[0];
+    if (!r || S(r.doc_branch) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such agent settlement payment');
+    if (r.doc_invoice) throw nein('PAYMENT_ON_INVOICE', 'This agent transfer is invoiced — the money is on the invoice; change the payment there.');
+    const raw = S(r.method);
+    return plain({
+      documentId: S(r.transfer_id), documentNumber: S(r.agent_name) || S(r.transfer_id).slice(0, 8), docTable: 'agent_transfers',
+      rev: rev('agent_transfers', S(r.transfer_id)), amount: r.amount, raw, method: moneyNoCard(raw, 'agent settlement payment'),
+      paidAt: r.paid_at, createdAt: r.created_at, sourceModule: 'AGENT_SETTLEMENT', sourceId: paymentId, kind: 'agent_settlement',
+      audit: { module: 'Agent', entityType: 'agent_settlement_payments', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    getDatabase().run('UPDATE agent_settlement_payments SET method = ? WHERE id = ?', [m, paymentId]);
+    // Sync-Vertrag: agent_settlement_payments nur insert/delete — die volle Zeile als insert (Upsert beim Empfänger).
+    trackChange('agent_settlement_payments', paymentId, 'insert', {});
+  },
+};
+
+/** Agentenanteil „I collected": Auszahlung an den Agenten (PAYMENT) oder seine Rückzahlung (REPAYMENT). */
+const AGENT_SHARE: Adapter = {
+  label: 'agent share payment',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT m.*, a.name AS agent_name FROM agent_share_movements m LEFT JOIN agents a ON a.id = m.agent_id WHERE m.id = ?`, [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such agent share payment');
+    if (r.reversed_at) throw nein('PAYMENT_VOIDED', 'This agent share payment is reversed — its method is not changed.');
+    if (S(r.kind) !== 'PAYMENT' && S(r.kind) !== 'REPAYMENT') throw notMoney(S(r.kind).toLowerCase(), 'agent share movement');
+    const raw = S(r.method);
+    return plain({
+      documentId: S(r.transfer_id), documentNumber: S(r.agent_name) || S(r.transfer_id).slice(0, 8), docTable: 'agent_transfers',
+      rev: rev('agent_transfers', S(r.transfer_id)), amount: r.amount, raw, method: moneyNoCard(raw, 'agent share payment'),
+      paidAt: r.occurred_at, createdAt: r.created_at, sourceModule: 'AGENT_SHARE', sourceId: paymentId, kind: 'agent_share',
+      audit: { module: 'Agent', entityType: 'agent_share_movements', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    // agent_share_movements steht nicht im Sync-Vertrag (wie beim Erfassen): abgeglichen werden Buchung und Transfer.
+    getDatabase().run('UPDATE agent_share_movements SET method = ? WHERE id = ?', [m, paymentId]);
+  },
+};
+
+/** Partner: Einlage, Entnahme, Gewinnausschüttung (`partner_transactions`). */
+const PARTNER: Adapter = {
+  label: 'partner transaction',
+  load(paymentId, branchId) {
+    const r = query('SELECT * FROM partner_transactions WHERE id = ?', [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such partner transaction');
+    const raw = S(r.method);
+    return plain({
+      documentId: paymentId, documentNumber: S(r.transaction_number), docTable: null, rev: null, amount: r.amount, raw,
+      method: moneyNoCard(raw, 'partner transaction'), paidAt: r.transaction_date, createdAt: r.created_at,
+      sourceModule: 'PARTNER_TX', sourceId: paymentId, kind: 'partner',
+      audit: { module: 'Partner', entityType: 'partner_transactions', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    // Der Zahlstatus (PENDING/PAID, „Confirm") bleibt — die Korrektur ändert nur den Weg.
+    getDatabase().run('UPDATE partner_transactions SET method = ? WHERE id = ?', [m, paymentId]);
+    trackChange('partner_transactions', paymentId, 'update', {});
+  },
+};
+
+/** Partner-Artikelbeteiligung: Beitrag (CONTRIBUTION) oder Auszahlung (PAYOUT) mit echtem Geld. */
+const PARTNER_ITEM: Adapter = {
+  label: 'partner item payment',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT m.*, p.purchase_number FROM item_partner_movements m LEFT JOIN purchases p ON p.id = m.purchase_id WHERE m.id = ?`, [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such partner item payment');
+    if (r.cancelled_at) throw nein('PAYMENT_VOIDED', 'This partner movement is cancelled — its method is not changed.');
+    if (S(r.kind) !== 'CONTRIBUTION' && S(r.kind) !== 'PAYOUT') throw notMoney(S(r.kind).toLowerCase(), 'partner item movement');
+    const raw = S(r.method);
+    return plain({
+      documentId: paymentId, documentNumber: S(r.purchase_number), docTable: null, rev: null, amount: r.amount, raw,
+      method: moneyNoCard(raw, 'partner item payment'), paidAt: r.occurred_at, createdAt: r.created_at,
+      sourceModule: 'PARTNER_ITEM', sourceId: paymentId, kind: 'partner_item',
+      audit: { module: 'Partner', entityType: 'item_partner_movements', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    // item_partner_movements steht nicht im Sync-Vertrag (wie beim Erfassen): abgeglichen wird die Buchung.
+    getDatabase().run('UPDATE item_partner_movements SET method = ? WHERE id = ?', [m, paymentId]);
+  },
+};
+
+/** Metallverkauf („Mark Sold", `metal_payments`) — ohne Kartengebühr, wie der Erfassungsweg. */
+const METAL: Adapter = {
+  label: 'metal sale payment',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT mp.*, pm.branch_id AS doc_branch, pm.metal_type FROM metal_payments mp JOIN precious_metals pm ON pm.id = mp.metal_id WHERE mp.id = ?`,
+      [paymentId])[0];
+    if (!r || S(r.doc_branch) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such metal payment');
+    const raw = S(r.method);
+    const m = moneyOf(raw);
+    if (!m) throw notMoney(raw, 'metal payment');
+    return plain({
+      documentId: S(r.metal_id), documentNumber: S(r.metal_type) || S(r.metal_id).slice(0, 8), docTable: 'precious_metals',
+      rev: rev('precious_metals', S(r.metal_id)), amount: r.amount, raw, method: m, paidAt: r.paid_at, createdAt: r.created_at,
+      sourceModule: 'METAL_PAYMENT', sourceId: paymentId, kind: 'metal',
+      audit: { module: 'Metals', entityType: 'metal_payments', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    getDatabase().run('UPDATE metal_payments SET method = ? WHERE id = ?', [m, paymentId]);
+    // Sync-Vertrag: metal_payments nur insert — die volle Zeile als insert (Upsert beim Empfänger).
+    trackChange('metal_payments', paymentId, 'insert', {});
+  },
+};
+
+/** Darlehen selbst (Geld gegeben / erhalten, `debts.source`). */
+const LOAN: Adapter = {
+  label: 'loan',
+  load(paymentId, branchId) {
+    const r = query('SELECT * FROM debts WHERE id = ?', [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such loan');
+    if (S(r.status).toUpperCase() === 'CANCELLED') throw nein('DOCUMENT_CANCELLED', 'The loan is cancelled — its method is not changed.');
+    const raw = S(r.source);
+    return plain({
+      documentId: paymentId, documentNumber: S(r.loan_number), docTable: null, rev: rev('debts', paymentId), amount: r.amount, raw,
+      method: moneyNoCard(raw, 'loan'), paidAt: r.created_at, createdAt: r.created_at, sourceModule: 'LOAN', sourceId: paymentId, kind: 'loan',
+      audit: { module: 'Loan', entityType: 'debts', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m, _b, now) {
+    getDatabase().run('UPDATE debts SET source = ?, updated_at = ? WHERE id = ?', [m, now, paymentId]);
+    trackChange('debts', paymentId, 'update', {});
+  },
+};
+
+/** Darlehensrückzahlung (`debt_payments`) — keine Verrechnung. */
+const LOAN_PAYMENT: Adapter = {
+  label: 'loan repayment',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT dp.*, d.branch_id AS doc_branch, d.status AS doc_status, d.loan_number FROM debt_payments dp JOIN debts d ON d.id = dp.debt_id WHERE dp.id = ?`,
+      [paymentId])[0];
+    if (!r || S(r.doc_branch) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such loan repayment');
+    if (S(r.doc_status).toUpperCase() === 'CANCELLED') throw nein('DOCUMENT_CANCELLED', 'The loan is cancelled — its repayments are not changed.');
+    const raw = S(r.source);
+    return plain({
+      documentId: S(r.debt_id), documentNumber: S(r.loan_number), docTable: 'debts', rev: rev('debts', S(r.debt_id)), amount: r.amount, raw,
+      method: moneyNoCard(raw, 'loan repayment'), paidAt: r.paid_at, createdAt: r.created_at,
+      sourceModule: 'LOAN_PAYMENT', sourceId: paymentId, kind: 'loan_payment',
+      audit: { module: 'Loan', entityType: 'debt_payments', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    getDatabase().run('UPDATE debt_payments SET source = ? WHERE id = ?', [m, paymentId]);
+    // Sync-Vertrag: debt_payments nur insert — die volle Zeile als insert (Upsert beim Empfänger).
+    trackChange('debt_payments', paymentId, 'insert', {});
+  },
+};
+
+/** Steuerzahlung („Record VAT Payment", `tax_payments`) — Kasse oder Bank. */
+const TAX: Adapter = {
+  label: 'tax payment',
+  load(paymentId, branchId) {
+    const r = query('SELECT * FROM tax_payments WHERE id = ?', [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such tax payment');
+    const raw = S(r.source);
+    return plain({
+      documentId: paymentId, documentNumber: `${S(r.year)} Q${S(r.quarter)}`, docTable: null, rev: null, amount: r.amount, raw,
+      method: moneyNoCard(raw, 'tax payment'), paidAt: r.paid_at, createdAt: r.created_at, sourceModule: 'TAX_PAYMENT', sourceId: paymentId,
+      kind: 'tax', audit: { module: 'Tax', entityType: 'tax_payments', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    // tax_payments steht nicht im Sync-Vertrag (wie beim Erfassen): abgeglichen wird die Buchung.
+    getDatabase().run('UPDATE tax_payments SET source = ? WHERE id = ?', [m, paymentId]);
+  },
+};
+
+/** Auszahlung an einen Kunden auf seinen Rückzahlungsanspruch (`customer_credit_refunds`). */
+const CUSTOMER_CREDIT_REFUND: Adapter = {
+  label: 'customer credit refund',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT r.*, i.invoice_number FROM customer_credit_refunds r LEFT JOIN invoices i ON i.id = r.invoice_id WHERE r.id = ?`, [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such customer credit refund');
+    const raw = S(r.method);
+    return plain({
+      documentId: paymentId, documentNumber: S(r.invoice_number) || S(r.reference), docTable: null, rev: null, amount: r.amount, raw,
+      method: moneyNoCard(raw, 'customer credit refund'), paidAt: r.paid_at, createdAt: r.created_at,
+      sourceModule: 'CUSTOMER_CREDIT_REFUND', sourceId: paymentId, kind: 'customer_credit_refund',
+      audit: { module: 'Customer', entityType: 'customer_credit_refunds', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    getDatabase().run('UPDATE customer_credit_refunds SET method = ? WHERE id = ?', [m, paymentId]);
+  },
+};
+
+/** Geldeingang auf ein Lieferanten-Guthaben (`supplier_credit_refunds`). */
+const SUPPLIER_CREDIT_REFUND: Adapter = {
+  label: 'supplier credit refund',
+  load(paymentId, branchId) {
+    const r = query('SELECT * FROM supplier_credit_refunds WHERE id = ?', [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such supplier credit refund');
+    const raw = S(r.method);
+    return plain({
+      documentId: paymentId, documentNumber: S(r.reference), docTable: null, rev: null, amount: r.amount, raw,
+      method: moneyNoCard(raw, 'supplier credit refund'), paidAt: r.received_at, createdAt: r.created_at,
+      sourceModule: 'SUPPLIER_CREDIT_REFUND', sourceId: paymentId, kind: 'supplier_credit_refund',
+      audit: { module: 'Supplier', entityType: 'supplier_credit_refunds', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    getDatabase().run('UPDATE supplier_credit_refunds SET method = ? WHERE id = ?', [m, paymentId]);
+  },
+};
+
+const CASH_ACCOUNTS: Record<string, MoneyMethod> = { CASH: 'cash', BANK: 'bank', BENEFIT: 'benefit' };
+
+/** Vorauszahlung an einen Lieferanten (Standalone-Guthaben `supplier_credits`). Der Weg steht nur in der Buchung. */
+const SUPPLIER_PREPAYMENT: Adapter = {
+  label: 'supplier prepayment',
+  load(paymentId, branchId) {
+    const r = query('SELECT * FROM supplier_credits WHERE id = ?', [paymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such supplier prepayment');
+    if (r.source_purchase_id || r.source_return_id) throw notMoney('credit', 'supplier credit');
+    const geld = liveRows('SUPPLIER_PREPAYMENT', paymentId).find((x) => CASH_ACCOUNTS[x.account]);
+    if (!geld) throw nein('PAYMENT_NO_LEDGER', 'This supplier credit has no live cash, bank or Benefit booking (no prepayment, or already refunded). Nothing was changed.');
+    const raw = CASH_ACCOUNTS[geld.account];
+    return plain({
+      documentId: paymentId, documentNumber: S(r.note).slice(0, 40), docTable: null, rev: null, amount: r.amount, raw, method: raw,
+      paidAt: geld.occurred_at, createdAt: r.created_at, sourceModule: 'SUPPLIER_PREPAYMENT', sourceId: paymentId, kind: 'supplier_prepayment',
+      audit: { module: 'Supplier', entityType: 'supplier_credits', entityId: paymentId },
+    });
+  },
+  rowMethod: (m) => m,
+  // Die Guthaben-Zeile trägt keinen Weg — nur die Buchung (oben) und das Audit.
+  write() { /* nichts */ },
+};
+
+/** Altgold (Scrap Gold): eine Teilzahlung des Ankaufs (OUT, an den Verkäufer) oder Verkaufs (IN, vom Käufer). */
+const SCRAP: Adapter = {
+  label: 'scrap gold payment',
+  load(paymentId, branchId) {
+    const r = query(
+      `SELECT stp.*, st.branch_id AS doc_branch, st.status AS doc_status, st.trade_number, st.trade_date
+         FROM scrap_trade_payments stp JOIN scrap_trades st ON st.id = stp.scrap_trade_id WHERE stp.id = ?`, [paymentId])[0];
+    if (!r || S(r.doc_branch) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such scrap gold payment');
+    if (S(r.doc_status).toLowerCase() === 'cancelled') throw nein('DOCUMENT_CANCELLED', 'The trade is cancelled — its payments are not changed.');
+    const raw = S(r.method);
+    const art = S(r.direction) === 'OUT' ? 'purchase_out' : 'sale_in';
+    const amount = F(r.amount);
+    // Die Buchung des Geschäfts trägt je Teilzahlung eine Geldzeile: genau die dieser Teilzahlung (Richtung, Weg, Betrag).
+    // Zwei gleiche Teilzahlungen sind gleichwertig — die erste passende.
+    const pick = (rows: LiveRow[], from: LedgerAccount): LiveRow | null => rows.find((x) => {
+      if (x.account !== from || Math.abs(Number(x.amount) - amount) > 0.0005) return false;
+      let meta: Record<string, unknown> = {};
+      try { meta = x.metadata_json ? JSON.parse(x.metadata_json) : {}; } catch { meta = {}; }
+      return meta.kind === art && String(meta.method ?? '') === raw;
+    }) ?? null;
+    return plain({
+      documentId: S(r.scrap_trade_id), documentNumber: S(r.trade_number), docTable: null,
+      rev: rev('scrap_trades', S(r.scrap_trade_id), 'version'), amount, raw, method: moneyNoCard(raw, 'scrap gold payment'),
+      paidAt: r.trade_date, createdAt: r.created_at, sourceModule: 'SCRAP_TRADE', sourceId: S(r.scrap_trade_id), kind: 'scrap',
+      audit: { module: 'Scrap', entityType: 'scrap_trade_payments', entityId: paymentId }, pick,
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, _l, m) {
+    // scrap_trades / scrap_trade_payments stehen nicht im Sync-Vertrag (wie beim Erfassen): abgeglichen wird die Buchung.
+    getDatabase().run('UPDATE scrap_trade_payments SET method = ? WHERE id = ?', [m, paymentId]);
+  },
+  touch(l, now) {
+    // Kopf: die „primäre Methode" je Richtung (erste Teilzahlung, wie beim Speichern) und die Fassung.
+    const first = (dir: 'OUT' | 'IN') => query(
+      `SELECT method FROM scrap_trade_payments WHERE scrap_trade_id = ? AND direction = ? ORDER BY position, created_at LIMIT 1`,
+      [l.documentId, dir])[0]?.method ?? null;
+    getDatabase().run(
+      `UPDATE scrap_trades SET payment_method_purchase = COALESCE(?, payment_method_purchase), payment_method_sale = COALESCE(?, payment_method_sale),
+         updated_at = ?, version = version + 1, sync_status = 'pending' WHERE id = ?`,
+      [first('OUT'), first('IN'), now, l.documentId]);
+  },
+};
+
+const ADAPTERS: Record<PaymentKind, Adapter> = {
+  purchase: PURCHASE, expense: EXPENSE, invoice: INVOICE, repair: REPAIR, order: ORDER,
+  agent_settlement: AGENT_SETTLEMENT, agent_share: AGENT_SHARE, partner: PARTNER, partner_item: PARTNER_ITEM, metal: METAL,
+  loan: LOAN, loan_payment: LOAN_PAYMENT, tax: TAX, customer_credit_refund: CUSTOMER_CREDIT_REFUND,
+  supplier_credit_refund: SUPPLIER_CREDIT_REFUND, supplier_prepayment: SUPPLIER_PREPAYMENT, scrap: SCRAP,
+};
 
 // ── Hauptbuch ──────────────────────────────────────────────────────────────
-
-interface LiveRow {
-  id: string; transaction_id: string; occurred_at: string; branch_id: string; account: string; direction: string; amount: number;
-  counterparty_type: string | null; counterparty_id: string | null; source_line_id: string | null;
-  tax_scheme_snapshot: string | null; vat_rate_snapshot: number | null; metadata_json: string | null;
-}
 
 function liveRows(sourceModule: SourceModule, sourceId: string): LiveRow[] {
   return query(
@@ -299,19 +693,24 @@ function liveRows(sourceModule: SourceModule, sourceId: string): LiveRow[] {
       ORDER BY e1.occurred_at, e1.entry_no`, [sourceModule, sourceId]) as unknown as LiveRow[];
 }
 
-/** Gegenbuchung an den Originaltagen, dann dieselben Zeilen am selben Tag mit dem neuen Geldkonto. */
+/**
+ * Gegenbuchung an den Originaltagen, dann dieselben Zeilen am selben Tag mit dem neuen Geldkonto. `swapId`: nur diese
+ * Zeile wird getauscht (eine Buchung mit mehreren Geldzeilen); sonst jede Zeile mit dem alten Konto.
+ */
 function rebookMoneyLeg(sourceModule: SourceModule, sourceId: string, rows: LiveRow[], from: LedgerAccount, to: LedgerAccount,
-  newRowMethod: string, now: string, reason: string): void {
+  newRowMethod: string, now: string, reason: string, swapId: string | null): void {
   reverseSource(sourceModule, sourceId, now, { mirrorOriginalDates: true, metadata: { paymentMethodChange: true, reason } });
   const byTx = new Map<string, LiveRow[]>();
   for (const r of rows) { const l = byTx.get(r.transaction_id) ?? []; l.push(r); byTx.set(r.transaction_id, l); }
   for (const tx of byTx.values()) {
     const lines: LedgerEntryInput[] = tx.map((r) => {
+      const swap = swapId ? r.id === swapId : r.account === from;
       let meta: Record<string, unknown> = {};
       try { meta = r.metadata_json ? JSON.parse(r.metadata_json) : {}; } catch { meta = {}; }
-      if ('method' in meta) meta.method = newRowMethod;
+      // Mit gezielter Zeile trägt nur sie den neuen Weg (die anderen Teilzahlungen behalten ihren).
+      if ('method' in meta && (swapId ? swap : true)) meta.method = newRowMethod;
       return {
-        account: (r.account === from ? to : r.account) as LedgerAccount,
+        account: (swap ? to : r.account) as LedgerAccount,
         direction: r.direction as LedgerEntryInput['direction'],
         amount: Number(r.amount),
         ...(r.counterparty_type ? { counterpartyType: r.counterparty_type as LedgerEntryInput['counterpartyType'] } : {}),
@@ -319,7 +718,7 @@ function rebookMoneyLeg(sourceModule: SourceModule, sourceId: string, rows: Live
         ...(r.source_line_id ? { sourceLineId: r.source_line_id } : {}),
         ...(r.tax_scheme_snapshot ? { taxSchemeSnapshot: r.tax_scheme_snapshot } : {}),
         ...(r.vat_rate_snapshot !== null && r.vat_rate_snapshot !== undefined ? { vatRateSnapshot: Number(r.vat_rate_snapshot) } : {}),
-        metadata: { ...meta, ...(r.account === from ? { paymentMethodChangedFrom: from } : {}) },
+        metadata: { ...meta, ...(swap ? { paymentMethodChangedFrom: from } : {}) },
       };
     });
     postEntries(lines, { occurredAt: tx[0].occurred_at, sourceModule, sourceId, branchId: tx[0].branch_id });
@@ -345,6 +744,11 @@ function feeRefunded(l: Loaded): boolean {
     [`%${l.documentId}%`]).length > 0;
 }
 
+function revisionNow(l: Loaded): number {
+  if (!l.rev) return 0;
+  return Number(query(`SELECT ${l.rev.col} AS v FROM ${l.rev.table} WHERE id = ?`, [l.rev.id])[0]?.v ?? 0);
+}
+
 // ── Prüfen (rein lesend) ─────────────────────────────────────────────────────
 
 export interface PaymentMethodPlan {
@@ -355,6 +759,8 @@ export interface PaymentMethodPlan {
   fees: FeeRow[];
   moneyLegChanges: boolean;
   feeChanges: boolean;
+  /** Die getauschte Zeile bei einer Buchung mit mehreren Geldzeilen. */
+  swapId: string | null;
 }
 
 function cleanReason(raw: unknown): string {
@@ -369,34 +775,47 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
   if (!adapter) throw nein('PAYMENT_KIND_INVALID', `unknown payment kind: ${String(req.kind)}`);
   cleanReason(req.reason);
   const l = adapter.load(req.paymentId, ctx.branchId);
-  if (req.expectedRevision !== undefined) {
-    const rev = Number(query(`SELECT revision FROM ${l.docTable} WHERE id = ?`, [l.documentId])[0]?.revision ?? 0);
-    if (rev !== req.expectedRevision) {
-      throw nein('RECORD_CHANGED', `this record changed since you opened it (you saw ${req.expectedRevision}, it is now ${rev}) — reload and try again`);
+  if (req.expectedRevision !== undefined && l.rev) {
+    const now = revisionNow(l);
+    if (now !== req.expectedRevision) {
+      throw nein('RECORD_CHANGED', `this record changed since you opened it (you saw ${req.expectedRevision}, it is now ${now}) — reload and try again`);
     }
+  }
+  if (req.expectedMethod !== undefined && req.expectedMethod !== null && moneyOf(String(req.expectedMethod)) !== l.method) {
+    throw nein('RECORD_CHANGED', `this payment changed since you opened it (you saw ${String(req.expectedMethod)}, it is now ${l.rawMethod}) — reload and try again`);
   }
   const newMethod = req.newMethod;
   if (!MONEY_METHODS.includes(newMethod) || !l.allowed.includes(newMethod)) {
     throw nein('PAYMENT_METHOD_INVALID', `A ${adapter.label} can be ${l.allowed.join(', ')} — not ${String(newMethod)}.`);
   }
-  const newBrand: CardBrand | null = newMethod === 'card' ? normalizeCardBrand(req.cardBrand ?? undefined) : null;
+  // Kartenart nur, wo sie den Gebührensatz bestimmt (Rechnung, Reparatur, Auftrag).
+  const newBrand: CardBrand | null = newMethod === 'card' && l.feeModule ? normalizeCardBrand(req.cardBrand ?? undefined) : null;
   if (newMethod === l.method && newBrand === l.cardBrand && adapter.rowMethod(newMethod) === l.rawMethod) {
     throw nein('PAYMENT_METHOD_UNCHANGED', 'The payment already has this method.');
   }
   if (!(l.amount > 0)) throw nein('PAYMENT_AMOUNT_INVALID', 'This payment has no amount — nothing to change.');
-  const rows = liveRows(l.sourceModule, req.paymentId);
+  const rows = liveRows(l.sourceModule, l.sourceId);
   if (rows.length === 0) throw nein('PAYMENT_NO_LEDGER', 'This payment has no live accounting entry. It has to be reconciled first. Nothing was changed.');
   const from = accountOf(l.method);
   const to = accountOf(newMethod);
   const moneyLegChanges = from !== to;
+  let swapId: string | null = null;
   if (moneyLegChanges) {
-    const hits = rows.filter((r) => r.account === from);
-    const other = rows.filter((r) => r.account === to);
-    if (hits.length !== 1 || other.length > 0) {
-      throw nein('PAYMENT_LEDGER_UNEXPECTED', `The booking of this payment does not show exactly one ${from} line — it is not changed automatically. Nothing was changed.`);
+    if (l.pick) {
+      const hit = l.pick(rows, from);
+      if (!hit) {
+        throw nein('PAYMENT_LEDGER_UNEXPECTED', `The booking does not show the ${from} line of this payment — it is not changed automatically. Nothing was changed.`);
+      }
+      swapId = hit.id;
+    } else {
+      const hits = rows.filter((r) => r.account === from);
+      const other = rows.filter((r) => r.account === to);
+      if (hits.length !== 1 || other.length > 0) {
+        throw nein('PAYMENT_LEDGER_UNEXPECTED', `The booking of this payment does not show exactly one ${from} line — it is not changed automatically. Nothing was changed.`);
+      }
     }
   }
-  // Kartengebühr: alt (diese Zahlung) und neu.
+  // Kartengebühr: alt (diese Zahlung) und neu — nur in Modulen mit Kartengebühr.
   const fees = l.method === 'card' ? activeFees(l) : [];
   if (fees.length > 1) {
     throw nein('CARD_FEE_AMBIGUOUS', 'Several card fees belong to this payment — it is not changed automatically. Nothing was changed.');
@@ -404,8 +823,8 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
   if (l.method === 'card' && feeRefunded(l)) {
     throw nein('CARD_FEE_REFUNDED', 'Part of the card fee of this invoice was already refunded with a return — the payment method is not changed. Nothing was changed.');
   }
-  const feeChanges = l.method === 'card' || newMethod === 'card';
-  if (newMethod === 'card') {
+  const feeChanges = !!l.feeModule && (l.method === 'card' || newMethod === 'card');
+  if (newMethod === 'card' && l.feeModule) {
     try { assertCardFeeConfigured(ctx.branchId, newBrand); }
     catch (e) { throw nein('CARD_FEE_NOT_CONFIGURED', e instanceof Error ? e.message : String(e)); }
   }
@@ -416,7 +835,7 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
   ];
   const issue = correctionDateIssue(ctx.branchId, dates);
   if (issue) throw nein((issue as { code?: string }).code ?? 'CORRECTION_DATE_LOCKED', issue.message);
-  return { loaded: l, newMethod, newBrand, rows, fees, moneyLegChanges, feeChanges };
+  return { loaded: l, newMethod, newBrand, rows, fees, moneyLegChanges, feeChanges, swapId };
 }
 
 // ── Schreiben ────────────────────────────────────────────────────────────────
@@ -435,7 +854,7 @@ export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx:
 
   // 1) Geld: Gegenbuchung an den Originaltagen + dieselben Zeilen mit dem neuen Konto.
   if (plan.moneyLegChanges) {
-    rebookMoneyLeg(l.sourceModule, req.paymentId, rows, accountOf(l.method), accountOf(newMethod), newRowMethod, ctx.now, reason);
+    rebookMoneyLeg(l.sourceModule, l.sourceId, rows, accountOf(l.method), accountOf(newMethod), newRowMethod, ctx.now, reason, plan.swapId);
   }
 
   // 2) Kartengebühr: die alte an ihrem Tag gegenbuchen und stornieren …
@@ -475,10 +894,8 @@ export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx:
   }
 
   // 5) Beleg: Fassung weiter, Abgleich; Verlauf mit Grund.
-  // Die Ausgabe hat keine Spalte updated_at: ihr Kopf wird über den Anzeige-Weg berührt (Fassung weiter per Trigger).
-  if (l.docTable === 'expenses') db.run('UPDATE expenses SET payment_method = payment_method WHERE id = ?', [l.documentId]);
-  else db.run(`UPDATE ${l.docTable} SET updated_at = ? WHERE id = ?`, [ctx.now, l.documentId]);
-  trackChange(l.docTable, l.documentId, 'update', {});
+  if (adapter.touch) adapter.touch(l, ctx.now);
+  else if (l.docTable) touchHeader(l.docTable, l.documentId, ctx.now);
   if (req.kind === 'purchase') {
     const editNo = Number(query('SELECT COUNT(*) AS c FROM purchase_edits WHERE purchase_id = ?', [l.documentId])[0]?.c ?? 0) + 1;
     db.run(
@@ -490,12 +907,10 @@ export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx:
     );
   }
   logAuditOrThrow({
-    module: { purchase: 'Purchase', expense: 'Expense', invoice: 'Invoice', repair: 'Repair', order: 'Order' }[req.kind],
-    entityType: { purchase: 'purchase_payments', expense: 'expense_payments', invoice: 'payments', repair: 'repairs', order: 'order_payments' }[req.kind],
-    entityId: req.kind === 'repair' ? l.documentId : req.paymentId,
+    module: l.audit.module, entityType: l.audit.entityType, entityId: l.audit.entityId,
     action: 'UPDATE', field: 'payment_method',
     oldValue: { method: l.rawMethod, cardBrand: l.cardBrand, amount: l.amount, paidDay: l.paidDay },
-    newValue: { method: newRowMethod, cardBrand: newBrand, reason, paymentId: req.paymentId, document: l.documentNumber },
+    newValue: { method: newRowMethod, cardBrand: newBrand, reason, paymentId: req.paymentId, kind: req.kind, document: l.documentNumber },
     actor: { branchId: ctx.branchId, userId: ctx.userId },
   });
   if (vatVorher) assertVatUnchanged(ctx.branchId, vatVorher, vatFingerprint(l.documentId));
@@ -506,12 +921,11 @@ export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx:
     paidDay: l.paidDay, oldMethod: l.rawMethod, newMethod: newRowMethod, oldCardBrand: l.cardBrand, newCardBrand: newBrand,
     ledgerRebooked: plan.moneyLegChanges, cardFeeReversed: Math.round(cardFeeReversed * 1000) / 1000, cardFeeBooked,
     agentShareDifference: Math.round(agentShareDifference * 1000) / 1000,
-    revision: Number(query(`SELECT revision FROM ${l.docTable} WHERE id = ?`, [l.documentId])[0]?.revision ?? 0),
+    revision: revisionNow(l),
   };
 }
 
-/** Die gesehene Fassung des Belegs einer Zahlung (für den Bildschirm/den PC2-Auftrag). */
+/** Die gesehene Fassung des Belegs einer Zahlung (für den Bildschirm/den PC2-Auftrag); 0 = keine Fassungsspalte. */
 export function documentRevisionOf(kind: PaymentKind, paymentId: string, branchId: string): number {
-  const l = ADAPTERS[kind].load(paymentId, branchId);
-  return Number(query(`SELECT revision FROM ${l.docTable} WHERE id = ?`, [l.documentId])[0]?.revision ?? 0);
+  return revisionNow(ADAPTERS[kind].load(paymentId, branchId));
 }

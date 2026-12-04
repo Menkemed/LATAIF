@@ -81,6 +81,8 @@ export const DEBT_AMOUNT_BELOW_PAID = 'DEBT_AMOUNT_BELOW_PAID';
 export const DEBT_COUNTERPARTY_REQUIRED = 'DEBT_COUNTERPARTY_REQUIRED';
 export const DEBT_ALREADY_ASSIGNED = 'DEBT_ALREADY_ASSIGNED';
 export const DEBT_ASSIGN_ALONE = 'DEBT_ASSIGN_ALONE';
+/** v0.8.123 — das Konto eines GEBUCHTEN Darlehens ändert sich nur über „Change method" (Originaltag, Grund, Audit). */
+export const DEBT_METHOD_VIA_CHANGE_METHOD = 'DEBT_METHOD_VIA_CHANGE_METHOD';
 export const RECORD_CHANGED = 'RECORD_CHANGED';
 
 // ── Wo gebucht wird ─────────────────────────────────────────────────────────
@@ -692,6 +694,12 @@ export function updateDebtInHouse(raw: DebtUpdateInput, ctx: MoneyCtx): DebtUpda
   if (v.dueDate !== undefined && v.dueDate !== ((d.due_date as string | null) ?? null)) put('due_date', 'dueDate', v.dueDate);
   if (v.notes !== undefined && v.notes !== ((d.notes as string | null) ?? null)) put('notes', 'notes', v.notes);
   const sourceChanged = v.source !== undefined && v.source !== String(d.source ?? '');
+  // v0.8.123 — vorher wurde die Darlehensbuchung dabei HEUTE gegengebucht und neu gebucht (kein Grund, kein Originaltag).
+  // Ein gebuchtes Darlehen wechselt sein Konto nur über „Change method"; ein Altdarlehen ohne Buchung wie bisher.
+  if (sourceChanged && hasLedgerEntries('LOAN', v.debtId)) {
+    throw new MoneyRejected(DEBT_METHOD_VIA_CHANGE_METHOD,
+      'The money of this loan is already booked — change its method with „Change method" in Banking (correction on the original day, reason required). Nothing was changed.');
+  }
   if (sourceChanged) put('source', 'source', v.source);
 
   if (sets.length === 0) {

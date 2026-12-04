@@ -15,6 +15,12 @@ import { useExpenseStore } from '@/stores/expenseStore';
 import { useRepairStore } from '@/stores/repairStore';
 import { useOrderStore } from '@/stores/orderStore';
 import { useOrderPaymentStore } from '@/stores/orderPaymentStore';
+import { useBankingStore } from '@/stores/bankingStore';
+import { useAgentStore } from '@/stores/agentStore';
+import { useDebtStore } from '@/stores/debtStore';
+import { usePartnerStore } from '@/stores/partnerStore';
+import { useMetalStore } from '@/stores/metalStore';
+import { useScrapTradeStore } from '@/stores/scrapTradeStore';
 
 export const OP_PAYMENTS_CHANGE_METHOD = 'payments.change_method';
 
@@ -24,6 +30,13 @@ function neuLesen(documentId?: string): void {
   try { useExpenseStore.getState().loadExpenses(); } catch { /* dito */ }
   try { useRepairStore.getState().loadRepairs(); } catch { /* dito */ }
   try { useOrderStore.getState().loadOrders(); } catch { /* dito */ }
+  // Owner 04.12.2026 — die übrigen Geldzahlungen (Banking-Liste, Agent, Darlehen, Partner, Metall, Altgold).
+  try { useBankingStore.getState().loadTransfers(); } catch { /* dito */ }
+  try { useAgentStore.getState().loadTransfers(); } catch { /* dito */ }
+  try { useDebtStore.getState().loadDebts(); } catch { /* dito */ }
+  try { usePartnerStore.getState().loadTransactions(); } catch { /* dito */ }
+  try { useMetalStore.getState().loadMetals(); } catch { /* dito */ }
+  try { useScrapTradeStore.getState().loadTrades(); } catch { /* dito */ }
   if (documentId) { try { useOrderPaymentStore.getState().loadPayments(documentId); } catch { /* dito */ } }
 }
 
@@ -33,6 +46,7 @@ export function paymentMethodChangeBody(req: PaymentMethodChangeRequest): Record
     kind: req.kind, paymentId: req.paymentId, newMethod: req.newMethod,
     ...(req.newMethod === 'card' ? { cardBrand: req.cardBrand ?? 'normal' } : {}),
     reason: req.reason.trim(), expectedRevision: req.expectedRevision,
+    ...(req.expectedMethod !== undefined ? { expectedMethod: req.expectedMethod } : {}),
   };
 }
 

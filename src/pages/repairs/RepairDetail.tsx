@@ -211,6 +211,8 @@ export function RepairDetail() {
   const keineWerkstatt = !hasSelectableWorkshop(suppliers);
 
   const repair = useMemo(() => repairs.find(r => r.id === id), [repairs, id]);
+  // v0.8.123 — eine gebuchte Kundenzahlung (ohne Rechnung): ihr Weg ändert sich nur über „Change method".
+  const zahlungGebucht = !!(repair?.customerPaymentLedgerId && !repair?.invoiceId);
   // CENTRAL-UI-PARITY R4C.2 — dieselbe Maske, zwei Anschluesse hinter jeder Handlung.
   const w = useSharedWrites();
   /** R4C.2 — den Status weiterschalten. Bestandswirksam und fassungsbasiert. */
@@ -1090,13 +1092,22 @@ export function RepairDetail() {
                   )}
                   <div>
                     <span className="text-overline" style={{ marginBottom: 6 }}>CUSTOMER PAID WITH</span>
+                    {zahlungGebucht && (
+                      <div data-repair-paid-from-locked style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>
+                        Booked payment — to correct the method use „Change method&quot; on the repair page.
+                      </div>
+                    )}
                     <div className="flex gap-2" style={{ marginTop: 6 }}>
                       {[null, ...REPAIR_CUSTOMER_PAID_FROM].map(o => {
                         const active = (form.customerPaidFrom ?? null) === o;
+                        // v0.8.123 — eine gebuchte Kundenzahlung wechselt ihren Weg nur über „Change method" (Originaltag).
+                        const gesperrt = zahlungGebucht && o !== null && o !== (repair?.customerPaidFrom ?? null);
                         return (
-                          <button key={String(o)} type="button" onClick={() => setForm({ ...form, customerPaidFrom: o })}
+                          <button key={String(o)} type="button" disabled={gesperrt} data-repair-paid-from={String(o)}
+                            onClick={() => { if (!gesperrt) setForm({ ...form, customerPaidFrom: o }); }}
                             className="cursor-pointer rounded transition-all"
-                            style={{ padding: '7px 14px', fontSize: 12,
+                            title={gesperrt ? 'Booked payment — use „Change method" to correct the method' : undefined}
+                            style={{ padding: '7px 14px', fontSize: 12, opacity: gesperrt ? 0.4 : 1,
                               border: `1px solid ${active ? '#715DE3' : '#D5D9DE'}`,
                               color: active ? '#715DE3' : '#6B7280',
                               background: active ? 'rgba(113,93,227,0.06)' : 'transparent',
@@ -1109,10 +1120,11 @@ export function RepairDetail() {
                       <div className="flex gap-2" style={{ marginTop: 8 }}>
                         {CARD_BRANDS.map(b => {
                           const active = (form.customerCardBrand ?? 'normal') === b;
+                          const brandGesperrt = zahlungGebucht && (repair?.customerPaidFrom ?? null) === 'card' && b !== (repair?.customerCardBrand ?? 'normal');
                           return (
-                            <button key={b} type="button" onClick={() => setForm({ ...form, customerCardBrand: b })}
+                            <button key={b} type="button" disabled={brandGesperrt} onClick={() => { if (!brandGesperrt) setForm({ ...form, customerCardBrand: b }); }}
                               className="cursor-pointer rounded transition-all"
-                              style={{ padding: '6px 12px', fontSize: 11,
+                              style={{ padding: '6px 12px', fontSize: 11, opacity: brandGesperrt ? 0.4 : 1,
                                 border: `1px solid ${active ? '#715DE3' : '#D5D9DE'}`,
                                 color: active ? '#715DE3' : '#6B7280',
                                 background: active ? 'rgba(113,93,227,0.06)' : 'transparent',

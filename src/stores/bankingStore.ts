@@ -7,6 +7,7 @@
 // ═══════════════════════════════════════════════════════════
 
 import { create } from 'zustand';
+import type { PaymentKind } from '@/core/payments/payment-method-change';
 import type { BankTransfer } from '@/core/models/types';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query } from '@/core/db/helpers';
@@ -67,6 +68,11 @@ export interface BankTransaction {
   // v0.3.3 — Verfolg-Link auf die Detail-Seite des Quell-Dokuments. undefined
   // wenn es keine sinnvolle Zielseite gibt (z.B. interne Bank-Transfers).
   link?: string;
+  /**
+   * v0.8.123 — „Change method" an dieser Zeile: Art und Kennung der Zahlung für den gemeinsamen Kern, der gesehene
+   * Weg und (wo der Beleg eine trägt) die gesehene Fassung. Nur echte Geldzahlungen, die der Kern berichtigen kann.
+   */
+  change?: { kind: PaymentKind; paymentId: string; method: string; revision?: number };
 }
 
 interface BankingStore {
@@ -450,7 +456,8 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
   // Hauptbuch bleibt. Kein anderer Banking-Weg liest SUPPLIER_PREPAYMENT — keine doppelte Geldbewegung.
   const prepay = safeQuery('supplier_prepayments',
     `SELECT le.id, le.account, le.direction, le.amount, le.occurred_at, le.created_at, le.reverses_entry_id,
-            le.counterparty_id AS supplier_id, s.name AS supplier_name
+            le.counterparty_id AS supplier_id, s.name AS supplier_name, le.source_id, le.metadata_json,
+            (SELECT COUNT(*) FROM ledger_entries r WHERE r.reverses_entry_id = le.id) AS reversed_count
        FROM ledger_entries le
        LEFT JOIN suppliers s ON s.id = le.counterparty_id
       WHERE le.branch_id = ? AND le.source_module = 'SUPPLIER_PREPAYMENT' AND le.account IN ('CASH', 'BANK', 'BENEFIT')`,
@@ -460,6 +467,9 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
     const zurueck = String(r.direction) === 'DEBIT';
     const date = (r.occurred_at as string) || '';
     const lieferant = (r.supplier_name as string) || '';
+    // v0.8.123 — eine Gegenbuchung aus „Change method" ist keine Rückzahlung, sondern die Korrektur des Wegs.
+    const wegKorrektur = String(r.metadata_json ?? '').includes('"paymentMethodChange":true');
+    const lebend = !zurueck && !r.reverses_entry_id && Number(r.reversed_count ?? 0) === 0;
     txs.push({
       id: `sprepay-${r.id}`,
       date,
@@ -470,8 +480,11 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       flow: zurueck ? 'in' : 'out',
       relatedModule: 'supplier',
       relatedEntityId: (r.supplier_id as string) || undefined,
-      description: zurueck ? `Supplier prepayment refunded · ${lieferant}` : `Supplier prepayment (credit) · ${lieferant}`,
+      description: zurueck
+        ? (wegKorrektur ? `Supplier prepayment · method corrected · ${lieferant}` : `Supplier prepayment refunded · ${lieferant}`)
+        : `Supplier prepayment (credit) · ${lieferant}`,
       link: r.supplier_id ? `/suppliers/${r.supplier_id}` : undefined,
+      ...(lebend && r.source_id ? { change: { kind: 'supplier_prepayment' as const, paymentId: String(r.source_id), method: accountFor(String(r.account)) } } : {}),
     });
   }
 
@@ -479,7 +492,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
   // Plan §Loan §3: MONEY_GIVEN → receivable (cash out at inception, in at repayment)
   //                MONEY_RECEIVED → payable (cash in at inception, out at repayment)
   const debts = safeQuery('debts',
-    `SELECT id, direction, amount, source, counterparty, created_at
+    `SELECT id, direction, amount, source, counterparty, created_at, status, revision
      FROM debts WHERE branch_id = ?`,
     [branchId]
   );
@@ -498,10 +511,13 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'debt',
       relatedEntityId: d.id as string,
       description: `Loan ${isGiven ? 'given to' : 'received from'} ${d.counterparty || ''}`,
+      ...(String(d.status ?? '').toUpperCase() !== 'CANCELLED'
+        ? { change: { kind: 'loan' as const, paymentId: String(d.id), method: String(d.source ?? ''), revision: Number(d.revision ?? 0) } } : {}),
     });
   }
   const debtPay = safeQuery('debt_payments',
-    `SELECT dp.id, dp.amount, dp.source, dp.paid_at, dp.debt_id, d.direction, d.counterparty, dp.created_at AS created_at
+    `SELECT dp.id, dp.amount, dp.source, dp.paid_at, dp.debt_id, d.direction, d.counterparty, dp.created_at AS created_at,
+            d.revision AS doc_revision, d.status AS doc_status
      FROM debt_payments dp JOIN debts d ON d.id = dp.debt_id
      WHERE d.branch_id = ? AND COALESCE(dp.source, '') NOT IN ('offset', 'offset_reversal')`,
     [branchId]
@@ -523,6 +539,8 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'debt',
       relatedEntityId: p.debt_id as string,
       description: `Loan repayment · ${p.counterparty || ''}`,
+      ...(String(p.doc_status ?? '').toUpperCase() !== 'CANCELLED'
+        ? { change: { kind: 'loan_payment' as const, paymentId: String(p.id), method: String(p.source ?? ''), revision: Number(p.doc_revision ?? 0) } } : {}),
     });
   }
 
@@ -548,6 +566,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'partner',
       relatedEntityId: p.partner_id as string,
       description: `${p.transaction_number || ''} · ${type} · ${p.name || ''}`,
+      change: { kind: 'partner', paymentId: String(p.id), method: String(p.method ?? '') },
     });
   }
 
@@ -577,6 +596,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'partner',
       relatedEntityId: m.partner_id as string,
       description: `${isIn ? 'Item contribution' : 'Item payout'} · ${m.purchase_number || ''} · ${m.name || ''}`,
+      change: { kind: 'partner_item', paymentId: String(m.id), method: String(m.method ?? '') },
     });
   }
 
@@ -741,6 +761,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedEntityId: r.id as string,
       // CUSTOM-ORDER Kostenkorrektur — eine Rückforderung aus einer Order-Kostenzeile hat keine Retoure: Text und Ziel vom Guthaben.
       description: `Repayment received · ${r.return_number || r.credit_note || ''}`,
+      change: { kind: 'supplier_credit_refund', paymentId: String(r.id), method: String(r.method ?? '') },
       link: (r.consignment_id as string) ? `/consignments/${r.consignment_id}`
         : ((r.purchase_id as string) ? `/purchases/${r.purchase_id}` : ((r.supplier_id as string) ? `/suppliers/${r.supplier_id}` : undefined)),
     });
@@ -768,6 +789,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'invoice',
       relatedEntityId: (r.invoice_id as string) || (r.id as string),
       description: `Refund to customer · ${r.invoice_number || ''}`,
+      change: { kind: 'customer_credit_refund', paymentId: String(r.id), method: String(r.method ?? '') },
       link: (r.invoice_id as string) ? `/invoices/${r.invoice_id}` : undefined,
     });
   }
@@ -846,7 +868,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
 
   // Plan §8 #9 — Metal Payments (Verkauf von Edelmetallen).
   const metalPay = safeQuery('metal_payments',
-    `SELECT mp.id, mp.amount, mp.method, mp.paid_at, mp.metal_id, pm.metal_type, mp.created_at AS created_at
+    `SELECT mp.id, mp.amount, mp.method, mp.paid_at, mp.metal_id, pm.metal_type, mp.created_at AS created_at, pm.revision AS doc_revision
        FROM metal_payments mp LEFT JOIN precious_metals pm ON pm.id = mp.metal_id
        WHERE pm.branch_id = ?`,
     [branchId]
@@ -864,6 +886,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'metal',
       relatedEntityId: p.metal_id as string,
       description: `Metal sale · ${p.metal_type || 'precious_metal'}`,
+      change: { kind: 'metal', paymentId: String(p.id), method: String(p.method ?? ''), revision: Number(p.doc_revision ?? 0) },
     });
   }
 
@@ -873,7 +896,8 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
   // existiert, läuft der Cashflow über die Invoice-Payments (in `payments`-
   // Tabelle, oben schon als SALES_IN gezählt). Sonst Doppelbuchung.
   const agentPay = safeQuery('agent_settlement_payments',
-    `SELECT asp.id, asp.amount, asp.method, asp.paid_at, asp.transfer_id, at.agent_id, a.name AS agent_name, asp.created_at AS created_at
+    `SELECT asp.id, asp.amount, asp.method, asp.paid_at, asp.transfer_id, at.agent_id, a.name AS agent_name, asp.created_at AS created_at,
+            at.revision AS doc_revision
        FROM agent_settlement_payments asp
        JOIN agent_transfers at ON at.id = asp.transfer_id
        LEFT JOIN agents a ON a.id = at.agent_id
@@ -893,6 +917,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       relatedModule: 'agent_transfer',
       relatedEntityId: p.transfer_id as string,
       description: `Agent settlement received · ${p.agent_name || p.transfer_id}`,
+      change: { kind: 'agent_settlement', paymentId: String(p.id), method: String(p.method ?? ''), revision: Number(p.doc_revision ?? 0) },
     });
   }
 
@@ -901,7 +926,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
   // (Geld vom Buyer). Excluded: cancelled trades.
   const scrapPay = safeQuery('scrap_trade_payments',
     `SELECT stp.id, stp.scrap_trade_id, stp.direction, stp.method, stp.amount, stp.created_at,
-            st.trade_number, st.trade_date, st.seller_name, st.buyer_name, st.status
+            st.trade_number, st.trade_date, st.seller_name, st.buyer_name, st.status, st.version AS doc_revision
        FROM scrap_trade_payments stp
        JOIN scrap_trades st ON st.id = stp.scrap_trade_id
       WHERE st.branch_id = ? AND st.status != 'cancelled'`,
@@ -924,6 +949,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       description: isOut
         ? `Scrap purchase · ${p.trade_number || ''} · ${counterparty || ''}`
         : `Scrap sale · ${p.trade_number || ''} · ${counterparty || ''}`,
+      change: { kind: 'scrap', paymentId: String(p.id), method: String(p.method ?? ''), revision: Number(p.doc_revision ?? 0) },
     });
   }
 
