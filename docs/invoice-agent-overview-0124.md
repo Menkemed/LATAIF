@@ -179,3 +179,14 @@ Referenz TRF-30 nach der Änderung:
   - `opening-balances-bundle` N1
   - `initial-qty-correction` E3
   - zusätzlich festgestellt: `m6b3a/manifest-drift` „non-literal trackChange“ wegen `payment-method-change.ts` (seit v0.8.123)
+
+## 7. Offene technische Aufgaben (Stand Veröffentlichung v0.8.124, 04.12.2026)
+
+Drei Testfehler bestehen schon vor v0.8.124. Belegt ist das durch einen Lauf auf einer unveränderten Kopie von HEAD (`390445a8` bzw. `fabfd6c3`). Keiner davon ist ein Buchungsfehler, und keiner wurde durch Lockern der Prüfung „grün gemacht":
+
+1. **`test/opening-balances/opening-balances-bundle.test.ts` N1:** „drei Buchungen und drei Auskünfte überall gleich (Freigabe, Recht, Anmeldung, Katalog, Rust)". Die Registry- und Rust-Liste ist nicht mehr konsistent mit dem Pin.
+2. **`test/stock-correction/initial-qty-correction.test.ts` E3:** „der Fernbefehl ist freigegeben (am Ende der Liste) …". Der Pin auf die Position in der Freigabeliste ist veraltet.
+3. **`test/m6b3a/manifest-drift.test.ts`:** „every trackChange with a non-literal table is a counted wrapper". Ursache ist `src/core/payments/payment-method-change.ts` (seit v0.8.123): Es meldet die Kopfzeile über `trackChange(table, …)` mit der Tabelle aus dem Adapter. Zu klären ist, ob die Datei als gezählter Hüllaufruf aufgenommen wird oder die Aufrufe literal werden.
+
+Der vierte Fehler des Nachbarlaufs (75/79), `test/r6e/credit-note-reversal.test.ts`, war neu. Er kam von der Löschsperre: Die Gutschriften-Zählung ließ stornierte Gutschriften nicht aus. Das ist in `73bf044e` behoben, der Test steht auf 161/0.
+
