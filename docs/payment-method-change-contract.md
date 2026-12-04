@@ -109,3 +109,8 @@ Beweise:
 - `test/e2e/payment-method-change.e2e.mjs` (Primary + PC2, Sync-Beleg, Banking, Analytics, Reparatur-Sperre)
 
 Der Referenzfall PUR-50 ist nur mit Testdaten nachgestellt. Der Produktionsfall bleibt unberührt.
+
+## Offene Aufgaben (Owner-Freigabe 04.12.2026, nicht in v0.8.123)
+
+1. **Zahlungsweg bei Storno einer Einkaufsretoure frei wählen und korrigieren.** Heute ist die Rückzahlung an den Lieferanten („Cancel return" → reversed) nur die Gegenbuchung der Rückgabebuchung am Storno-Tag, immer über den Weg der ursprünglichen Erstattung (`purchase_returns.refund_method`), ohne eigenen Datensatz. Ein anderer tatsächlicher Weg (z. B. per Bank erhalten, bar zurückgezahlt) ist nicht abbildbar; nach dem Storno lehnt „Change method" ab (`DOCUMENT_CANCELLED`). Behelf bis dahin: interne Umbuchung Kasse↔Bank am Storno-Tag. Lösung: eigene Rückzahlungsbuchung mit wählbarem und per „Change method" korrigierbarem Weg.
+2. **Korrektur interner Geldtransfers Cash ↔ Bank** (`bank_transfers`, Quelle `BANK_TRANSFER`): bewusst unverändert gelassen; Korrektur heute nur durch Gegen-Umbuchung.
