@@ -273,11 +273,32 @@ export function invoiceDeleteBlocker(id: string, status: string): string | null 
            OR source_id IN (SELECT id FROM payments WHERE invoice_id = ?)`, [id, id]) > 0) {
     return 'This draft already has bookings — it cannot be deleted.';
   }
-  let linked = 0;
-  try { linked += n('SELECT COUNT(*) AS c FROM agent_transfers WHERE invoice_id = ?', [id]); } catch { /* Tabelle fehlt */ }
-  if (linked > 0) return 'This draft is linked to an approval transfer — it cannot be deleted.';
+  for (const [sql, what] of INVOICE_DELETE_LINKS) {
+    let c = 0;
+    try { c = n(sql, [id]); } catch { /* Tabelle fehlt (alte Datenbank) */ }
+    if (c > 0) return `This draft is linked to ${what} — it cannot be deleted.`;
+  }
   return null;
 }
+/**
+ * v0.8.124 — JEDE Belegverknüpfung sperrt das Löschen (nicht nur der Agent). Bewusst NICHT hier: Auftrag und Angebot —
+ * sie werden beim Löschen entkoppelt und sind danach wieder offen (wie beim Storno).
+ */
+const INVOICE_DELETE_LINKS: ReadonlyArray<readonly [string, string]> = [
+  ['SELECT COUNT(*) AS c FROM agent_transfers WHERE invoice_id = ?', 'an approval transfer'],
+  ['SELECT COUNT(*) AS c FROM agent_transfer_collection WHERE invoice_id = ?', 'an approval collection'],
+  ['SELECT COUNT(*) AS c FROM repairs WHERE invoice_id = ?', 'a repair'],
+  ['SELECT COUNT(*) AS c FROM consignments WHERE invoice_id = ?', 'a consignment'],
+  ["SELECT COUNT(*) AS c FROM sales_returns WHERE invoice_id = ? AND status != 'REJECTED'", 'a return'],
+  ["SELECT COUNT(*) AS c FROM credit_notes WHERE invoice_id = ? AND status != 'CANCELLED'", 'a credit note'],
+  ['SELECT COUNT(*) AS c FROM customer_credit_refunds WHERE invoice_id = ?', 'a customer credit refund'],
+  ['SELECT COUNT(*) AS c FROM order_deposit_applications WHERE invoice_id = ?', 'an order deposit'],
+  ['SELECT COUNT(*) AS c FROM item_partner_movements WHERE invoice_id = ?', 'a partner item movement'],
+  ['SELECT COUNT(*) AS c FROM gold_payable_settlements WHERE invoice_id = ?', 'a gold payable settlement'],
+  ['SELECT COUNT(*) AS c FROM cost_corrections WHERE invoice_id = ?', 'a cost correction'],
+  ['SELECT COUNT(*) AS c FROM invoice_edits WHERE invoice_id = ?', 'recorded invoice edits'],
+  ["SELECT COUNT(*) AS c FROM expenses WHERE related_module = 'invoice' AND related_entity_id = ? AND COALESCE(status, '') != 'CANCELLED'", 'an expense (card fee)'],
+];
 function assertInvoiceDeletableDraft(id: string, status: string): void {
   const why = invoiceDeleteBlocker(id, status);
   if (why) throw new InvoiceActionRejected(INVOICE_DELETE_NOT_DRAFT, why);
@@ -1990,8 +2011,11 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
     const linkedOrderIds = query(
       `SELECT id FROM orders WHERE invoice_id = ?`, [id]
     ).map(r => r.id as string);
+    // v0.8.124 — das Angebot geht wie beim Storno zurück auf 'sent' (sonst Geist-Verweis auf die gelöschte Rechnung).
+    const linkedOfferIds = query(`SELECT id FROM offers WHERE invoice_id = ?`, [id]).map(r => r.id as string);
     db.run(`UPDATE order_lines SET invoice_id = NULL WHERE invoice_id = ?`, [id]);
     db.run(`UPDATE orders SET invoice_id = NULL WHERE invoice_id = ?`, [id]);
+    db.run(`UPDATE offers SET status = 'sent', invoice_id = NULL, updated_at = ? WHERE invoice_id = ?`, [now, id]);
     db.run(`DELETE FROM invoices WHERE id = ?`, [id]);
     saveDatabase();
     // LAN-Sync (task_37973706) — Child-Deletes + entkoppelte Order-Refs + stornierte
@@ -2001,6 +2025,7 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
     for (const payId of linkedPaymentIds) trackDelete('payments', payId);
     for (const olId of linkedOrderLineIds) trackChange('order_lines', olId, 'update', {});
     for (const ordId of linkedOrderIds) trackChange('orders', ordId, 'update', {});
+    for (const offId of linkedOfferIds) trackChange('offers', offId, 'update', {});
     for (const er of linkedExpenses) trackChange('expenses', er.id as string, 'update', {});
     trackDelete('invoices', id);
 

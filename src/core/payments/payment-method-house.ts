@@ -55,6 +55,8 @@ export function paymentMethodChangeBody(req: PaymentMethodChangeRequest): Record
     ...(req.newMethod === 'card' ? { cardBrand: req.cardBrand ?? 'normal' } : {}),
     reason: req.reason.trim(), expectedRevision: req.expectedRevision,
     ...(req.expectedMethod !== undefined ? { expectedMethod: req.expectedMethod } : {}),
+    // v0.8.124 — „Correct Transfer": das neue Von-Konto reist mit (sonst lehnt der Primary den Auftrag ab).
+    ...(req.kind === 'bank_transfer' ? { newFromMethod: req.newFromMethod } : {}),
   };
 }
 

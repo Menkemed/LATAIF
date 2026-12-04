@@ -309,8 +309,13 @@ const gegen = (rid: string): Array<Record<string, unknown>> => (DB.exec(
   ok(ein?.amount === 1000 && ein.flow === 'in' && aus?.amount === 1000 && aus.flow === 'out' && /ref TRX-0815/.test(String(aus.description)),
     '2 Banking: echter Eingang bleibt, Rückzahlung als eigener Ausgang mit Beleg');
   const g = gegen(r.returnId);
-  ok(g.every((e) => e.meta.purchaseReturnCancel === 'REVERSED') && g.some((e) => e.account === 'BANK' && e.direction === 'CREDIT' && e.meta.money === 'repaid-to-supplier' && e.meta.repaymentReference === 'TRX-0815'),
-    '2 Hauptbuch: Gegenbuchung als REVERSED, die Bankzeile als echte Rückzahlung mit Beleg');
+  // v0.8.124 — der echte Geldeingang bleibt wirksam; die Rückzahlung ist eine eigene Buchung (PURCHASE_RETURN_REPAYMENT).
+  const rpId = String(out.repaymentId ?? '');
+  const rp = (DB.exec("SELECT account, direction, amount, metadata_json FROM ledger_entries WHERE source_module = 'PURCHASE_RETURN_REPAYMENT' AND source_id = ?", [rpId])[0]?.values ?? [])
+    .map((v) => ({ account: v[0], direction: v[1], amount: v[2], meta: JSON.parse(String(v[3] ?? '{}')) }));
+  ok(g.every((e) => e.meta.purchaseReturnCancel === 'REVERSED') && !g.some((e) => e.account === 'BANK')
+    && rp.some((e) => e.account === 'BANK' && e.direction === 'CREDIT' && e.amount === 1000 && e.meta.reference === 'TRX-0815'),
+    '2 Hauptbuch: Gegenbuchung als REVERSED, die Bankzeile als eigene Rückzahlungsbuchung mit Beleg');
   ok(S(DB.exec('SELECT cancel_kind, refund_repaid_amount, refund_repaid_reference FROM purchase_returns WHERE id = ?', [r.returnId])[0].values[0]) === S(['REVERSED', 1000, 'TRX-0815']),
     '2 Rückgabe vermerkt REVERSED, 1000, Beleg');
   // Eine Rückzahlung wird genau einmal erfasst.
@@ -518,6 +523,76 @@ for (const [pid, art, tag] of [['pw9', FEHLER, '4a Erfassungsfehler'], ['pw10', 
   ok((await stornoNein(k.id, rk.returnId, FEHLER)).code === 'PURCHASE_RETURN_CONSIGNMENT', '11 Kommission: beim Kommissionsweg');
   DB.run('UPDATE purchases SET source_consignment_id = NULL WHERE id = ?', [k.id]);
   abgleich('11');
+}
+
+// ── 12 v0.8.124: Rückzahlung mit eigenem Weg und eigener Kennung; Korrektur per „Change method"; Altbestand ─────────
+{
+  const pm = await import('../../src/core/payments/payment-method-change.ts');
+  const cmds = await import('../../src/core/bridge/purchase-lifecycle-commands.ts');
+  const live = (mod: string, id: string) => (DB.exec(
+    `SELECT account, direction, amount, metadata_json, occurred_at FROM ledger_entries e1 WHERE source_module = ? AND source_id = ? AND reverses_entry_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`, [mod, id])[0]?.values ?? [])
+    .map((v) => ({ account: String(v[0]), direction: String(v[1]), amount: Number(v[2]), meta: JSON.parse(String(v[3] ?? '{}')), at: String(v[4]) }));
+  const a = await kauf('pw30', 1000, undefined, 1, 1000);
+  const s0 = JSON.parse(stand()) as { konten: Array<[string, number]> };
+  const k0 = Object.fromEntries(s0.konten);
+  const r = ret(a.id, a.line, 1, 1000, 0, 'bank');
+  // Ablehnungen.
+  const v = nichts();
+  const falsch = (() => { try { imHaus(() => lifecycle.cancelPurchaseReturnInHouse({ purchaseId: a.id, returnId: r.returnId, reason: 'x', kind: 'reversed', refundRepaid: true, repaymentReference: 'R', repaymentMethod: 'card' as never }, localHouseCtx())); return ''; } catch (e) { return String((e as { code?: unknown }).code); } })();
+  ok(falsch === 'PURCHASE_RETURN_REPAYMENT_METHOD_INVALID' && nichts() === v, '12 Karte als Rückzahlungsweg abgewiesen, nichts geschrieben');
+  const ohneGeld = (() => { try { imHaus(() => lifecycle.cancelPurchaseReturnInHouse({ purchaseId: a.id, returnId: r.returnId, reason: 'x', kind: 'entry_error', repaymentMethod: 'cash' }, localHouseCtx())); return ''; } catch (e) { return String((e as { code?: unknown }).code); } })();
+  ok(ohneGeld === 'PURCHASE_RETURN_KIND_CONFLICT' && nichts() === v, '12 Weg ohne Rückzahlung (Erfassungsfehler): Widerspruch');
+  // Erhalten per Bank, bar zurückgezahlt.
+  const out = imHaus(() => lifecycle.cancelPurchaseReturnInHouse({ purchaseId: a.id, returnId: r.returnId, reason: 'Lieferant nimmt zurück', kind: 'reversed', refundRepaid: true, repaymentReference: 'QUITT-12', repaymentMethod: 'cash' }, localHouseCtx()));
+  const rid = String(out.repaymentId ?? '');
+  ok(out.repaidMethod === 'cash' && rid.length > 10, `12 Rückzahlung bar mit eigener Kennung (${S(out).slice(0, 120)})`);
+  const k1 = Object.fromEntries((JSON.parse(stand()) as { konten: Array<[string, number]> }).konten);
+  ok(Math.abs(k1.BANK - k0.BANK - 1000) < 0.0015 && Math.abs(k1.CASH - k0.CASH + 1000) < 0.0015 && Math.abs(k1.ACCOUNTS_PAYABLE - k0.ACCOUNTS_PAYABLE) < 0.0015
+    && Math.abs(k1.INVENTORY - k0.INVENTORY) < 0.0015 && Math.abs(k1.VAT_INPUT - k0.VAT_INPUT) < 0.0015 && ausgeglichen(),
+    '12 Bank +1000 (echter Eingang bleibt), Kasse −1000 (Rückzahlung), Lieferant/Lager/VAT wie vor der Rückgabe');
+  const orig = live('PURCHASE_RETURN', r.returnId);
+  ok(orig.length === 2 && orig.some((e) => e.account === 'BANK' && e.direction === 'DEBIT' && e.amount === 1000)
+    && orig.some((e) => e.account === 'ACCOUNTS_PAYABLE' && e.direction === 'CREDIT' && e.amount === 1000 && e.meta.side === 'repayment-liability' && e.meta.repaymentId === rid),
+    '12 Rückgabebuchung: nur der Geldeingang und die wiederhergestellte Lieferantenschuld bleiben wirksam');
+  const rep = live('PURCHASE_RETURN_REPAYMENT', rid);
+  ok(rep.length === 2 && rep.some((e) => e.account === 'ACCOUNTS_PAYABLE' && e.direction === 'DEBIT' && e.amount === 1000)
+    && rep.some((e) => e.account === 'CASH' && e.direction === 'CREDIT' && e.amount === 1000 && e.meta.reference === 'QUITT-12'), '12 eigene Rückzahlungsbuchung: Soll A/P, Haben Kasse, mit Beleg');
+  ok(S(DB.exec('SELECT cancel_kind, refund_method, refund_repaid_method, refund_repaid_id, refund_repaid_amount FROM purchase_returns WHERE id = ?', [r.returnId])[0].values[0]) === S(['REVERSED', 'bank', 'cash', rid, 1000]),
+    '12 Rückgabe: ursprüngliche Erstattung (bank) und Rückzahlung (cash, Kennung) getrennt');
+  const aud = String(DB.exec("SELECT new_value FROM audit_log WHERE entity_id = ? ORDER BY rowid DESC LIMIT 1", [r.returnId])[0]?.values[0][0] ?? '');
+  ok(/"method":"cash"/.test(aud) && /"originalRefundMethod":"bank"/.test(aud) && aud.includes(rid), '12 Protokoll: Weg, ursprünglicher Weg, Kennung');
+  const bt = BT() as Array<Record<string, unknown>>;
+  const ein = bt.find((t) => t.id === 'pret-' + r.returnId), aus = bt.find((t) => t.id === 'pret-repay-' + r.returnId);
+  ok(ein?.account === 'bank' && ein?.flow === 'in' && aus?.account === 'cash' && aus?.flow === 'out'
+    && S(aus?.change) === S({ kind: 'purchase_return_repayment', paymentId: rid, method: 'cash' }) && ein?.change === undefined,
+    '12 Banking: Eingang Bank (ohne Knopf, Beleg storniert), Rückzahlung Kasse mit „Change method"');
+  abgleich('12');
+  // Korrektur per „Change method" am Tag der Rückzahlung.
+  const tag = rep[0].at.slice(0, 10);
+  const vor = nichts();
+  const nein = (req: Record<string, unknown>) => { try { imHaus(() => pm.changePaymentMethodInHouse(req as never, localHouseCtx() as never)); return ''; } catch (e) { return String((e as { code?: unknown }).code); } };
+  ok(nein({ kind: 'purchase_return_repayment', paymentId: rid, newMethod: 'benefit', reason: 'x', expectedMethod: 'bank' }) === 'RECORD_CHANGED' && nichts() === vor, '12 gesehener Weg veraltet → RECORD_CHANGED');
+  ok(nein({ kind: 'purchase_return_repayment', paymentId: rid, newMethod: 'cash', reason: 'x', expectedMethod: 'cash' }) === 'PAYMENT_METHOD_UNCHANGED' && nichts() === vor, '12 unverändert abgewiesen');
+  ok(nein({ kind: 'purchase_return_refund', paymentId: r.returnId, newMethod: 'cash', reason: 'x', expectedMethod: 'bank' }) === 'DOCUMENT_CANCELLED' && nichts() === vor, '12 die ursprüngliche Erstattung bleibt unberührt (storniert)');
+  imHaus(() => pm.changePaymentMethodInHouse({ kind: 'purchase_return_repayment', paymentId: rid, newMethod: 'benefit', reason: 'war Benefit', expectedMethod: 'cash' } as never, localHouseCtx() as never));
+  const k2 = Object.fromEntries((JSON.parse(stand()) as { konten: Array<[string, number]> }).konten);
+  const rep2 = live('PURCHASE_RETURN_REPAYMENT', rid);
+  ok(Math.abs(k2.CASH - k0.CASH) < 0.0015 && Math.abs(k2.BENEFIT - k0.BENEFIT + 1000) < 0.0015 && Math.abs(k2.BANK - k0.BANK - 1000) < 0.0015 && Math.abs(k2.ACCOUNTS_PAYABLE - k0.ACCOUNTS_PAYABLE) < 0.0015 && ausgeglichen()
+    && rep2.length === 2 && rep2.every((e) => e.at.slice(0, 10) === tag) && rep2.some((e) => e.account === 'BENEFIT' && e.direction === 'CREDIT'),
+    '12 Change method: Kasse neutral, Benefit −1000, am Tag der Rückzahlung; Erstattung (Bank) unverändert');
+  ok(String(DB.exec('SELECT refund_repaid_method FROM purchase_returns WHERE id = ?', [r.returnId])[0].values[0][0]) === 'benefit'
+    && n(DB, "SELECT COUNT(*) FROM sync_changelog WHERE table_name = 'purchase_returns' AND record_id = ?", [r.returnId]) > 0, '12 Weg der Rückzahlung gespeichert + gemeldet');
+  abgleich('12b');
+  // PC2-Auftrag: Weg im erlaubten Feld; ein falscher Weg vom Parser abgewiesen.
+  const body = { purchaseId: a.id, returnId: r.returnId, reason: 'x', kind: 'reversed', refundRepaid: true, repaymentReference: 'R', expectedRevision: 1 };
+  const pe = (b: Record<string, unknown>) => { try { cmds.parsePurchaseReturnCancel(b); return ''; } catch (e) { return String((e as { code?: unknown }).code ?? 'x'); } };
+  ok(pe({ ...body, repaymentMethod: 'bank' }) === '' && pe({ ...body, repaymentMethod: 'card' }) !== '' && pe(body) === '', '12 PC2: repaymentMethod erlaubt + geprüft; ohne (alter PC2) = ursprünglicher Weg');
+  // Altbestand: ein Storno von vor v0.8.124 (keine Kennung, kein Weg) wird weiter gelesen — Weg = refund_method, ohne Knopf.
+  DB.run('UPDATE purchase_returns SET refund_repaid_method = NULL, refund_repaid_id = NULL WHERE id = ?', [r.returnId]);
+  const alt = (BT() as Array<Record<string, unknown>>).find((t) => t.id === 'pret-repay-' + r.returnId);
+  ok(alt?.account === 'bank' && alt?.amount === 1000 && alt?.flow === 'out' && alt?.change === undefined, '12 historischer Storno: Rückzahlung über den Erstattungsweg, kein Knopf');
+  DB.run('UPDATE purchase_returns SET refund_repaid_method = ?, refund_repaid_id = ? WHERE id = ?', ['benefit', rid, r.returnId]);
 }
 
 console.log(`\nsupplier-return-cancel: ${PASS} passed, ${fails.length} failed`);

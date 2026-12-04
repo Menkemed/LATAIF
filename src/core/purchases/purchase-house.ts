@@ -343,13 +343,16 @@ export function savePurchaseCancel(write: PurchaseLifecycleWrite<Result>, purcha
 /** Was die Maske „Cancel return" den Menschen wählen lässt: Grund und — bei Geld — die bestätigte Rückzahlung. */
 export interface PurchaseReturnCancelForm {
   returnId: string; reason: string; kind: PurchaseReturnCancelKind; refundRepaid: boolean; repaymentReference?: string;
+  /** v0.8.124 — Weg der Rückzahlung (Vorgabe in der Maske: der Weg der Erstattung). */
+  repaymentMethod?: 'cash' | 'bank' | 'benefit';
 }
 
 /** Der Rumpf für `purchases.cancel_return` — Beträge, Guthaben, Lager und Partner findet der Primary selbst. */
 export function purchaseReturnCancelBody(purchase: { id: string }, form: PurchaseReturnCancelForm): Record<string, unknown> {
   const ref = typeof form.repaymentReference === 'string' && form.repaymentReference.trim() ? form.repaymentReference.trim() : undefined;
   return { purchaseId: purchase.id, returnId: form.returnId, expectedRevision: fassungVon(purchase), reason: form.reason.trim(), kind: form.kind,
-    refundRepaid: form.refundRepaid === true, ...(ref ? { repaymentReference: ref } : {}) };
+    refundRepaid: form.refundRepaid === true, ...(ref ? { repaymentReference: ref } : {}),
+    ...(form.kind === 'reversed' && form.refundRepaid === true && form.repaymentMethod ? { repaymentMethod: form.repaymentMethod } : {}) };
 }
 
 /** „Cancel return": EINE Buchung — am Primary die Hausfolge (mit dem Owner-Recht der Sitzung), auf PC2 der geprüfte Befehl. */
@@ -365,7 +368,8 @@ export function savePurchaseReturnCancel(
   }
   return speichern(write, {
     local: () => cancelPurchaseReturnOnPrimary({ purchaseId: purchase.id, returnId: form.returnId, reason: form.reason, kind: form.kind,
-      refundRepaid: form.refundRepaid, repaymentReference: form.repaymentReference }, rev) as unknown as Promise<Result>,
+      refundRepaid: form.refundRepaid, repaymentReference: form.repaymentReference,
+      ...(form.kind === 'reversed' && form.refundRepaid === true && form.repaymentMethod ? { repaymentMethod: form.repaymentMethod } : {}) }, rev) as unknown as Promise<Result>,
     remote: () => purchaseReturnCancelBody(purchase, form),
   });
 }

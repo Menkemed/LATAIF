@@ -234,6 +234,8 @@ function rowToReturn(row: Record<string, unknown>): PurchaseReturn {
     refundRepaidAmount: Number(row.refund_repaid_amount) || 0,
     cancelKind: (row.cancel_kind as 'ENTRY_ERROR' | 'REVERSED' | null) || undefined,
     refundRepaidReference: (row.refund_repaid_reference as string | null) || undefined,
+    refundRepaidMethod: (row.refund_repaid_method as 'cash' | 'bank' | 'benefit' | null) || undefined,
+    refundRepaidId: (row.refund_repaid_id as string | null) || undefined,
     notes: row.notes as string | undefined,
     lines: [],
     createdAt: row.created_at as string,

@@ -95,6 +95,8 @@ export function PurchaseDetail() {
   const [cancelRetRepaid, setCancelRetRepaid] = useState(false);
   const [cancelRetArt, setCancelRetArt] = useState<'entry_error' | 'reversed' | ''>('');
   const [cancelRetBeleg, setCancelRetBeleg] = useState('');
+  // v0.8.124 — Weg der Rückzahlung an den Lieferanten (vorausgewählt: der ursprüngliche Erstattungsweg).
+  const [cancelRetWeg, setCancelRetWeg] = useState<'cash' | 'bank' | 'benefit'>('cash');
   const [cancelRetFehler, setCancelRetFehler] = useState('');
   const perm = usePermission();
 
@@ -238,7 +240,8 @@ export function PurchaseDetail() {
     setCancelRetFehler('');
     const r = await savePurchaseReturnCancel(viaWrites(w, PURCHASE_LIFECYCLE_OP.CANCEL_RETURN), purchase,
       { returnId: cancelRet.id, reason: cancelRetGrund, kind: cancelRetArt as 'entry_error' | 'reversed',
-        refundRepaid: cancelRetArt === 'reversed' && cancelRetRepaid, repaymentReference: cancelRetArt === 'reversed' ? cancelRetBeleg : undefined });
+        refundRepaid: cancelRetArt === 'reversed' && cancelRetRepaid, repaymentReference: cancelRetArt === 'reversed' ? cancelRetBeleg : undefined,
+        ...(cancelRetArt === 'reversed' && cancelRetRepaid ? { repaymentMethod: cancelRetWeg } : {}) });
     if (r.kind !== 'ok') { setCancelRetFehler(fehlertext(r)); return; }
     setCreditTick((t) => t + 1);
     setCancelRet(null);
@@ -594,7 +597,7 @@ export function PurchaseDetail() {
                     )}
                     {r.status === 'CANCELLED' && (r.refundRepaidAmount ?? 0) > 0 && (
                       <span className="font-mono" style={{ fontSize: 12, color: '#DC2626' }} data-purchase-return-repaid-shown={r.id}>
-                        repaid <Bhd v={r.refundRepaidAmount ?? 0}/> {r.refundMethod}{r.cancelledAt ? ` · ${r.cancelledAt.slice(0, 10)}` : ''}{r.refundRepaidReference ? ` · ref ${r.refundRepaidReference}` : ''}
+                        repaid <Bhd v={r.refundRepaidAmount ?? 0}/> {r.refundRepaidMethod || r.refundMethod}{r.cancelledAt ? ` · ${r.cancelledAt.slice(0, 10)}` : ''}{r.refundRepaidReference ? ` · ref ${r.refundRepaidReference}` : ''}
                       </span>
                     )}
                     {r.status === 'CANCELLED' && r.cancelKind === 'ENTRY_ERROR' && (
@@ -614,6 +617,7 @@ export function PurchaseDetail() {
                             geld: geldweg ? (r.refundAmount || 0) + (r.addedCostRefund ?? 0) : 0,
                             guthaben: r.refundMethod === 'credit' ? (r.refundAmount || 0) + (r.addedCostRefund ?? 0) : 0 });
                           setCancelRetGrund(''); setCancelRetRepaid(false); setCancelRetFehler(''); setCancelRetArt(''); setCancelRetBeleg('');
+                          setCancelRetWeg(r.refundMethod === 'bank' || r.refundMethod === 'benefit' ? r.refundMethod : 'cash');
                         }}>
                         Cancel return
                       </button>
@@ -827,8 +831,17 @@ export function PurchaseDetail() {
           {cancelRet && cancelRet.geld > 0 && cancelRetArt === 'reversed' && (
             <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, color: '#0F0F10' }}>
               <input type="checkbox" checked={cancelRetRepaid} onChange={e => setCancelRetRepaid(e.target.checked)} disabled={w.busy} data-purchase-return-cancel-repaid style={{ marginTop: 3 }} />
-              <span>The supplier paid <strong><Bhd v={cancelRet.geld}/> BHD</strong> back by {cancelRet.weg} with this return. I have repaid this amount to the supplier by {cancelRet.weg}{' '}
-                (it is booked as a repayment today).</span>
+              <span>The supplier paid <strong><Bhd v={cancelRet.geld}/> BHD</strong> back by {cancelRet.weg} with this return. I have repaid this amount to the supplier{' '}
+                (it is booked as a separate repayment today; the original refund stays).</span>
+            </label>
+          )}
+          {cancelRet && cancelRet.geld > 0 && cancelRetArt === 'reversed' && cancelRetRepaid && (
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: '#0F0F10' }}>
+              <span>Repaid by</span>
+              <select value={cancelRetWeg} onChange={e => setCancelRetWeg(e.target.value as 'cash' | 'bank' | 'benefit')} disabled={w.busy}
+                data-purchase-return-cancel-method style={{ padding: '4px 6px', fontSize: 13, border: '1px solid #D5D9DE', borderRadius: 4 }}>
+                <option value="cash">Cash</option><option value="bank">Bank</option><option value="benefit">Benefit</option>
+              </select>
             </label>
           )}
           {cancelRet && cancelRet.geld > 0 && cancelRetArt === 'reversed' && (

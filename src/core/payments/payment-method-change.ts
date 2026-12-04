@@ -27,6 +27,7 @@ import { v4 as uuid } from 'uuid';
 import { getDatabase } from '@/core/db/database';
 import { query } from '@/core/db/helpers';
 import { trackChange, watchSyncTracks } from '@/core/sync/sync-service';
+import { trackInsert } from '@/core/sync/track';
 import { logAuditOrThrow } from '@/core/audit/audit-log';
 import {
   activeSourceDates, hasLedgerEntries, postEntries, reverseSource, watchLedgerPosts,
@@ -44,6 +45,9 @@ export const PAYMENT_KINDS = [
   'customer_credit_refund', 'supplier_credit_refund', 'supplier_prepayment', 'scrap',
   // Owner 04.12.2026 (2) — Erstattungen aus Auftragsstorno, Verkaufs- und Einkaufsrückgabe; Kommissionsauszahlungen.
   'order_cancel_refund', 'sales_return_refund', 'purchase_return_refund', 'consignment_payout',
+  // v0.8.124 (Owner 04.12.2026) — Rückzahlung an den Lieferanten beim Storno einer Einkaufsrückgabe (eigene Buchung) und
+  // „Correct Transfer" (interne Umbuchung: Von UND Nach, `newFromMethod` + `newMethod`).
+  'purchase_return_repayment', 'bank_transfer',
 ] as const;
 export type PaymentKind = typeof PAYMENT_KINDS[number];
 /** Die echten Geldwege. */
@@ -62,6 +66,7 @@ export const ALLOWED_METHODS: Record<PaymentKind, readonly MoneyMethod[]> = {
   tax: ['cash', 'bank'],
   customer_credit_refund: CBB, supplier_credit_refund: CBB, supplier_prepayment: CBB, scrap: CBB,
   order_cancel_refund: CBB, sales_return_refund: CBB, purchase_return_refund: CBB, consignment_payout: CBB,
+  purchase_return_repayment: CBB, bank_transfer: CBB,
 };
 /** Arten mit Kartengebühr (die Kartenart bestimmt den Satz) — nur dort fragt die Maske nach der Karte. */
 export const CARD_FEE_KINDS: readonly PaymentKind[] = ['invoice', 'repair', 'order'];
@@ -76,6 +81,8 @@ export const KIND_HAS_REVISION: Record<PaymentKind, boolean> = {
   partner: false, partner_item: false, tax: false, customer_credit_refund: false, supplier_credit_refund: false,
   supplier_prepayment: false,
   order_cancel_refund: true, sales_return_refund: true, purchase_return_refund: false, consignment_payout: true,
+  // Ohne Fassungsspalte: am PC2 zählt der gesehene Weg (Rückzahlung) bzw. die gesehene Richtung (Umbuchung, z. B. CASH_TO_BANK).
+  purchase_return_repayment: false, bank_transfer: false,
 };
 
 export class PaymentMethodChangeRejected extends Error {
@@ -93,8 +100,10 @@ export interface PaymentMethodChangeRequest {
   reason: string;
   /** Die Fassung des BELEGS (Einkauf, Ausgabe, Rechnung, Reparatur, Auftrag, Transfer, Darlehen …), die der Bildschirm sah. */
   expectedRevision?: number;
-  /** Der Weg, den der Bildschirm sah (z. B. 'bank'). Bei Arten ohne Fassungsspalte die Fassung. */
+  /** Der Weg, den der Bildschirm sah (z. B. 'bank'). Bei Arten ohne Fassungsspalte die Fassung. Umbuchung: die Richtung. */
   expectedMethod?: string;
+  /** v0.8.124 — nur `bank_transfer`: das neue Von-Konto (`newMethod` ist das neue Nach-Konto). */
+  newFromMethod?: MoneyMethod;
 }
 
 export interface PaymentMethodChanged {
@@ -801,6 +810,42 @@ const PURCHASE_RETURN_REFUND: Adapter = {
 };
 
 /**
+ * v0.8.124 — die Rückzahlung an den Lieferanten beim Storno einer echten Einkaufsrückgabe (eigene Kennung
+ * `purchase_returns.refund_repaid_id`, Quelle `PURCHASE_RETURN_REPAYMENT`: Soll A/P, Haben Geld). Der Beleg ist storniert —
+ * das ist hier der Normalfall; geändert wird nur der Weg der Rückzahlung, nie die ursprüngliche Erstattung.
+ */
+const PURCHASE_RETURN_REPAYMENT: Adapter = {
+  label: 'supplier repayment',
+  load(repaymentId, branchId) {
+    const r = query(
+      `SELECT id, branch_id, return_number, status, refund_repaid_method, refund_repaid_amount, refund_repaid_id
+         FROM purchase_returns WHERE refund_repaid_id = ?`, [repaymentId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such supplier repayment');
+    const raw = S(r.refund_repaid_method);
+    return plain({
+      documentId: S(r.id), documentNumber: S(r.return_number), docTable: null, rev: null, amount: r.refund_repaid_amount, raw,
+      method: moneyNoCard(raw, 'supplier repayment'), paidAt: liveRows('PURCHASE_RETURN_REPAYMENT', repaymentId)[0]?.occurred_at ?? '',
+      createdAt: '', sourceModule: 'PURCHASE_RETURN_REPAYMENT', sourceId: repaymentId, kind: 'purchase_return_repayment',
+      audit: { module: 'Purchase', entityType: 'purchase_returns', entityId: S(r.id) },
+    });
+  },
+  rowMethod: (m) => m,
+  write(repaymentId, l, m) {
+    getDatabase().run('UPDATE purchase_returns SET refund_repaid_method = ? WHERE id = ? AND refund_repaid_id = ?', [m, l.documentId, repaymentId]);
+    trackChange('purchase_returns', l.documentId, 'update', {});
+  },
+  touch() { /* kein Kopf mit Fassung; die Zeile ist gemeldet */ },
+};
+
+/** v0.8.124 — „Correct Transfer" hat keinen Ein-Weg-Adapter (zwei Konten); der eigene Ablauf steht unten (`correctBankTransfer`). */
+const BANK_TRANSFER_KIND: Adapter = {
+  label: 'internal transfer',
+  load() { throw nein('PAYMENT_KIND_INVALID', 'An internal transfer is corrected with "Correct Transfer" (from and to).'); },
+  rowMethod: (m) => m,
+  write() { /* nie */ },
+};
+
+/**
  * Kommission: NUR der Weg einer Auszahlung an den Einlieferer — Eigentum, Verkauf und Abrechnung bleiben unberührt.
  *  (a) Auszahlung ohne Rechnung („Pay Out Consignor"): Buchung `CONSIGNMENT_PAYOUT` mit eigener Kennung.
  *  (b) Verkauf mit Rechnung: die Zahlung am automatischen Einkauf beim Einlieferer (`purchase_payments`).
@@ -874,6 +919,7 @@ const ADAPTERS: Record<PaymentKind, Adapter> = {
   supplier_credit_refund: SUPPLIER_CREDIT_REFUND, supplier_prepayment: SUPPLIER_PREPAYMENT, scrap: SCRAP,
   order_cancel_refund: ORDER_CANCEL_REFUND, sales_return_refund: SALES_RETURN_REFUND, purchase_return_refund: PURCHASE_RETURN_REFUND,
   consignment_payout: CONSIGNMENT_PAYOUT,
+  purchase_return_repayment: PURCHASE_RETURN_REPAYMENT, bank_transfer: BANK_TRANSFER_KIND,
 };
 
 // ── Hauptbuch ──────────────────────────────────────────────────────────────
@@ -1046,6 +1092,7 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
 // ── Schreiben ────────────────────────────────────────────────────────────────
 
 export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx: PaymentMethodCtx): PaymentMethodChanged {
+  if (req.kind === 'bank_transfer') return correctBankTransfer(req, ctx);
   const reason = cleanReason(req.reason);
   const plan = planPaymentMethodChange(req, ctx);
   const { loaded: l, newMethod, newBrand, rows } = plan;
@@ -1136,5 +1183,85 @@ export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx:
 
 /** Die gesehene Fassung des Belegs einer Zahlung (für den Bildschirm/den PC2-Auftrag); 0 = keine Fassungsspalte. */
 export function documentRevisionOf(kind: PaymentKind, paymentId: string, branchId: string): number {
+  if (kind === 'bank_transfer') return 0;
   return revisionNow(ADAPTERS[kind].load(paymentId, branchId));
+}
+
+// ── v0.8.124 — „Correct Transfer": Von und Nach einer internen Umbuchung ───────────────────────────────────────
+
+const ACCOUNT_KEY: Record<'cash' | 'bank' | 'benefit', string> = { cash: 'CASH', bank: 'BANK', benefit: 'BENEFIT' };
+/** Die Richtung aus Von/Nach (z. B. cash → bank = CASH_TO_BANK); dieselben sechs wie beim Erfassen. */
+export function transferDirectionOf(from: MoneyMethod, to: MoneyMethod): string {
+  return `${ACCOUNT_KEY[from as 'cash']}_TO_${ACCOUNT_KEY[to as 'cash']}`;
+}
+/** Von/Nach einer gespeicherten Richtung; null = unbekannt. */
+export function transferEndsOf(direction: string): { from: MoneyMethod; to: MoneyMethod } | null {
+  const m = /^(CASH|BANK|BENEFIT)_TO_(CASH|BANK|BENEFIT)$/.exec(String(direction ?? '').toUpperCase());
+  if (!m || m[1] === m[2]) return null;
+  return { from: m[1].toLowerCase() as MoneyMethod, to: m[2].toLowerCase() as MoneyMethod };
+}
+
+/**
+ * Beide Konten einer Umbuchung in EINEM Schritt: die alte Buchung am Originaltag gegengebucht, dieselben zwei Zeilen
+ * am Originaltag mit den neuen Konten neu gebucht. Kennung, Betrag, Datum und Notiz bleiben; nur `direction` wechselt.
+ * Dieselben Regeln wie jede Wegkorrektur: Grund, gesehene Richtung, Stichtag/VAT-Sperre, Audit, Abgleich, nur ADMIN.
+ */
+function correctBankTransfer(req: PaymentMethodChangeRequest, ctx: PaymentMethodCtx): PaymentMethodChanged {
+  const reason = cleanReason(req.reason);
+  const t = query('SELECT * FROM bank_transfers WHERE id = ?', [req.paymentId])[0];
+  if (!t || S(t.branch_id) !== ctx.branchId) throw nein('PAYMENT_NOT_FOUND', 'no such internal transfer');
+  const oldDir = S(t.direction);
+  const alt = transferEndsOf(oldDir);
+  if (!alt) throw nein('PAYMENT_LEDGER_UNEXPECTED', `This transfer has an unknown direction (${oldDir}) — it is not changed automatically. Nothing was changed.`);
+  if (req.expectedMethod !== undefined && req.expectedMethod !== null && String(req.expectedMethod).toUpperCase() !== oldDir.toUpperCase()) {
+    throw nein('RECORD_CHANGED', `this transfer changed since you opened it (you saw ${String(req.expectedMethod)}, it is now ${oldDir}) — reload and try again`);
+  }
+  const from = req.newFromMethod;
+  const to = req.newMethod;
+  if (!from || !CBB.includes(from) || !CBB.includes(to)) {
+    throw nein('PAYMENT_METHOD_INVALID', 'An internal transfer goes between cash, bank and Benefit — choose both accounts.');
+  }
+  if (from === to) throw nein('TRANSFER_SAME_ACCOUNT', 'From and To must be different accounts. Nothing was changed.');
+  const newDir = transferDirectionOf(from, to);
+  if (newDir === oldDir.toUpperCase()) throw nein('PAYMENT_METHOD_UNCHANGED', 'The transfer already goes this way.');
+  const amount = Number(t.amount) || 0;
+  if (!(amount > 0)) throw nein('PAYMENT_AMOUNT_INVALID', 'This transfer has no amount — nothing to change.');
+  const rows = liveRows('BANK_TRANSFER', req.paymentId);
+  if (rows.length === 0) throw nein('PAYMENT_NO_LEDGER', 'This transfer has no live accounting entry. Nothing was changed.');
+  const dr = rows.filter((r) => r.direction === 'DEBIT');
+  const cr = rows.filter((r) => r.direction === 'CREDIT');
+  if (rows.length !== 2 || dr.length !== 1 || cr.length !== 1 || dr[0].account !== accountOf(alt.to) || cr[0].account !== accountOf(alt.from)
+    || Math.round(Number(dr[0].amount) * 1000) !== Math.round(amount * 1000) || Math.round(Number(cr[0].amount) * 1000) !== Math.round(amount * 1000)) {
+    throw nein('PAYMENT_LEDGER_UNEXPECTED', 'The booking of this transfer does not show exactly its two lines — it is not changed automatically. Nothing was changed.');
+  }
+  const issue = correctionDateIssue(ctx.branchId, rows.map((r) => ({ iso: r.occurred_at, what: 'the internal transfer' })));
+  if (issue) throw nein((issue as { code?: string }).code ?? 'CORRECTION_DATE_LOCKED', issue.message);
+
+  const pruefeBuchungen = watchLedgerPosts('correct transfer');
+  const pruefeAbgleich = watchSyncTracks('correct transfer');
+  // Alte Buchung am Originaltag neutralisieren, die korrigierte am selben Tag — beide Konten zugleich, nichts doppelt.
+  reverseSource('BANK_TRANSFER', req.paymentId, ctx.now, { mirrorOriginalDates: true, metadata: { transferCorrection: true, reason } });
+  const meta = (r: LiveRow): Record<string, unknown> => { try { return r.metadata_json ? JSON.parse(r.metadata_json) : {}; } catch { return {}; } };
+  postEntries([
+    { account: accountOf(to), direction: 'DEBIT', amount: Number(dr[0].amount), counterpartyType: 'INTERNAL',
+      metadata: { ...meta(dr[0]), direction: newDir, transferCorrectedFrom: oldDir } },
+    { account: accountOf(from), direction: 'CREDIT', amount: Number(cr[0].amount), counterpartyType: 'INTERNAL',
+      metadata: { ...meta(cr[0]), direction: newDir, transferCorrectedFrom: oldDir } },
+  ], { occurredAt: dr[0].occurred_at, sourceModule: 'BANK_TRANSFER', sourceId: req.paymentId, branchId: dr[0].branch_id });
+  getDatabase().run('UPDATE bank_transfers SET direction = ? WHERE id = ?', [newDir, req.paymentId]);
+  // `bank_transfers` erlaubt im Abgleich nur insert/delete — die geänderte Zeile geht als insert (beim Empfänger ein Upsert).
+  trackInsert('bank_transfers', req.paymentId, { amount, direction: newDir });
+  logAuditOrThrow({
+    module: 'Banking', entityType: 'bank_transfers', entityId: req.paymentId, action: 'UPDATE', field: 'direction',
+    oldValue: { direction: oldDir, amount, transferDate: S(t.transfer_date) },
+    newValue: { direction: newDir, reason, kind: 'bank_transfer', paymentId: req.paymentId },
+    actor: { branchId: ctx.branchId, userId: ctx.userId },
+  });
+  pruefeBuchungen();
+  pruefeAbgleich();
+  return {
+    kind: 'bank_transfer', paymentId: req.paymentId, documentId: req.paymentId, documentNumber: '', amount,
+    paidDay: dayOf(dr[0].occurred_at), oldMethod: oldDir, newMethod: newDir, oldCardBrand: null, newCardBrand: null,
+    ledgerRebooked: true, cardFeeReversed: 0, cardFeeBooked: false, agentShareDifference: 0, revision: 0,
+  };
 }

@@ -1,8 +1,8 @@
-# Change payment method — Vertrag (v0.8.123, Owner-Freigaben 03.12. und 04.12.2026)
+# Change payment method — Vertrag (v0.8.123/v0.8.124, Owner-Freigaben 03.12. und 04.12.2026)
 
 Kanonische Beschreibung der Korrektur des Zahlungswegs einer bereits gebuchten Zahlung. Code: `src/core/payments/payment-method-change.ts` (EIN Kern + je Art ein Adapter), `src/core/payments/payment-method-house.ts` (Primary), `src/core/bridge/payment-method-commands.ts` (PC2), UI `src/components/payments/ChangePaymentMethod.tsx`.
 
-## Umfang (21 Arten)
+## Umfang (21 Arten; v0.8.124: + `purchase_return_repayment`, `bank_transfer` = 23)
 
 | Art (`kind`) | Zeile | Quelle im Hauptbuch | Wege | Maske |
 |---|---|---|---|---|
@@ -99,7 +99,7 @@ Banking ist die gemeinsame Maske für die meisten Arten, am Primary und am PC2 (
 ## Fernbefehl
 
 ```
-payments.change_method  {kind, paymentId, newMethod: cash|bank|benefit|card, cardBrand?: normal|amex|debit, reason, expectedRevision?, expectedMethod?}
+payments.change_method  {kind, paymentId, newMethod: cash|bank|benefit|card, cardBrand?: normal|amex|debit, reason, expectedRevision?, expectedMethod?, newFromMethod? (nur bank_transfer)}
 ```
 
 Registry 226 (Buchungen 138), unverändert seit dem ersten v0.8.123-Stand. Rust führt nur den Namen, ohne Änderung.
@@ -110,7 +110,61 @@ Beweise:
 
 Der Referenzfall PUR-50 ist nur mit Testdaten nachgestellt. Der Produktionsfall bleibt unberührt.
 
-## Offene Aufgaben (Owner-Freigabe 04.12.2026, nicht in v0.8.123)
+## v0.8.124 — Rückzahlung an den Lieferanten und „Correct Transfer" (Owner-Freigabe 04.12.2026)
 
-1. **Zahlungsweg bei Storno einer Einkaufsretoure frei wählen und korrigieren.** Heute ist die Rückzahlung an den Lieferanten („Cancel return" → reversed) nur die Gegenbuchung der Rückgabebuchung am Storno-Tag, immer über den Weg der ursprünglichen Erstattung (`purchase_returns.refund_method`), ohne eigenen Datensatz. Ein anderer tatsächlicher Weg (z. B. per Bank erhalten, bar zurückgezahlt) ist nicht abbildbar; nach dem Storno lehnt „Change method" ab (`DOCUMENT_CANCELLED`). Behelf bis dahin: interne Umbuchung Kasse↔Bank am Storno-Tag. Lösung: eigene Rückzahlungsbuchung mit wählbarem und per „Change method" korrigierbarem Weg.
-2. **Korrektur interner Geldtransfers Cash ↔ Bank** (`bank_transfers`, Quelle `BANK_TRANSFER`): bewusst unverändert gelassen; Korrektur heute nur durch Gegen-Umbuchung.
+Beide sind Arten DESSELBEN Kerns und Fernbefehls (`payments.change_method`, nur ADMIN). Es gibt keine zweite Korrekturarchitektur und keinen neuen Befehl; Registry 226 bleibt.
+
+### 1. Storno einer Einkaufsretoure: eigene Rückzahlung
+
+„Cancel return" → „Reversed" + „repaid" (`cancelPurchaseReturnInHouse`, auch `purchases.cancel_return` vom PC2):
+
+- **Weg frei wählbar** (`repaymentMethod`: cash, bank, benefit). Vorausgewählt ist der ursprüngliche Erstattungsweg. Ohne Angabe (alter PC2) gilt ebenfalls der Erstattungsweg.
+  - Ein Weg ohne echte Rückzahlung ist ein Widerspruch (`PURCHASE_RETURN_KIND_CONFLICT`).
+  - Karte oder ein unbekannter Weg ⇒ `PURCHASE_RETURN_REPAYMENT_METHOD_INVALID`.
+- **Buchung, getrennt nach Erstattung und Rückzahlung:**
+  - Die Rückgabebuchung wird gegengebucht, AUSSER ihrem echten Geldeingang. Er bleibt wirksam, die Erstattung ist ja geflossen.
+  - In derselben Transaktion stellt eine Zusatzzeile (Haben A/P, `side: repayment-liability`) die Lieferantenschuld wieder her (`reverseSource` mit `keepLive` + `extraEntries`, Summe geprüft).
+  - Die Rückzahlung ist eine **eigene Buchung**: Quelle `PURCHASE_RETURN_REPAYMENT`, Kennung = `purchase_returns.refund_repaid_id` (UUID), Soll A/P, Haben Kasse/Bank/Benefit am Storno-Tag, mit Beleg.
+  - Lager, VAT, Lieferantensaldo und Einkauf stehen wie vor der Rückgabe. Keine künstliche interne Umbuchung.
+- **Daten:**
+  - `purchase_returns.refund_repaid_method`, `refund_repaid_id` (neue Spalten, im Abgleich erlaubt).
+  - `refund_method` bleibt der Weg der ursprünglichen Erstattung.
+  - Das Protokoll trägt Weg, ursprünglichen Weg und Kennung.
+- **Korrektur:** Art `purchase_return_repayment` (Kennung `refund_repaid_id`, ohne Fassungsspalte ⇒ PC2 `expectedMethod`).
+  - Gegen- und Neubuchung am Tag der Rückzahlung, Stichtag/VAT-Sperre wie überall.
+  - Die ursprüngliche Erstattung (`purchase_return_refund`) bleibt nach dem Storno gesperrt (`DOCUMENT_CANCELLED`).
+- **Banking:**
+  - Der Eingang bleibt (Erstattungsweg).
+  - Die Rückzahlung ist ein eigener Ausgang über ihren Weg, mit „Change method".
+- **Historische Stornos** (vor v0.8.124: ganze Rückgabebuchung gegengebucht, Spalten leer) werden unverändert gelesen: Weg = `refund_method`, ohne Knopf. Sie werden nicht umgebucht.
+
+### 2. „Correct Transfer" (interne Umbuchung)
+
+Art `bank_transfer`, eigener Ablauf im Kern (`correctBankTransfer`), Knopf in Banking an der Ausgangszeile der Umbuchung:
+
+- **Felder:** `newFromMethod` = neues Von, `newMethod` = neues Nach (cash, bank, benefit), `expectedMethod` = gesehene Richtung (z. B. `CASH_TO_BANK`, am PC2 Pflicht).
+- **Abgelehnt, ohne Wirkung:**
+
+  | Fall | Code |
+  |---|---|
+  | Von = Nach | `TRANSFER_SAME_ACCOUNT` |
+  | unverändert | `PAYMENT_METHOD_UNCHANGED` |
+  | veraltet | `RECORD_CHANGED` |
+  | Karte | `PAYMENT_METHOD_INVALID` |
+  | Buchung nicht genau die zwei Zeilen | `PAYMENT_LEDGER_UNEXPECTED` |
+  | Stichtag / gemeldetes Quartal | wie bei jeder Wegkorrektur |
+
+- **Buchung:**
+  - Die alte Buchung wird am Originaltag gegengebucht.
+  - Dieselben zwei Zeilen werden am Originaltag mit den neuen Konten neu gebucht. Beide Konten in EINEM Schritt, kein Geld doppelt.
+  - Kennung, Betrag, Datum und Notiz bleiben; nur `bank_transfers.direction` wechselt.
+  - Eine eigene Transfernummer gibt es nicht; die Kennung ist die Identität.
+- **Abgleich:** `bank_transfers` erlaubt nur insert/delete ⇒ die Zeile geht als insert (Upsert beim Empfänger).
+- **Audit:** `field_name = 'direction'`, alte/neue Richtung, Betrag, Tag, Grund.
+
+Beweise: `test/payment-method/payment-method-change.test.ts` (Abschnitt T) · `test/partner-items/supplier-return-cancel.test.ts` (Szene 12) · `test/e2e/payment-method-change.e2e.mjs` (Szenen P, Q, R).
+
+## Erledigt in v0.8.124 (vorher offene Aufgaben)
+
+1. **Zahlungsweg bei Storno einer Einkaufsretoure frei wählen und korrigieren.** Heute ist die Rückzahlung an den Lieferanten („Cancel return" → reversed) nur die Gegenbuchung der Rückgabebuchung am Storno-Tag, immer über den Weg der ursprünglichen Erstattung (`purchase_returns.refund_method`), ohne eigenen Datensatz. Ein anderer tatsächlicher Weg (z. B. per Bank erhalten, bar zurückgezahlt) ist nicht abbildbar; nach dem Storno lehnt „Change method" ab (`DOCUMENT_CANCELLED`). Behelf bis dahin: interne Umbuchung Kasse↔Bank am Storno-Tag. Lösung: eigene Rückzahlungsbuchung mit wählbarem und per „Change method" korrigierbarem Weg. **Erledigt v0.8.124** (oben §1).
+2. **Korrektur interner Geldtransfers Cash ↔ Bank** (`bank_transfers`, Quelle `BANK_TRANSFER`): bewusst unverändert gelassen; Korrektur heute nur durch Gegen-Umbuchung. **Erledigt v0.8.124** („Correct Transfer“, oben §2).

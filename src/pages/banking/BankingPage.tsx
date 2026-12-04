@@ -17,6 +17,7 @@ import { saveBankTransfer } from '@/core/finance/money-save';
 import { WriteError } from '@/components/shared/WriteError';
 import { useListState } from '@/hooks/useListNav';
 import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
+import { CorrectTransfer } from '@/components/payments/CorrectTransfer';
 
 
 const TYPE_LABELS: Record<BankTransactionType, string> = {
@@ -267,6 +268,12 @@ export function BankingPage() {
                     <span data-banking-change={t.id} style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
                       <ChangePaymentMethod kind={t.change.kind} paymentId={t.change.paymentId} currentMethod={t.change.method}
                         revision={t.change.revision} onDone={() => loadTransfers()} />
+                    </span>
+                  )}
+                  {/* v0.8.124 — „Correct Transfer“: Von und Nach einer internen Umbuchung (Originaltag, Grund, nur ADMIN). */}
+                  {t.correctTransfer && (
+                    <span data-banking-transfer={t.correctTransfer.id} style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                      <CorrectTransfer transferId={t.correctTransfer.id} direction={t.correctTransfer.direction} onDone={() => loadTransfers()} />
                     </span>
                   )}
                 </span>

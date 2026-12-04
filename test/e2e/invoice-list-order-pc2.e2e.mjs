@@ -224,8 +224,12 @@ async function uebersicht(c, n) {
   await sleep(2000);   // PC2: Zahlungen (page.invoice_list.get) sind da
   return liste(c);
 }
+// v0.8.124 — eindeutig über den Schlüssel des Knopfs: ein Text „Paid“ träfe auch „Unpaid“ oder „Partially Paid“.
+const FILTER_KEY = { Draft: 'DRAFT', Open: 'OPEN', Unpaid: 'UNPAID', Partial: 'PARTIAL', Paid: 'PAID', Returned: 'RETURNED', Cancelled: 'CANCELLED', All: 'ALL' };
 async function filter(c, label) {
-  const r = await mausText(c, label);
+  const key = FILTER_KEY[label];
+  if (!key) throw new Error('unbekannter Filter ' + label);
+  const r = await maus(c, `[data-invoice-filter="${key}"]`);
   await sleep(900);
   return { r, z: await liste(c) };
 }

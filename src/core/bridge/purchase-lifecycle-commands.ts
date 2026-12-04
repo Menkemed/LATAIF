@@ -31,6 +31,7 @@ import {
   PURCHASE_LIFECYCLE_OP, PurchaseLifecycleRejected, isRefundMethod, type RefundMethod,
   returnToSupplierInHouse, cancelPurchaseInHouse, dismissPurchaseInboxInHouse, createPurchaseInboxInHouse,
   cancelPurchaseReturnInHouse, isPurchaseReturnCancelKind, type PurchaseReturnCancelKind,
+  PURCHASE_RETURN_REPAYMENT_METHODS, type PurchaseReturnRepaymentMethod,
 } from '@/core/purchases/purchase-lifecycle-house';
 import {
   discardStagedAfterSuccess, invokeDiscardStaged, invokeReadStagedRecord,
@@ -162,10 +163,15 @@ export function parsePurchaseCancel(raw: unknown): PurchaseCancelCommand {
 export interface PurchaseReturnCancelCommand {
   purchaseId: string; returnId: string; expectedRevision: number; reason: string;
   kind: PurchaseReturnCancelKind; refundRepaid: boolean; repaymentReference?: string;
+  /** v0.8.124 — optional; ein alter PC2 schickt ihn nicht (dann der Weg der Erstattung). */
+  repaymentMethod?: PurchaseReturnRepaymentMethod;
 }
 
 export function parsePurchaseReturnCancel(raw: unknown): PurchaseReturnCancelCommand {
-  const r = strict(raw, ['purchaseId', 'returnId', 'expectedRevision', 'reason', 'kind', 'refundRepaid', 'repaymentReference'], PURCHASE_LIFECYCLE_COMPUTED.cancelReturn);
+  const r = strict(raw, ['purchaseId', 'returnId', 'expectedRevision', 'reason', 'kind', 'refundRepaid', 'repaymentReference', 'repaymentMethod'], PURCHASE_LIFECYCLE_COMPUTED.cancelReturn);
+  if (r.repaymentMethod !== undefined && r.repaymentMethod !== null && !(PURCHASE_RETURN_REPAYMENT_METHODS as readonly unknown[]).includes(r.repaymentMethod)) {
+    throw new PurchaseLifecyclePayloadError('repaymentMethod is cash, bank or benefit', 'PURCHASE_RETURN_REPAYMENT_METHOD_INVALID');
+  }
   if (typeof r.reason !== 'string' || !r.reason.trim()) {
     throw new PurchaseLifecyclePayloadError('A reason is required to cancel a supplier return.', 'PURCHASE_RETURN_REASON_REQUIRED');
   }
@@ -181,6 +187,7 @@ export function parsePurchaseReturnCancel(raw: unknown): PurchaseReturnCancelCom
   return {
     purchaseId: idOf(r.purchaseId, 'purchaseId'), returnId: idOf(r.returnId, 'returnId'), expectedRevision: revisionOf(r.expectedRevision),
     reason: r.reason.trim(), kind: r.kind, refundRepaid: r.refundRepaid === true, ...(ref !== undefined ? { repaymentReference: ref } : {}),
+    ...(typeof r.repaymentMethod === 'string' ? { repaymentMethod: r.repaymentMethod as PurchaseReturnRepaymentMethod } : {}),
   };
 }
 
@@ -236,7 +243,7 @@ export function runPurchaseReturnCancel(deps: EngineDeps, identity: CommandIdent
     const ctx = { branchId: identity.branchId, userId: identity.userId, now: deps.now() };
     const out = urteil(() => cancelPurchaseReturnInHouse({
       purchaseId: req.purchaseId, returnId: req.returnId, reason: req.reason, kind: req.kind, refundRepaid: req.refundRepaid,
-      repaymentReference: req.repaymentReference,
+      repaymentReference: req.repaymentReference, repaymentMethod: req.repaymentMethod,
     }, ctx, req.expectedRevision));
     return { ...out };
   });

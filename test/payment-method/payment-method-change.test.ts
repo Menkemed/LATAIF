@@ -862,6 +862,80 @@ function fall(p: {
   ok(/zahlungGebucht/.test(src('src/pages/repairs/RepairDetail.tsx')) && /data-repair-paid-from-locked/.test(src('src/pages/repairs/RepairDetail.tsx')), 'RG Maske: Wege gesperrt + Hinweis');
 }
 
+// ── T) v0.8.124 „Correct Transfer": Von und Nach einer internen Umbuchung (Art bank_transfer) ─────────────
+{
+  resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb();
+  const MC = { branchId: 'branch-main', userId: 'user-test' };
+  const tf = imHaus(() => money.createBankTransferInHouse({ amount: 250, direction: 'CASH_TO_BANK', transferDate: DAY, notes: 'Einzahlung' } as never, MC as never));
+  const live = (): number => n("SELECT COUNT(*) FROM ledger_entries e1 WHERE source_module='BANK_TRANSFER' AND source_id=? AND reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id=e1.id)", [tf.id]);
+  const dir = (): string => s('SELECT direction FROM bank_transfers WHERE id = ?', [tf.id]);
+  ok(near(net('CASH', 'BANK_TRANSFER', tf.id), -250) && near(net('BANK', 'BANK_TRANSFER', tf.id), 250) && live() === 2, 'T Ausgang: Kasse → Bank gebucht');
+  const snapT = snapshot();
+  // Ablehnungen ohne Wirkung.
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'bank', newMethod: 'bank', reason: 'x', expectedMethod: 'CASH_TO_BANK' })) === 'TRANSFER_SAME_ACCOUNT' && snapshot() === snapT, 'T Von = Nach abgewiesen, nichts geschrieben');
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'cash', newMethod: 'bank', reason: 'x', expectedMethod: 'CASH_TO_BANK' })) === 'PAYMENT_METHOD_UNCHANGED' && snapshot() === snapT, 'T unverändert abgewiesen');
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'benefit', newMethod: 'bank', reason: '  ', expectedMethod: 'CASH_TO_BANK' })) !== '' && snapshot() === snapT, 'T ohne Grund abgewiesen');
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'benefit', newMethod: 'bank', reason: 'x', expectedMethod: 'BANK_TO_CASH' })) === 'RECORD_CHANGED' && snapshot() === snapT, 'T gesehene Richtung veraltet → RECORD_CHANGED');
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'card', newMethod: 'bank', reason: 'x', expectedMethod: 'CASH_TO_BANK' })) === 'PAYMENT_METHOD_INVALID' && snapshot() === snapT, 'T Karte kein Konto');
+  setOpeningCutoffForTest('2026-12-02');
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'benefit', newMethod: 'bank', reason: 'x', expectedMethod: 'CASH_TO_BANK' })) === 'CORRECTION_BEFORE_OPENING_CUTOFF' && snapshot() === snapT, 'T vor dem Buchungsstichtag gesperrt');
+  setOpeningCutoffForTest(null);
+  DB.run(`INSERT INTO vat_filings (id, branch_id, year, quarter, filed_at, filed_by, invoice_count, snapshot_json, created_at)
+    VALUES ('vf-tf', 'branch-main', 2026, 4, ?, 'user-test', 0, '{}', ?)`, [new Date().toISOString(), new Date().toISOString()]);
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'benefit', newMethod: 'bank', reason: 'x', expectedMethod: 'CASH_TO_BANK' })) === 'VAT_PERIOD_FILED' && snapshot() === snapT, 'T gemeldetes Quartal gesperrt');
+  DB.run("DELETE FROM vat_filings WHERE id = 'vf-tf'");
+  ok(wirft(() => change({ kind: 'bank_transfer', paymentId: 'gibt-es-nicht', newFromMethod: 'benefit', newMethod: 'bank', reason: 'x', expectedMethod: 'CASH_TO_BANK' })) === 'PAYMENT_NOT_FOUND', 'T unbekannte Umbuchung');
+  // Rückbau: Audit scheitert → nichts bleibt.
+  DB.run('ALTER TABLE audit_log RENAME TO audit_log_off');
+  const thr = wirft(() => change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'benefit', newMethod: 'bank', reason: 'Rückbau', expectedMethod: 'CASH_TO_BANK' }));
+  DB.run('ALTER TABLE audit_log_off RENAME TO audit_log');
+  ok(thr !== '' && snapshot() === snapT && dir() === 'CASH_TO_BANK', 'T Fehler im Audit → alles zurück');
+  // Primary: Von korrigieren (Benefit statt Kasse).
+  const cl0 = changelog('bank_transfers', tf.id);
+  const out = change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'benefit', newMethod: 'bank', reason: 'war Benefit', expectedMethod: 'CASH_TO_BANK' }) as Record<string, unknown>;
+  ok(out.oldMethod === 'CASH_TO_BANK' && out.newMethod === 'BENEFIT_TO_BANK' && dir() === 'BENEFIT_TO_BANK', 'T Von korrigiert: BENEFIT_TO_BANK');
+  ok(near(net('CASH', 'BANK_TRANSFER', tf.id), 0) && near(net('BENEFIT', 'BANK_TRANSFER', tf.id), -250) && near(net('BANK', 'BANK_TRANSFER', tf.id), 250) && live() === 2 && balanced(),
+    'T Kasse neutral, Benefit −250, Bank +250 (kein Geld doppelt), genau zwei wirksame Zeilen');
+  ok(JSON.stringify(days('BANK_TRANSFER', tf.id)) === JSON.stringify([DAY]), 'T alles am Originaltag (Gegen- und Neubuchung)');
+  ok(near(n('SELECT amount FROM bank_transfers WHERE id = ?', [tf.id]), 250) && s('SELECT transfer_date FROM bank_transfers WHERE id = ?', [tf.id]).slice(0, 10) === DAY
+    && s('SELECT notes FROM bank_transfers WHERE id = ?', [tf.id]) === 'Einzahlung', 'T Betrag, Datum, Notiz und Kennung bleiben');
+  ok(changelog('bank_transfers', tf.id) === cl0 + 1 && s("SELECT action FROM sync_changelog WHERE table_name='bank_transfers' AND record_id=? ORDER BY rowid DESC LIMIT 1", [tf.id]) === 'insert',
+    'T Abgleich: eine Meldung als insert (Upsert, Tabelle erlaubt nur insert/delete)');
+  const aud = s("SELECT new_value FROM audit_log WHERE entity_type='bank_transfers' AND entity_id=? AND field_name='direction' ORDER BY rowid DESC LIMIT 1", [tf.id]);
+  ok(/BENEFIT_TO_BANK/.test(aud) && /war Benefit/.test(aud), 'T Audit: Richtung + Grund');
+  // Beide Seiten zugleich: Nach UND Von getauscht (Bank → Kasse).
+  change({ kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'bank', newMethod: 'cash', reason: 'umgekehrt', expectedMethod: 'BENEFIT_TO_BANK' });
+  ok(dir() === 'BANK_TO_CASH' && near(net('BANK', 'BANK_TRANSFER', tf.id), -250) && near(net('CASH', 'BANK_TRANSFER', tf.id), 250) && near(net('BENEFIT', 'BANK_TRANSFER', tf.id), 0)
+    && live() === 2 && JSON.stringify(days('BANK_TRANSFER', tf.id)) === JSON.stringify([DAY]) && balanced(), 'T beide Konten in einem Schritt, Originaltag');
+  // Banking zeigt die neue Richtung + den Knopf.
+  useBankingStore.getState().loadTransfers();
+  const tx = useBankingStore.getState().getTransactions() as Array<Record<string, unknown>>;
+  const outLeg = tx.find((t) => t.id === `tf-${tf.id}-out`), inLeg = tx.find((t) => t.id === `tf-${tf.id}-in`);
+  ok(outLeg?.account === 'bank' && inLeg?.account === 'cash' && (outLeg?.correctTransfer as { direction?: string } | undefined)?.direction === 'BANK_TO_CASH',
+    'T Banking: Bank → Kasse, „Correct Transfer" an der Ausgangszeile');
+  // PC2: derselbe Auftrag, Wiederholung eingefroren; Pflichtfelder.
+  const idn = identity('payments.change_method', 'pm-tf');
+  const body = { kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'cash', newMethod: 'benefit', reason: 'PC2', expectedMethod: 'BANK_TO_CASH' };
+  const r1 = await pmCmd.runChangePaymentMethod(deps() as never, idn as never, body);
+  const rows1 = ledgerCount();
+  const r2 = await pmCmd.runChangePaymentMethod(deps() as never, idn as never, body);
+  ok((r1 as { kind: string }).kind === 'ok' && (r2 as { replayed?: boolean }).replayed === true && ledgerCount() === rows1 && dir() === 'CASH_TO_BENEFIT',
+    'T PC2 ok, Wiederholung eingefroren, keine Doppelbuchung');
+  const stale = await pmCmd.runChangePaymentMethod(deps() as never, identity('payments.change_method') as never, { ...body, newMethod: 'bank' });
+  ok(code(stale) === 'RECORD_CHANGED', `T PC2 veraltete Richtung → RECORD_CHANGED (${code(stale)})`);
+  const pe = (b: Record<string, unknown>): string => { try { pmCmd.parseChangePaymentMethod(b); return ''; } catch (e) { return (e as { code?: string }).code ?? 'x'; } };
+  ok(pe({ ...body, newFromMethod: undefined }) === 'PAYMENT_METHOD_PAYLOAD_INVALID' && pe({ ...body, expectedMethod: undefined }) === 'PAYMENT_METHOD_PAYLOAD_INVALID'
+    && pe({ ...body, newMethod: 'card' }) === 'PAYMENT_METHOD_PAYLOAD_INVALID' && pe({ kind: 'purchase', paymentId: 'x', newMethod: 'cash', reason: 'r', expectedRevision: 1, newFromMethod: 'cash' }) === 'PAYMENT_METHOD_PAYLOAD_INVALID',
+    'T PC2 Parser: Von/gesehene Richtung Pflicht, keine Karte, Von nur bei Umbuchung');
+  // Die Maske baut den Auftrag mit paymentMethodChangeBody — er muss den Parser ohne Verlust passieren (E2E-Befund 04.12.).
+  const pmHouse = await import('../../src/core/payments/payment-method-house.ts');
+  const reqT = { kind: 'bank_transfer', paymentId: tf.id, newFromMethod: 'bank', newMethod: 'cash', reason: 'Maske', expectedMethod: 'CASH_TO_BENEFIT' };
+  const rund = pmCmd.parseChangePaymentMethod(pmHouse.paymentMethodChangeBody(reqT as never)) as unknown as Record<string, unknown>;
+  ok(rund.newFromMethod === 'bank' && rund.newMethod === 'cash' && rund.expectedMethod === 'CASH_TO_BENEFIT', 'T Maske → PC2-Auftrag → Parser: Von, Nach und Richtung kommen an');
+  ok(/data-correct-transfer/.test(src('src/components/payments/CorrectTransfer.tsx')) && /perm\.isOwner/.test(src('src/components/payments/CorrectTransfer.tsx'))
+    && /<CorrectTransfer /.test(src('src/pages/banking/BankingPage.tsx')), 'T UI: Knopf in Banking, nur ADMIN');
+}
+
 // ── Z) Registrierung, Recht, Rust, Masken ─────────────────────────────────
 {
   ok(registry.ALLOWED_MUTATIONS.includes('payments.change_method'), 'REG freigegeben (ALLOWED_MUTATIONS)');
@@ -878,8 +952,8 @@ function fall(p: {
   for (const f of ['src/pages/banking/BankingPage.tsx', 'src/components/agents/AgentSharePanel.tsx', 'src/pages/analytics/AnalyticsPage.tsx']) {
     ok(src(f).includes('<ChangePaymentMethod kind='), `UI Knopf an ${f.split('/').pop()}`);
   }
-  ok(pm.PAYMENT_KINDS.length === 21 && pm.PAYMENT_KINDS.every((k) => pm.ALLOWED_METHODS[k] && typeof pm.KIND_HAS_REVISION[k] === 'boolean'),
-    'REG 21 Arten, je Wege + Fassungsregel');
+  ok(pm.PAYMENT_KINDS.length === 23 && pm.PAYMENT_KINDS.every((k) => pm.ALLOWED_METHODS[k] && typeof pm.KIND_HAS_REVISION[k] === 'boolean'),
+    'REG 23 Arten (v0.8.124: + Rückzahlung Lieferant, Umbuchung), je Wege + Fassungsregel');
   void perms;
 }
 

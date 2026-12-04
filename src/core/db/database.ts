@@ -2810,6 +2810,10 @@ function runMigrations(database: Database): void {
     // Rückgabe rückgängig) und der Beleg der echten Rückzahlung (Überweisungsreferenz, Quittung).
     `ALTER TABLE purchase_returns ADD COLUMN cancel_kind TEXT`,
     `ALTER TABLE purchase_returns ADD COLUMN refund_repaid_reference TEXT`,
+    // v0.8.124 — die Rückzahlung an den Lieferanten hat einen eigenen, wählbaren Weg und eine eigene Kennung (Quelle
+    // PURCHASE_RETURN_REPAYMENT, per „Change method" korrigierbar). NULL = ältere Storni (Weg = refund_method).
+    `ALTER TABLE purchase_returns ADD COLUMN refund_repaid_method TEXT`,
+    `ALTER TABLE purchase_returns ADD COLUMN refund_repaid_id TEXT`,
     // Owner 12.11.2026 — das Kostendatum einer Reparatur-Kostenzeile (JJJJ-MM-TT): Ausgabe und Kostenbuchung stehen an
     // diesem Tag (Vorgabe: Annahmedatum), unabhängig vom Zahlungstag. NULL = Altbestand (gebucht am Tag der Buchung).
     `ALTER TABLE repair_lines ADD COLUMN cost_date TEXT`,

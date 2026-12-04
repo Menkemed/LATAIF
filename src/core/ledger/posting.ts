@@ -130,6 +130,9 @@ export type SourceModule =
   | 'PURCHASE'
   | 'PURCHASE_PAYMENT'
   | 'PURCHASE_RETURN'
+  // v0.8.124 — Rückzahlung an den Lieferanten beim Storno einer echten Einkaufsrückgabe: eigene Kennung
+  // (`purchase_returns.refund_repaid_id`), eigener Weg; Soll A/P, Haben Kasse/Bank/Benefit. Per „Change method" korrigierbar.
+  | 'PURCHASE_RETURN_REPAYMENT'
   | 'EXPENSE'
   | 'EXPENSE_PAYMENT'
   | 'ORDER_PAYMENT'
@@ -1237,6 +1240,16 @@ export interface ReverseOptions {
    * Lieferantenrückgabe). Wird zu `{ reversal: true }` hinzugefügt; die Felder `reversal`/`mirroredAt` bleiben die der Engine.
    */
   metadata?: Record<string, unknown>;
+  /**
+   * v0.8.124 — Zeilen, die NICHT gegengebucht werden (sie bleiben wirksam), z. B. der echte Geldeingang einer
+   * Lieferantenerstattung, wenn die spätere Rückzahlung eine eigene Buchung bekommt. Ohne: alle Zeilen (wie bisher).
+   */
+  keepLive?: (row: { account: string; direction: string; metadata: Record<string, unknown> }) => boolean;
+  /**
+   * v0.8.124 — zusätzliche (nicht gespiegelte) Zeilen in DERSELBEN Gegenbuchungs-Transaktion, die die stehen gebliebenen
+   * Zeilen ausgleichen. Die Summe muss mit `keepLive` aufgehen (geprüft).
+   */
+  extraEntries?: LedgerEntryInput[];
 }
 
 /** R5F.1 — auch ein gescheiterter Storno zählt (er schreibt ohne `postEntries` direkt). */
@@ -1283,7 +1296,7 @@ function reverseSourceOnce(
   const r = db.exec(
     `SELECT e1.id, e1.account, e1.direction, e1.amount, e1.counterparty_type, e1.counterparty_id,
             e1.source_line_id, e1.tax_scheme_snapshot, e1.vat_rate_snapshot, e1.currency,
-            e1.transaction_id, e1.occurred_at
+            e1.transaction_id, e1.occurred_at, e1.metadata_json
      FROM ledger_entries e1
      WHERE e1.source_module = ? AND e1.source_id = ? AND e1.reverses_entry_id IS NULL
        AND NOT EXISTS (
@@ -1293,6 +1306,31 @@ function reverseSourceOnce(
   );
   if (r.length === 0 || r[0].values.length === 0) {
     throw new Error(`reverseSource: no entries found for ${sourceModule}/${sourceId}`);
+  }
+  // v0.8.124 — stehen bleibende Zeilen herausnehmen; die Zusatzzeilen müssen sie genau ausgleichen.
+  if (opts.keepLive) {
+    const mdIdx0 = r[0].columns.indexOf('metadata_json');
+    const accIdx0 = r[0].columns.indexOf('account');
+    const dirIdx0 = r[0].columns.indexOf('direction');
+    const amtIdx0 = r[0].columns.indexOf('amount');
+    const kept: unknown[][] = [];
+    r[0].values = r[0].values.filter((row) => {
+      let md: Record<string, unknown> = {};
+      try { md = row[mdIdx0] ? JSON.parse(String(row[mdIdx0])) : {}; } catch { md = {}; }
+      const keep = opts.keepLive!({ account: String(row[accIdx0]), direction: String(row[dirIdx0]), metadata: md });
+      if (keep) kept.push(row);
+      return !keep;
+    });
+    const signed = (dir: string, amt: number) => (dir === 'DEBIT' ? amt : -amt);
+    const keptNet = kept.reduce((s, row) => s + signed(String(row[dirIdx0]), Number(row[amtIdx0])), 0);
+    const extraNet = (opts.extraEntries ?? []).reduce((s, e) => s + signed(e.direction, Number(e.amount)), 0);
+    // Gegenbuchung der übrigen Zeilen hat die Summe −(gesamt − kept) = +kept (Original ist ausgeglichen); Zusatzzeilen müssen −kept bringen.
+    if (Math.round((keptNet + extraNet) * 1000) !== 0) {
+      throw new Error(`reverseSource: extra entries do not balance the kept lines of ${sourceModule}/${sourceId}`);
+    }
+    if (r[0].values.length === 0) throw new Error(`reverseSource: nothing left to reverse for ${sourceModule}/${sourceId}`);
+  } else if (opts.extraEntries && opts.extraEntries.length > 0) {
+    throw new Error('reverseSource: extraEntries need keepLive');
   }
   const cols = r[0].columns;
   const idIdx = cols.indexOf('id');
@@ -1319,7 +1357,8 @@ function reverseSourceOnce(
   const rows = opts.mirrorOriginalDates
     ? [...r[0].values].sort((a, b) => String(a[occIdx]).localeCompare(String(b[occIdx])))
     : r[0].values;
-  const nos = reserveEntryNos(branchId, rows.length);
+  const extras = opts.extraEntries ?? [];
+  const nos = reserveEntryNos(branchId, rows.length + extras.length);
   const currency = (rows[0][curIdx] as string) ?? 'BHD';
   const mirrorTx = new Map<string, string>();
   const txOf = (row: unknown[]): string => {
@@ -1373,6 +1412,27 @@ function reverseSourceOnce(
           userId,
           recordedAt,
         ]
+      );
+    }
+    // v0.8.124 — die ausgleichenden Zusatzzeilen (keine Spiegelung: reverses_entry_id leer), in derselben Transaktion.
+    for (let k = 0; k < extras.length; k++) {
+      const e = extras[k];
+      const newId = uuid();
+      entryIds.push(newId);
+      db.run(
+        `INSERT INTO ledger_entries (
+          id, branch_id, tenant_id, entry_no, transaction_id,
+          occurred_at, recorded_at,
+          account, direction, amount, currency,
+          counterparty_type, counterparty_id,
+          source_module, source_id, source_line_id,
+          reverses_entry_id, tax_scheme_snapshot, vat_rate_snapshot,
+          metadata_json, created_by, created_at
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+        [newId, branchId, nos[rows.length + k], transactionId, occurredAt, recordedAt, e.account, e.direction, ROUND(e.amount), currency,
+          e.counterpartyType ?? null, e.counterpartyId ?? null, sourceModule, sourceId, e.sourceLineId ?? null,
+          e.taxSchemeSnapshot ?? null, e.vatRateSnapshot ?? null,
+          JSON.stringify({ ...(opts.metadata ?? {}), ...(e.metadata ?? {}), reversalCounterpart: true }), userId, recordedAt],
       );
     }
     if (!ambient) {

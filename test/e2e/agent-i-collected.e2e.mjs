@@ -617,12 +617,18 @@ try {
     const zeile = String(await primary.ev(`const row=[...document.querySelectorAll('div')].find(d=>d.style&&d.style.gridTemplateColumns&&d.style.cursor==='pointer'&&d.textContent.includes(${S(a1.nr)}));
       return row ? (row.querySelector('[data-transfer-i-collected]') ? 'IC:' : 'NO-IC:') + (row.querySelector('[data-transfer-row-outstanding]')?.innerText || '') : 'KEINE-ZEILE';`));
     ok(zeile === 'IC:' + offen(a1.id).toFixed(3), `D Agentenzeile ${a1.nr}: „I collected", offen = Agentenanteil statt Rechnungsbetrag (${zeile})`);
+    // v0.8.124 — KPIs aus EINER Berechnung (agentOverview): Agent Payable = offene Anteile („I collected"), nie die Kundenrechnung.
+    const kpis = (c) => c.ev("return JSON.stringify(['given','sold','receivable','payable'].map((k) => (document.querySelector('[data-agent-kpi-' + k + ']')?.innerText || '').replace(/[^0-9.\\-]/g, '')));");
+    const kP = JSON.parse(await kpis(primary));
+    ok(kP.every((x) => x !== '') && Number(kP[3]).toFixed(3) === soll.toFixed(3), `D Primary KPI Agent Payable = offene Anteile ${soll.toFixed(3)} (${S(kP)})`);
     await foto(primary, 'aic-d-primary-agent', '[data-agent-share-summary]');
     await syncRuhe();
     client = await lade(client, '/agents/' + agentId);
     await waitFor(client, '[data-agent-share-summary]', 40000);
     const payC = String(await client.ev("return document.querySelector('[data-agent-share-payable]')?.innerText || '';"));
     ok(payC === payP && await exists(client, '[data-agent-statement-print]'), `D PC2 zeigt dieselbe Verbindlichkeit (${payC}) und den Statement-Knopf`);
+    const kC = JSON.parse(await kpis(client));
+    ok(S(kC) === S(kP), `D PC2 dieselben KPIs Given/Sold/Receivable/Payable (${S(kC)} = ${S(kP)})`);
     if (b2) {
       client = await lade(client, '/transfers/' + b2.id);
       await waitFor(client, '[data-agent-share-figures]', 40000);

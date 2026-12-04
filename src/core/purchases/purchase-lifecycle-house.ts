@@ -46,6 +46,7 @@ import {
 } from '@/core/lots/lot-queries';
 import {
   postEntries, reverseSource, postPurchaseCancelled, hasLedgerEntries, hasReversalFor, getPurchaseLineInputSplit,
+  type ReverseOptions,
 } from '@/core/ledger/posting';
 import {
   assertSupplierOverpayMutable, reconcilePurchaseOverpayCredit, teardownSupplierOverpayCredit, OverpayCreditRedeemed,
@@ -720,7 +721,8 @@ export function returnToSupplierInHouse(req: PurchaseReturnRequest, ctx: HouseCt
  * Vertrag (`supplier_credits` kennt keinen Storno-Status, die Leser zählen jede Zeile); die
  * finanzielle Wahrheit bleibt die stornierte PURCHASE_RETURN-Buchung.
  */
-export function reverseConfirmedPurchaseReturnInHouse(returnId: string, now: string, ledgerMark?: Record<string, unknown>): void {
+export function reverseConfirmedPurchaseReturnInHouse(returnId: string, now: string, ledgerMark?: Record<string, unknown>,
+  reverseOpts?: Pick<ReverseOptions, 'keepLive' | 'extraEntries'>): void {
   const ret = query('SELECT * FROM purchase_returns WHERE id = ?', [returnId])[0];
   if (!ret) return;
   const purchaseId = String(ret.purchase_id ?? '');
@@ -742,7 +744,7 @@ export function reverseConfirmedPurchaseReturnInHouse(returnId: string, now: str
   // 2. Ledger-Storno (INVENTORY/AP/Cash der PURCHASE_RETURN-Buchung). Guarded + idempotent, STRIKT.
   if (hasLedgerEntries('PURCHASE_RETURN', returnId) && !hasReversalFor('PURCHASE_RETURN', returnId)) {
     // v0.8.101 — „Cancel return" kennzeichnet die Gegenbuchung (Erfassungsfehler oder echte Rückzahlung); der Einkaufs-Storno nicht.
-    reverseSource('PURCHASE_RETURN', returnId, now, ledgerMark ? { metadata: ledgerMark } : {});
+    reverseSource('PURCHASE_RETURN', returnId, now, { ...(ledgerMark ? { metadata: ledgerMark } : {}), ...(reverseOpts ?? {}) });
   }
 
   // 3. Lots zurueck: je Line die beim Confirm konsumierte Menge wieder freigeben (restoreLot cappt).
@@ -834,6 +836,10 @@ export const PURCHASE_RETURN_STOCK_MISSING = 'PURCHASE_RETURN_STOCK_MISSING';
 export const PURCHASE_RETURN_CANCEL_KIND_REQUIRED = 'PURCHASE_RETURN_CANCEL_KIND_REQUIRED';
 export const PURCHASE_RETURN_KIND_CONFLICT = 'PURCHASE_RETURN_KIND_CONFLICT';
 export const PURCHASE_RETURN_NOTHING_TO_REPAY = 'PURCHASE_RETURN_NOTHING_TO_REPAY';
+export const PURCHASE_RETURN_REPAYMENT_METHOD_INVALID = 'PURCHASE_RETURN_REPAYMENT_METHOD_INVALID';
+/** v0.8.124 — die Wege einer Rückzahlung an den Lieferanten (frei wählbar; Vorgabe: der Weg der ursprünglichen Erstattung). */
+export const PURCHASE_RETURN_REPAYMENT_METHODS = ['cash', 'bank', 'benefit'] as const;
+export type PurchaseReturnRepaymentMethod = typeof PURCHASE_RETURN_REPAYMENT_METHODS[number];
 
 /** Die zwei Arten eines Stornos (Owner 11.11.2026): versehentlich erfasst oder echte Rückgabe rückgängig. */
 export const PURCHASE_RETURN_CANCEL_KINDS = ['entry_error', 'reversed'] as const;
@@ -855,6 +861,11 @@ export interface PurchaseReturnCancelRequest {
   refundRepaid?: boolean;
   /** Nur B mit Geld: der Beleg der Rückzahlung (Überweisungsreferenz, Quittungsnummer). */
   repaymentReference?: string;
+  /**
+   * v0.8.124 — nur B mit Geld: auf welchem Weg das Geld an den Lieferanten zurückging (cash/bank/benefit). Ohne: der Weg der
+   * ursprünglichen Erstattung (ein alter PC2 schickt nichts — dasselbe wie bisher).
+   */
+  repaymentMethod?: PurchaseReturnRepaymentMethod;
 }
 
 export interface PurchaseReturnCancelled {
@@ -868,6 +879,8 @@ export interface PurchaseReturnCancelled {
   /** A: die falsch gebuchte Erstattung, die korrigiert wurde (keine Zahlung) — 0 sonst. */
   entryErrorCorrected: number;
   repaidMethod: string | null;
+  /** v0.8.124 — die eigene Kennung der Rückzahlung (Quelle `PURCHASE_RETURN_REPAYMENT`); null ohne Geld. */
+  repaymentId: string | null;
   /** Ungenutztes Lieferantenguthaben der Rückgabe, das entfernt wurde. */
   supplierCreditRemoved: number;
   /** Buchwert der Stücke, die wieder im Lager stehen (Menge × Einstand). */
@@ -961,6 +974,18 @@ export function cancelPurchaseReturnInHouse(
   }
   const rueckzahlungF = req.kind === 'reversed' ? geldF : 0;
   const korrekturF = req.kind === 'entry_error' ? geldF : 0;
+  // v0.8.124 — der Rückzahlungsweg: frei wählbar (Vorgabe: der Weg der Erstattung), nur bei einer echten Rückzahlung.
+  const wunschWeg = req.repaymentMethod === undefined || req.repaymentMethod === null ? null : String(req.repaymentMethod);
+  if (wunschWeg !== null) {
+    if (!(PURCHASE_RETURN_REPAYMENT_METHODS as readonly string[]).includes(wunschWeg)) {
+      throw nein(PURCHASE_RETURN_REPAYMENT_METHOD_INVALID, `the repayment goes back by cash, bank or Benefit — not ${wunschWeg}. Nothing was changed.`);
+    }
+    if (rueckzahlungF <= 0) {
+      throw nein(PURCHASE_RETURN_KIND_CONFLICT,
+        'a repayment method only goes with a real repayment ("reversed" with money the supplier paid). Nothing was changed.');
+    }
+  }
+  const rueckWeg = rueckzahlungF > 0 ? (wunschWeg ?? weg!) : null;
   // 2. Guthaben aus der Rückgabe: unbenutzt (sonst wo und wieviel).
   let guthabenF = 0;
   const guthabenZeilen: Array<Record<string, unknown>> = [];
@@ -1041,18 +1066,40 @@ export function cancelPurchaseReturnInHouse(
 
   // 5. Die bestehende Umkehr (Partner, Hauptbuch, Lose, Artikelstatus, Einkaufssummen, Guthaben, Overpay).
   const kennung = req.kind === 'entry_error' ? 'ENTRY_ERROR' : 'REVERSED';
+  // v0.8.124 — B mit Geld: der ECHTE Eingang der Erstattung bleibt stehen (er ist geflossen); die Gegenbuchung stellt statt
+  // ihrer die Lieferantenschuld wieder her (Haben A/P), und die Rückzahlung ist eine EIGENE Buchung mit eigener Kennung und
+  // gewähltem Weg (Soll A/P, Haben Kasse/Bank/Benefit) — per „Change method" korrigierbar. Keine Umbuchung zwischen Konten.
+  // A (Erfassungsfehler) und B ohne Geld: unverändert die vollständige Gegenbuchung.
+  const supplierId = (ret.supplier_id as string | null) || (p.supplier_id as string | null) || null;
+  const repaymentId = rueckzahlungF > 0 ? uuid() : null;
+  const geldKonten = ['CASH', 'BANK', 'BENEFIT'];
   reverseConfirmedPurchaseReturnInHouse(returnId, ctx.now, {
     purchaseReturnCancel: kennung, returnNumber: nummer,
-    // Die Gegenbuchung der Geldzeile ist bei A eine KORREKTUR (nie geflossen), bei B die ECHTE Rückzahlung.
+    // Die Gegenbuchung der Geldzeile ist bei A eine KORREKTUR (nie geflossen); bei B steht die Rückzahlung als eigene Buchung.
     ...(geldF > 0 ? { money: req.kind === 'entry_error' ? 'entry-error-correction' : 'repaid-to-supplier', moneyAmount: B(geldF), moneyMethod: weg } : {}),
-    ...(rueckzahlungF > 0 ? { repaymentReference: beleg } : {}),
-  });
+    ...(rueckzahlungF > 0 ? { repaymentReference: beleg, repaymentId, repaymentMethod: rueckWeg } : {}),
+  }, rueckzahlungF > 0 ? {
+    keepLive: (row) => row.direction === 'DEBIT' && geldKonten.includes(row.account),
+    extraEntries: [{ account: 'ACCOUNTS_PAYABLE', direction: 'CREDIT', amount: B(rueckzahlungF),
+      ...(supplierId ? { counterpartyType: 'SUPPLIER' as const, counterpartyId: supplierId } : {}),
+      metadata: { side: 'repayment-liability', returnNumber: nummer, repaymentId } }],
+  } : undefined);
+  if (repaymentId && rueckWeg) {
+    postEntries([
+      { account: 'ACCOUNTS_PAYABLE', direction: 'DEBIT', amount: B(rueckzahlungF),
+        ...(supplierId ? { counterpartyType: 'SUPPLIER' as const, counterpartyId: supplierId } : {}),
+        metadata: { side: 'repayment', returnId, returnNumber: nummer, purchaseId: req.purchaseId, method: rueckWeg, reference: beleg } },
+      { account: refundAccountFor(rueckWeg) as 'CASH' | 'BANK' | 'BENEFIT', direction: 'CREDIT', amount: B(rueckzahlungF),
+        ...(supplierId ? { counterpartyType: 'SUPPLIER' as const, counterpartyId: supplierId } : {}),
+        metadata: { side: 'repayment', returnId, returnNumber: nummer, purchaseId: req.purchaseId, method: rueckWeg, reference: beleg } },
+    ], { occurredAt: ctx.now, sourceModule: 'PURCHASE_RETURN_REPAYMENT', sourceId: repaymentId });
+  }
 
   const db = getDatabase();
   db.run(
     `UPDATE purchase_returns SET status = 'CANCELLED', cancelled_at = ?, cancelled_by = ?, cancel_reason = ?, refund_repaid_amount = ?,
-       cancel_kind = ?, refund_repaid_reference = ? WHERE id = ?`,
-    [ctx.now, ctx.userId || null, grund, B(rueckzahlungF), kennung, rueckzahlungF > 0 ? beleg : null, returnId],
+       cancel_kind = ?, refund_repaid_reference = ?, refund_repaid_method = ?, refund_repaid_id = ? WHERE id = ?`,
+    [ctx.now, ctx.userId || null, grund, B(rueckzahlungF), kennung, rueckzahlungF > 0 ? beleg : null, rueckWeg, repaymentId, returnId],
   );
   trackChange('purchase_returns', returnId, 'update', {});
   const nachher = query('SELECT status, total_amount, paid_amount, remaining_amount FROM purchases WHERE id = ?', [req.purchaseId])[0] ?? {};
@@ -1063,7 +1110,8 @@ export function cancelPurchaseReturnInHouse(
       status: 'CANCELLED', kind: kennung, reason: grund, purchaseId: req.purchaseId, returnNumber: nummer,
       // Echte Geldbewegung (B, nachgewiesen) getrennt von der Korrektur einer falsch gebuchten Erstattung (A) und den
       // buchhalterischen Gegenbuchungen:
-      moneyRepaid: rueckzahlungF > 0 ? { amount: B(rueckzahlungF), method: weg, reference: beleg, refund: B(refundF), addedCosts: B(addedF) } : null,
+      moneyRepaid: rueckzahlungF > 0 ? { amount: B(rueckzahlungF), method: rueckWeg, originalRefundMethod: weg, repaymentId, reference: beleg,
+        refund: B(refundF), addedCosts: B(addedF) } : null,
       entryErrorCorrected: korrekturF > 0 ? { amount: B(korrekturF), method: weg, refund: B(refundF), addedCosts: B(addedF), note: 'booked refund never received — corrected, no payment' } : null,
       supplierCreditRemoved: B(guthabenF), supplierCreditRows: guthabenZeilen,
       restoredBookValue: B(buchwertF), reversedLoss: B(verlustF), reversedAddedCostRefund: B(addedF),
@@ -1076,7 +1124,7 @@ export function cancelPurchaseReturnInHouse(
   });
   return {
     returnId, returnNumber: nummer, purchaseId: req.purchaseId, previousStatus: vorher, kind: req.kind,
-    moneyRepaid: B(rueckzahlungF), repaidMethod: rueckzahlungF > 0 ? weg : null, entryErrorCorrected: B(korrekturF), supplierCreditRemoved: B(guthabenF),
+    moneyRepaid: B(rueckzahlungF), repaidMethod: rueckWeg, repaymentId, entryErrorCorrected: B(korrekturF), supplierCreditRemoved: B(guthabenF),
     restoredBookValue: B(buchwertF), reversedLoss: B(verlustF), partnerMovementsReversed: partnerZeilen.length,
     purchaseStatus: String(nachher.status ?? '') as PurchaseStatus, remainingAmount: Number(nachher.remaining_amount) || 0,
   };

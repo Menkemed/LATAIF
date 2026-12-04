@@ -73,6 +73,8 @@ export interface BankTransaction {
    * Weg und (wo der Beleg eine trägt) die gesehene Fassung. Nur echte Geldzahlungen, die der Kern berichtigen kann.
    */
   change?: { kind: PaymentKind; paymentId: string; method: string; revision?: number };
+  /** v0.8.124 — „Correct Transfer“ (Von und Nach) an der Ausgangszeile einer internen Umbuchung: Kennung + gesehene Richtung. */
+  correctTransfer?: { id: string; direction: string };
 }
 
 interface BankingStore {
@@ -610,6 +612,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       account: flow.from, amount: t.amount, flow: 'out',
       relatedModule: 'transfer', relatedEntityId: t.id,
       description: desc,
+      correctTransfer: { id: t.id, direction: t.direction },
     });
     txs.push({
       id: `tf-${t.id}-in`, date: t.transferDate, createdAt: tCreated, type: 'TRANSFER',
@@ -778,7 +781,8 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
 
   // v0.8.101 — REFUND_OUT: die bestätigte Rückzahlung an den Lieferanten beim Storno einer Lieferantenrückgabe (Tag, Weg, Betrag).
   const purchRetRepaid = safeQuery('purchase_returns',
-    `SELECT id, refund_repaid_amount, refund_repaid_reference, refund_method, cancelled_at, return_number, purchase_id
+    // v0.8.124 — Weg und Kennung der Rückzahlung (eigene Buchung); ältere Stornos ohne: der Erstattungsweg (wie bisher).
+    `SELECT id, refund_repaid_amount, refund_repaid_reference, refund_method, refund_repaid_method, refund_repaid_id, cancelled_at, return_number, purchase_id
        FROM purchase_returns WHERE branch_id = ? AND status = 'CANCELLED' AND COALESCE(refund_repaid_amount, 0) > 0`,
     [branchId]
   );
@@ -789,13 +793,16 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       date: at.slice(0, 10),
       createdAt: at,
       type: 'REFUND',
-      account: accountFor(r.refund_method as string),
+      account: accountFor(String(r.refund_repaid_method || r.refund_method || '')),
       amount: (r.refund_repaid_amount as number) || 0,
       flow: 'out',
       relatedModule: 'purchase_return',
       relatedEntityId: r.id as string,
       description: `Refund repaid to supplier · ${r.return_number || ''} cancelled${r.refund_repaid_reference ? ` · ref ${r.refund_repaid_reference}` : ''}`,
       link: (r.purchase_id as string) ? `/purchases/${r.purchase_id}` : undefined,
+      // v0.8.124 — nur eine Rückzahlung mit eigener Buchung ist per „Change method“ korrigierbar.
+      ...(r.refund_repaid_id && ['cash', 'bank', 'benefit'].includes(String(r.refund_repaid_method ?? ''))
+        ? { change: { kind: 'purchase_return_repayment' as const, paymentId: String(r.refund_repaid_id), method: String(r.refund_repaid_method) } } : {}),
     });
   }
 

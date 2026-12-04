@@ -1505,6 +1505,9 @@ export interface PurchaseReturn {
   /** ENTRY_ERROR (versehentlich erfasst, nichts erstattet) oder REVERSED (echte Rückgabe rückgängig); Beleg der Rückzahlung. */
   cancelKind?: 'ENTRY_ERROR' | 'REVERSED';
   refundRepaidReference?: string;
+  /** v0.8.124 — Weg und Kennung der Rückzahlung (eigene Buchung); ältere Stornos: leer (Weg = refundMethod). */
+  refundRepaidMethod?: 'cash' | 'bank' | 'benefit';
+  refundRepaidId?: string;
   notes?: string;
   lines: PurchaseReturnLine[];
   createdAt: string;

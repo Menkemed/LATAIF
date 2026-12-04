@@ -320,6 +320,15 @@ function seed() {
     insert(db, 'scrap_trade_payments', { id: 'pm-sgt-o', scrap_trade_id: 'pm-sgt', direction: 'OUT', method: 'cash', amount: 500, position: 0, created_at: now });
     insert(db, 'scrap_trade_payments', { id: 'pm-sgt-i', scrap_trade_id: 'pm-sgt', direction: 'IN', method: 'cash', amount: 900, position: 0, created_at: now });
     buche(db, branch_id, 'SCRAP_TRADE', 'pm-sgt', [['CASH', 'DEBIT', 400], ['REVENUE', 'CREDIT', 400]]);
+    // P — v0.8.124: interne Umbuchung 80 Kasse → Bank am 01.12. („Correct Transfer").
+    insert(db, 'bank_transfers', { id: 'pm-tf', branch_id, amount: 80, direction: 'CASH_TO_BANK', transfer_date: DAY, notes: 'PM Einzahlung', created_at: now });
+    buche(db, branch_id, 'BANK_TRANSFER', 'pm-tf', [['BANK', 'DEBIT', 80], ['CASH', 'CREDIT', 80]], ['INTERNAL', null]);
+    // Q — v0.8.124: stornierte Einkaufsrückgabe, Erstattung 45 per Bank erhalten, bar zurückgezahlt (eigene Rückzahlungsbuchung).
+    insert(db, 'purchase_returns', { id: 'pm-prr', branch_id, return_number: 'PRT-E2E-2', purchase_id: 'pm-pur', supplier_id: 'pm-sup', status: 'CANCELLED', total_amount: 45,
+      return_date: DAY, refund_amount: 45, refund_method: 'bank', cancel_kind: 'REVERSED', cancelled_at: T_PAY, refund_repaid_amount: 45, refund_repaid_reference: 'QUITT-E2E',
+      refund_repaid_method: 'cash', refund_repaid_id: 'pm-rpy', created_at: now });
+    buche(db, branch_id, 'PURCHASE_RETURN', 'pm-prr', [['BANK', 'DEBIT', 45], ['ACCOUNTS_PAYABLE', 'CREDIT', 45]], ['SUPPLIER', 'pm-sup']);
+    buche(db, branch_id, 'PURCHASE_RETURN_REPAYMENT', 'pm-rpy', [['ACCOUNTS_PAYABLE', 'DEBIT', 45], ['CASH', 'CREDIT', 45]], ['SUPPLIER', 'pm-sup']);
   } finally { db.close(); }
 }
 const saldo = (where, params = []) => r3(dbQ(BIZ_DB, `SELECT COALESCE(SUM(CASE direction WHEN 'DEBIT' THEN amount ELSE -amount END), 0) AS s FROM ledger_entries WHERE ${where}`, params)[0]?.s);
@@ -621,17 +630,107 @@ try {
       `N alter PC2 Altgold-Weg über „Save" ⇒ klares Nein, nichts gebucht (${String(alt).slice(0, 140)})`);
   }
 
+  // ── P v0.8.124 „Correct Transfer": PC2 Von korrigieren (Kasse → Benefit), Primary beide Konten (Bank → Kasse) ──
+  if (szene('P')) {
+    client = await lade(client, '/banking');
+    const c0 = await anzahl(client, OP);
+    const f = '[data-correct-transfer-form="pm-tf"]';
+    const r = [];
+    if (!(await warteBis(client, "document.querySelector('[data-correct-transfer=\"pm-tf\"]')", 40000))) r.push('KEIN-KNOPF');
+    r.push(await maus(client, '[data-correct-transfer="pm-tf"]'));
+    await waitFor(client, f, 10000);
+    // Von = Nach ⇒ gesperrt mit Hinweis.
+    r.push(await waehle(client, `${f} [data-correct-transfer-from]`, 'bank'));
+    r.push(await tippe(client, `${f} [data-correct-transfer-reason]`, 'cash was benefit'));
+    await sleep(200);
+    const gleichGesperrt = await client.ev(`return !!document.querySelector('${f} [data-correct-transfer-save]')?.disabled && document.querySelector('${f}').innerText.includes('different accounts');`);
+    r.push(await waehle(client, `${f} [data-correct-transfer-from]`, 'benefit'));
+    await sleep(200);
+    r.push(await maus(client, `${f} [data-correct-transfer-save]`));
+    if (!(await warteBis(client, `!document.querySelector('${f}')`, 45000))) r.push('FORMULAR-BLEIBT');
+    const schlecht = r.filter((x) => x !== 'OK');
+    ok(gleichGesperrt, 'P PC2 Von = Nach: Speichern gesperrt mit Hinweis');
+    ok(schlecht.length === 0, `P PC2 „Correct Transfer" Kasse → Benefit (${schlecht.join(',') || 'OK'})`);
+    await dateiBis(() => wert('SELECT direction AS v FROM bank_transfers WHERE id = ?', ['pm-tf']) === 'BENEFIT_TO_BANK', 30000);
+    ok(netto('CASH', 'BANK_TRANSFER', 'pm-tf') === 0 && netto('BENEFIT', 'BANK_TRANSFER', 'pm-tf', DAY) === -80 && netto('BANK', 'BANK_TRANSFER', 'pm-tf', DAY) === 80
+      && S(tage('BANK_TRANSFER', 'pm-tf')) === S([DAY]) && ausgeglichen(), 'P Kasse 0, Benefit −80, Bank +80 — alles am 01.12., ausgeglichen');
+    ok(r3(wert('SELECT amount AS v FROM bank_transfers WHERE id = ?', ['pm-tf'])) === 80 && wert('SELECT transfer_date AS v FROM bank_transfers WHERE id = ?', ['pm-tf']) === DAY
+      && wert('SELECT notes AS v FROM bank_transfers WHERE id = ?', ['pm-tf']) === 'PM Einzahlung', 'P Betrag, Tag, Notiz und Kennung unverändert');
+    ok(zahl("SELECT COUNT(*) AS n FROM audit_log WHERE entity_id = 'pm-tf' AND field_name = 'direction' AND new_value LIKE '%cash was benefit%'") === 1, 'P Audit mit Grund');
+    ok((await anzahl(client, OP)) === c0 + 1 && (await treffer(client)).length === 0, 'P PC2 genau EIN payments.change_method, keine lokale Datenbank');
+    // Primary: beide Konten zugleich.
+    await gehFrisch(primary, '/banking');
+    const q = [];
+    if (!(await warteBis(primary, "document.querySelector('[data-correct-transfer=\"pm-tf\"]')", 40000))) q.push('KEIN-KNOPF');
+    q.push(await maus(primary, '[data-correct-transfer="pm-tf"]'));
+    await waitFor(primary, f, 10000);
+    q.push(await waehle(primary, `${f} [data-correct-transfer-from]`, 'bank'));
+    q.push(await waehle(primary, `${f} [data-correct-transfer-to]`, 'cash'));
+    q.push(await tippe(primary, `${f} [data-correct-transfer-reason]`, 'was a withdrawal'));
+    await sleep(200);
+    q.push(await maus(primary, `${f} [data-correct-transfer-save]`));
+    if (!(await warteBis(primary, `!document.querySelector('${f}')`, 45000))) q.push('FORMULAR-BLEIBT');
+    const sq = q.filter((x) => x !== 'OK');
+    ok(sq.length === 0, `P Primary „Correct Transfer" Bank → Kasse (${sq.join(',') || 'OK'})`);
+    await dateiBis(() => wert('SELECT direction AS v FROM bank_transfers WHERE id = ?', ['pm-tf']) === 'BANK_TO_CASH', 30000);
+    ok(netto('BENEFIT', 'BANK_TRANSFER', 'pm-tf') === 0 && netto('BANK', 'BANK_TRANSFER', 'pm-tf', DAY) === -80 && netto('CASH', 'BANK_TRANSFER', 'pm-tf', DAY) === 80
+      && S(tage('BANK_TRANSFER', 'pm-tf')) === S([DAY]) && ausgeglichen(), 'P Benefit 0, Bank −80, Kasse +80 — beide Konten am 01.12.');
+    ok(zahl("SELECT COUNT(*) AS n FROM ledger_entries e1 WHERE source_module = 'BANK_TRANSFER' AND source_id = 'pm-tf' AND reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)") === 2,
+      'P genau zwei wirksame Zeilen (kein Geld doppelt)');
+    await foto(primary, 'p-correct-transfer', '[data-banking-transfer="pm-tf"]');
+  }
+
+  // ── Q v0.8.124 PC2: Rückzahlung an den Lieferanten (stornierte Rückgabe) in Banking, Kasse → Bank ──
+  if (szene('Q')) {
+    client = await lade(client, '/banking');
+    const c0 = await anzahl(client, OP);
+    const apQ = saldo("account = 'ACCOUNTS_PAYABLE' AND counterparty_id = 'pm-sup'");
+    const r = await wegAendern(client, 'pm-rpy', 'bank', 'repaid by bank transfer');
+    ok(r === 'OK', `Q PC2 Banking „Change method" Rückzahlung Kasse → Bank (${r})`);
+    await dateiBis(() => wert('SELECT refund_repaid_method AS v FROM purchase_returns WHERE id = ?', ['pm-prr']) === 'bank', 30000);
+    ok(netto('CASH', 'PURCHASE_RETURN_REPAYMENT', 'pm-rpy') === 0 && netto('BANK', 'PURCHASE_RETURN_REPAYMENT', 'pm-rpy', DAY) === -45
+      && netto('BANK', 'PURCHASE_RETURN', 'pm-prr') === 45 && wert('SELECT refund_method AS v FROM purchase_returns WHERE id = ?', ['pm-prr']) === 'bank'
+      && S(tage('PURCHASE_RETURN_REPAYMENT', 'pm-rpy')) === S([DAY]) && ausgeglichen(), 'Q Kasse 0, Bank −45 am Tag der Rückzahlung; ursprüngliche Erstattung (Bank +45) unberührt');
+    ok(saldo("account = 'ACCOUNTS_PAYABLE' AND counterparty_id = 'pm-sup'") === apQ, 'Q Lieferantenschuld unverändert');
+    ok((await anzahl(client, OP)) === c0 + 1 && (await treffer(client)).length === 0, 'Q PC2 genau EIN payments.change_method, keine lokale Datenbank');
+  }
+
+  // ── R v0.8.124 Primary: „Cancel return" — Rückzahlungsweg wählbar, vorausgewählt der Erstattungsweg (nur ansehen, nicht speichern) ──
+  if (szene('R')) {
+    await gehFrisch(primary, '/purchases/pm-pur');
+    const r = [];
+    if (!(await warteBis(primary, "document.querySelector('[data-purchase-return-cancel=\"pm-prt\"]')", 40000))) r.push('KEIN-KNOPF');
+    r.push(await maus(primary, '[data-purchase-return-cancel="pm-prt"]'));
+    await waitFor(primary, '[data-purchase-return-cancel-kind="reversed"]', 10000);
+    r.push(await maus(primary, '[data-purchase-return-cancel-kind="reversed"]'));
+    await waitFor(primary, '[data-purchase-return-cancel-repaid]', 10000);
+    const ohne = await primary.ev("return !document.querySelector('[data-purchase-return-cancel-method]');");
+    r.push(await maus(primary, '[data-purchase-return-cancel-repaid]'));
+    await waitFor(primary, '[data-purchase-return-cancel-method]', 10000);
+    const weg = wert('SELECT refund_method AS v FROM purchase_returns WHERE id = ?', ['pm-prt']);
+    const sel = JSON.parse(await primary.ev("const s = document.querySelector('[data-purchase-return-cancel-method]'); return JSON.stringify({ v: s.value, o: [...s.options].map((x) => x.value) });"));
+    r.push(await waehle(primary, '[data-purchase-return-cancel-method]', 'benefit'));
+    const gewaehlt = await primary.ev("return document.querySelector('[data-purchase-return-cancel-method]').value;");
+    await foto(primary, 'r-cancel-return-method', '[data-purchase-return-cancel-method]');
+    await mausText(primary, 'Close');
+    const schlecht = r.filter((x) => x !== 'OK');
+    ok(schlecht.length === 0 && ohne && sel.v === weg && S(sel.o) === S(['cash', 'bank', 'benefit']) && gewaehlt === 'benefit',
+      `R Primary Weg erst nach „repaid", vorausgewählt der Erstattungsweg ${weg}, frei wählbar (${schlecht.join(',') || S(sel)})`);
+    ok(wert('SELECT status AS v FROM purchase_returns WHERE id = ?', ['pm-prt']) === 'COMPLETED', 'R nichts gespeichert (nur angesehen)');
+  }
+
   // ── F Sync: jede neue Buchung und jede geänderte Zeile liegt beim Sync-Server ──
   {
     await syncRuhe();
-    const neu = dbQ(BIZ_DB, `SELECT id FROM ledger_entries WHERE created_at > ? AND source_id IN ('pm-pur-pay','pm-inv-pay','pm-fee','pm-exp-pay','pm-rep-pay','pm-rfee','pm-ord-pay','pm-dp','pm-tax','pm-prt','pm-cpo','refund:pm-ordc','pm-cn')`, [SEED_AT]).map((x) => x.id);
+    const neu = dbQ(BIZ_DB, `SELECT id FROM ledger_entries WHERE created_at > ? AND source_id IN ('pm-pur-pay','pm-inv-pay','pm-fee','pm-exp-pay','pm-rep-pay','pm-rfee','pm-ord-pay','pm-dp','pm-tax','pm-prt','pm-cpo','refund:pm-ordc','pm-cn','pm-tf','pm-rpy')`, [SEED_AT]).map((x) => x.id);
     const fehlt = neu.filter((id) => serverHat('ledger_entries', id) === 0);
     ok(neu.length >= 20 && fehlt.length === 0, `F alle ${neu.length} neuen Buchungen (Gegen- und Neubuchungen) beim Sync-Server (fehlt: ${fehlt.length})`);
     ok(serverHat('purchase_payments', 'pm-pur-pay', '%cash%') > 0 && serverHat('payments', 'pm-inv-pay', '%cash%') > 0 && serverHat('expense_payments', 'pm-exp-pay', '%cash%') > 0
       && serverHat('repairs', 'pm-rep', '%bank%') > 0 && serverHat('order_payments', 'pm-ord-pay', '%benefit%') > 0 && serverHat('expenses', 'pm-fee', '%CANCELLED%') > 0
       && (!szene('G') || serverHat('debt_payments', 'pm-dp', '%cash%') > 0)
       && (!szene('J') || serverHat('purchase_returns', 'pm-prt', '%cash%') > 0) && (!szene('K') || serverHat('consignments', 'pm-con', '%bank_transfer%') > 0)
-      && (!szene('M') || (serverHat('sales_returns', 'pm-sr', '%cash%') > 0 && serverHat('credit_notes', 'pm-cn', '%cash%') > 0)),
+      && (!szene('M') || (serverHat('sales_returns', 'pm-sr', '%cash%') > 0 && serverHat('credit_notes', 'pm-cn', '%cash%') > 0))
+      && (!szene('P') || serverHat('bank_transfers', 'pm-tf', '%BANK_TO_CASH%') > 0) && (!szene('Q') || serverHat('purchase_returns', 'pm-prr', '%bank%') > 0),
       'F geänderte Zahlungszeilen und stornierte Gebühr beim Sync-Server');
     ok(ausgeglichen(), 'F Hauptbuch ausgeglichen');
   }

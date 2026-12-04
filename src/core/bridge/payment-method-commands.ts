@@ -40,7 +40,7 @@ const BRANDS = ['normal', 'amex', 'debit'] as const;
 export function parseChangePaymentMethod(raw: unknown): PaymentMethodChangeRequest {
   if (!isPlain(raw)) throw new PaymentMethodPayloadError('payload must be an object');
   for (const k of Object.keys(raw)) {
-    if (!['kind', 'paymentId', 'newMethod', 'cardBrand', 'reason', 'expectedRevision', 'expectedMethod'].includes(k)) {
+    if (!['kind', 'paymentId', 'newMethod', 'cardBrand', 'reason', 'expectedRevision', 'expectedMethod', 'newFromMethod'].includes(k)) {
       throw new PaymentMethodPayloadError(`unknown field: ${k}`);
     }
   }
@@ -68,6 +68,15 @@ export function parseChangePaymentMethod(raw: unknown): PaymentMethodChangeReque
     && (typeof raw.expectedMethod !== 'string' || !raw.expectedMethod.trim() || raw.expectedMethod.length > 40)) {
     throw new PaymentMethodPayloadError('expectedMethod must be the method you saw');
   }
+  // v0.8.124 — „Correct Transfer“: Von (`newFromMethod`) und Nach (`newMethod`), nur Kasse/Bank/Benefit; sonst kein Von.
+  if (raw.kind === 'bank_transfer') {
+    const cbb = ['cash', 'bank', 'benefit'];
+    if (!cbb.includes(raw.newFromMethod as string) || !cbb.includes(raw.newMethod as string)) {
+      throw new PaymentMethodPayloadError('an internal transfer needs newFromMethod and newMethod (cash, bank or benefit)');
+    }
+  } else if (raw.newFromMethod !== undefined) {
+    throw new PaymentMethodPayloadError('newFromMethod only goes with bank_transfer');
+  }
   // Vom zweiten Rechner ist die gesehene Fassung Pflicht — bei einem Beleg ohne Fassungsspalte der gesehene Weg.
   const kind = raw.kind as PaymentKind;
   if (KIND_HAS_REVISION[kind] && typeof raw.expectedRevision !== 'number') {
@@ -84,6 +93,7 @@ export function parseChangePaymentMethod(raw: unknown): PaymentMethodChangeReque
     reason: raw.reason,
     ...(typeof raw.expectedRevision === 'number' ? { expectedRevision: raw.expectedRevision } : {}),
     ...(typeof raw.expectedMethod === 'string' ? { expectedMethod: raw.expectedMethod.trim() } : {}),
+    ...(raw.kind === 'bank_transfer' ? { newFromMethod: raw.newFromMethod as MoneyMethod } : {}),
   };
 }
 

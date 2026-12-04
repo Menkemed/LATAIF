@@ -79,7 +79,19 @@ Stornierte Rechnungen (Referenz PINV-2026-000058, 190 BHD):
 `deleteInvoice` (nur am Primary) löscht **nur einen Entwurf**:
 - ohne Zahlung (`payments`)
 - ohne Buchung (`ledger_entries` der Rechnung oder ihrer Zahlungen)
-- ohne Agentenverknüpfung (`agent_transfers.invoice_id`)
+- ohne **jede** Belegverknüpfung (`INVOICE_DELETE_LINKS` in `invoiceStore.ts`, Abschluss 04.12.):
+  - Agent: `agent_transfers`, `agent_transfer_collection`
+  - Reparatur, Kommission
+  - Retoure (nicht abgelehnt), Gutschrift (nicht storniert), Kundenerstattung
+  - Auftragsanzahlung (`order_deposit_applications`)
+  - Partnerbewegung, Goldverbindlichkeit, Einstandskorrektur
+  - Bearbeitungsverlauf (`invoice_edits`)
+  - nicht stornierte Ausgabe (Kartengebühr)
+
+  Jede Prüfabfrage läuft im Test gegen das echte Schema; eine fehlende Tabelle würde den Test brechen, statt still durchzulassen.
+- Auftrag und Angebot sperren nicht: Sie werden entkoppelt und sind danach wieder offen. Das Angebot geht wie beim Storno auf `sent` zurück; vorher blieb beim Löschen ein Verweis auf die gelöschte Rechnung stehen.
+
+Alte PC2-Fernbefehle: Es gibt keinen. `invoices.delete` steht in `C3G_PRIMARY_ONLY` und nicht in `ALLOWED_MUTATIONS`. Ein PC2, auch v0.8.101, kann nicht fern löschen (Test).
 
 Die bestehenden Sperren bleiben: Kommission, VAT-Quartal, Verrechnung, Storno, Retoure/Gutschrift.
 
@@ -161,4 +173,9 @@ Referenz TRF-30 nach der Änderung:
   - return-cancel-status
   - invoice-a5 (Titel nach Zahlung)
   - invoice-list-order (Pin)
-- E2E `invoice-list-order-pc2` auf die neuen Filter umgestellt; nicht gelaufen (kein Build in diesem Schritt).
+- Löschsperre aller Verknüpfungen, Angebot entkoppelt, kein Fernbefehl: `test/hardening/post-0858-guards.test.ts` (65/0).
+- E2E `invoice-list-order-pc2`: Filter über den eindeutigen Schlüssel `[data-invoice-filter="PAID"]` (ein Text „Paid“ träfe auch „Unpaid“/„Partially Paid“).
+- Vorbestehende Baseline-Fehler (scheitern auch auf v0.8.123 / `fabfd6c3`, unverändert dokumentiert):
+  - `opening-balances-bundle` N1
+  - `initial-qty-correction` E3
+  - zusätzlich festgestellt: `m6b3a/manifest-drift` „non-literal trackChange“ wegen `payment-method-change.ts` (seit v0.8.123)

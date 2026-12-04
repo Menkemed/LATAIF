@@ -436,6 +436,35 @@ const lotRem = (db: Db, lot: string): number => n(db, 'SELECT qty_remaining FROM
   const nrNach = s(db, 'SELECT invoice_number FROM invoices WHERE id = ?', [invNach]);
   ok(!!nrD && !!nrNach && nrNach !== nrD && n(db, 'SELECT COUNT(*) FROM invoices WHERE invoice_number = ?', [nrD]) === 0,
     `7 Nummer des gelöschten Entwurfs wird nicht wiederverwendet (${nrD} → neu ${nrNach})`);
+  const src = readFileSync(resolvePath(repo, 'src/stores/invoiceStore.ts'), 'utf8');
+  // v0.8.124 — JEDE Belegverknüpfung sperrt (nicht nur der Agent); jede Prüfabfrage läuft auf dem echten Schema (keine stille Lücke).
+  const links = (src as string).match(/const INVOICE_DELETE_LINKS[\s\S]*?\n\];/)?.[0] ?? '';
+  const sqls = [...links.matchAll(/\[(?:'(SELECT COUNT\(\*\) AS c FROM [^']+)'|"(SELECT COUNT\(\*\) AS c FROM [^"]+)")/g)].map((m) => m[1] ?? m[2]);
+  let kaputt = '';
+  for (const q of sqls) { try { db.exec(q, ['x']); } catch (e) { kaputt += q + ' → ' + (e as Error).message + '; '; } }
+  ok(sqls.length >= 13 && kaputt === '' && ['repairs', 'consignments', 'agent_transfers', 'sales_returns', 'credit_notes', 'order_deposit_applications', 'customer_credit_refunds', 'item_partner_movements', 'gold_payable_settlements', 'cost_corrections', 'invoice_edits', 'expenses'].every((t) => links.includes(' FROM ' + t + ' ')),
+    `7 Löschsperre: ${sqls.length} Verknüpfungen, alle Abfragen gültig ${kaputt}`);
+  const invL = rechnung('p7', 'cust-1', 0);
+  db.run("DELETE FROM ledger_entries WHERE source_id = ?", [invL]);
+  db.run("UPDATE invoices SET status = 'DRAFT' WHERE id = ?", [invL]);
+  db.run(`INSERT INTO repairs (id, branch_id, repair_number, customer_id, issue_description, received_at, status, internal_cost, invoice_id, created_at, updated_at)
+    VALUES ('rep-del', 'branch-main', 'REP-DEL', 'cust-1', 'Band', '2026-12-01', 'received', 0, ?, '2026-12-01', '2026-12-01')`, [invL]); reload();
+  const vorL = zustand(db);
+  const mL = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(invL)));
+  ok(/linked to a repair/.test(mL) && zustand(db) === vorL && n(db, 'SELECT COUNT(*) FROM invoices WHERE id = ?', [invL]) === 1, `7 Entwurf mit Reparatur: Löschen abgelehnt (${mL.slice(0, 60)})`);
+  // Angebot: wird beim Löschen entkoppelt (zurück auf 'sent'), kein Verweis auf die gelöschte Rechnung.
+  const invO = rechnung('p7', 'cust-1', 0);
+  db.run("DELETE FROM ledger_entries WHERE source_id = ?", [invO]);
+  db.run("UPDATE invoices SET status = 'DRAFT' WHERE id = ?", [invO]);
+  db.run(`INSERT INTO offers (id, branch_id, offer_number, customer_id, status, invoice_id, created_at, updated_at)
+    VALUES ('off-del', 'branch-main', 'OFF-DEL', 'cust-1', 'accepted', ?, '2026-12-01', '2026-12-01')`, [invO]); reload();
+  const mO = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(invO)));
+  ok(mO === '' && n(db, 'SELECT COUNT(*) FROM invoices WHERE id = ?', [invO]) === 0
+    && s(db, "SELECT COALESCE(invoice_id, '') || '|' || status FROM offers WHERE id = 'off-del'") === '|sent', `7 Entwurf aus Angebot: gelöscht, Angebot entkoppelt (${mO})`);
+  // Alte PC2-Fernbefehle: Löschen gibt es fern nicht (Primary-only-Liste, nicht freigegeben).
+  const reg = readFileSync(resolvePath(repo, 'src/core/bridge/command-registry.ts'), 'utf8');
+  const fin = readFileSync(resolvePath(repo, 'src/core/bridge/financial-commands.ts'), 'utf8');
+  ok(!/'invoices\.delete'/.test(reg) && /C3G_PRIMARY_ONLY = \[[\s\S]*?'invoices\.delete'/.test(fin), '7 invoices.delete ist kein Fernbefehl (auch nicht für einen alten PC2)');
 }
 
 // ══ 8 — cancelReturnInHouse: Stück schon wieder verkauft ════════════════════════
