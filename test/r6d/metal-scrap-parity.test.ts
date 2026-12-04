@@ -583,7 +583,7 @@ marker('CENTRAL_UI_R6D_SCRAP_CREATE_PROVED');
 {
   const EDIT = TRADE({
     lines: [{ weightGrams: 9, karat: '22K', purchasePrice: 110, salePrice: 150 }],
-    paymentsOut: [{ method: 'cash', amount: 110 }], paymentsIn: [{ method: 'benefit', amount: 150 }], notes: 'edited',
+    paymentsOut: [{ method: 'cash', amount: 110 }], paymentsIn: [{ method: 'bank', amount: 150 }], notes: 'edited',
   });
   const db = freshDb();
   const c = await fern(() => mc.runScrapCreate(deps(db), identity(nextId(), 'scrap_trades.create'), actions.scrapCreateBody(TRADE())));
@@ -594,7 +594,7 @@ marker('CENTRAL_UI_R6D_SCRAP_CREATE_PROVED');
     && n(db, 'SELECT COUNT(*) FROM scrap_trade_lines WHERE scrap_trade_id = ?', [tid]) === 1, `UPDATE Fassung hoch, Zeilen ersetzt (${S(u.value)})`);
   ok(scrap.allUnreversedTransactionsFor(tid).length === 1 && n(db, 'SELECT COUNT(*) FROM ledger_entries WHERE reverses_entry_id IS NOT NULL') === 4,
     'UPDATE die alte Buchung ist vollständig umgekehrt, genau eine offene neue');
-  ok(net(db, 'CASH', 'SCRAP_TRADE') === -110000 && net(db, 'BENEFIT', 'SCRAP_TRADE') === 150000 && net(db, 'BANK', 'SCRAP_TRADE') === 0 && net(db, 'REVENUE', 'SCRAP_TRADE') === -40000 && balanced(db),
+  ok(net(db, 'CASH', 'SCRAP_TRADE') === -110000 && net(db, 'BANK', 'SCRAP_TRADE') === 150000 && net(db, 'BENEFIT', 'SCRAP_TRADE') === 0 && net(db, 'REVENUE', 'SCRAP_TRADE') === -40000 && balanced(db),
     'LEDGER netto genau die neuen Beträge, jede Transaktion ausgeglichen');
   const ledgerN = n(db, 'SELECT COUNT(*) FROM ledger_entries');
   const rep = await fern(() => mc.runScrapUpdate(deps(db), identity(idU, 'scrap_trades.update'), actions.scrapUpdateBody(tid, 1, EDIT)));

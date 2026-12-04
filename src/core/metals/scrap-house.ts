@@ -313,6 +313,29 @@ function liveTrade(tradeId: string, branchId: string): { status: string; version
   return { status: String(r.status ?? 'completed'), version: Number(r.version ?? 1) };
 }
 
+/**
+ * v0.8.123 — der Weg einer GEBUCHTEN Teilzahlung wechselt nur über „Change method" (Originaltag, Grund, Audit). „Save
+ * Changes" buchte ihn vorher heute gegen und am Handelstag neu, ohne Grund. Verglichen wird je Richtung und Position;
+ * Teilzahlungen hinzufügen, entfernen oder im Betrag ändern bleibt wie bisher.
+ */
+export const SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD = 'SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD';
+export function scrapMethodChangeIssue(tradeId: string, input: Pick<ScrapTradeInput, 'paymentsOut' | 'paymentsIn'>): string | null {
+  const live = query(
+    `SELECT 1 FROM ledger_entries e1 WHERE source_module = 'SCRAP_TRADE' AND source_id = ? AND reverses_entry_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id) LIMIT 1`, [tradeId]).length > 0;
+  if (!live) return null;
+  const alt = query('SELECT direction, method, position FROM scrap_trade_payments WHERE scrap_trade_id = ? ORDER BY position', [tradeId]);
+  for (const [dir, neu] of [['OUT', input.paymentsOut], ['IN', input.paymentsIn]] as const) {
+    const vorher = alt.filter((p) => String(p.direction) === dir);
+    for (let i = 0; i < Math.min(vorher.length, neu.length); i++) {
+      if (String(vorher[i].method ?? '') !== String(neu[i].method ?? '')) {
+        return 'The payments of this trade are already booked — change a payment method with „Change method" in Banking (correction on the original day, reason required). Nothing was changed.';
+      }
+    }
+  }
+  return null;
+}
+
 /** Die gesehene Fassung gegen die Zeile selbst — innerhalb der Transaktion. */
 function assertVersion(seen: number, now: number): void {
   if (seen !== now) {
@@ -382,6 +405,8 @@ export function updateScrapTradeInHouse(tradeId: string, expectedVersion: number
   assertVersion(expectedVersion, live.version);
   const input = normaliseScrapInput(raw);
   assertLinks(input, branchId);
+  const wegIssue = scrapMethodChangeIssue(tradeId, input);
+  if (wegIssue) throw new ScrapRejected(SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD, wegIssue);
   const agg = computeAggregates(input.lines);
   const now = new Date().toISOString();
   const db = getDatabase();

@@ -294,6 +294,32 @@ function seed() {
     // H — v0.8.123: Steuerzahlung 20 für 2026 Q3 (bezahlt am 01.12., Q4 bleibt offen — sonst sperrt die VAT-Sperre alles im Dezember).
     insert(db, 'tax_payments', { id: 'pm-tax', branch_id, year: 2026, quarter: 3, amount: 20, source: 'bank', paid_at: T_PAY, created_at: now });
     buche(db, branch_id, 'TAX_PAYMENT', 'pm-tax', [['TAX_PAID', 'DEBIT', 20], ['BANK', 'CREDIT', 20]]);
+    // J — v0.8.123 (2): Einkaufsrückgabe, Erstattung 30 per Bank.
+    insert(db, 'purchase_returns', { id: 'pm-prt', branch_id, return_number: 'PRT-E2E-1', purchase_id: 'pm-pur', supplier_id: 'pm-sup', status: 'COMPLETED', total_amount: 30,
+      return_date: DAY, refund_amount: 30, refund_method: 'bank', created_at: now });
+    buche(db, branch_id, 'PURCHASE_RETURN', 'pm-prt', [['BANK', 'DEBIT', 30], ['INVENTORY', 'CREDIT', 30]], ['SUPPLIER', 'pm-sup']);
+    // K — Kommission: „Pay Out Consignor" 340 in Cash.
+    db.exec('PRAGMA foreign_keys = OFF');
+    insert(db, 'consignments', { id: 'pm-con', branch_id, consignment_number: 'CON-E2E-1', consignor_id: 'pm-kunde', product_id: 'pm-con-ware', agreed_price: 400, commission_rate: 15,
+      payout_amount: 340, payout_status: 'paid', payout_method: 'cash', payout_date: DAY, status: 'paid_out', agreement_date: DAY, created_at: now, updated_at: now });
+    buche(db, branch_id, 'CONSIGNMENT_PAYOUT', 'pm-cpo', [['EXPENSES_OPERATING', 'DEBIT', 340], ['CASH', 'CREDIT', 340]], ['CUSTOMER', 'pm-kunde']);
+    db.prepare(`UPDATE ledger_entries SET metadata_json = '{"consignmentId":"pm-con","kind":"consignor_payout","method":"cash"}' WHERE source_module = 'CONSIGNMENT_PAYOUT' AND source_id = 'pm-cpo'`).run();
+    // L — Auftrag storniert, Erstattung 60 per Bank.
+    insert(db, 'orders', { id: 'pm-ordc', branch_id, order_number: 'ORD-E2E-C', customer_id: 'pm-kunde', requested_brand: 'Rolex', requested_model: 'GMT', status: 'cancelled', agreed_price: 500, created_at: now, updated_at: now });
+    buche(db, branch_id, 'ORDER_CANCEL', 'refund:pm-ordc', [['CUSTOMER_DEPOSITS', 'DEBIT', 60], ['BANK', 'CREDIT', 60]], ['CUSTOMER', 'pm-kunde']);
+    // M — Verkaufsrückgabe, Erstattung 25 per Bank (Gutschrift).
+    insert(db, 'sales_returns', { id: 'pm-sr', branch_id, return_number: 'RET-E2E-1', invoice_id: 'pm-inv', customer_id: 'pm-kunde', status: 'COMPLETED', total_amount: 25,
+      return_date: DAY, refund_amount: 25, refund_paid_amount: 25, refund_method: 'bank', created_at: now });
+    insert(db, 'credit_notes', { id: 'pm-cn', branch_id, credit_note_number: 'CN-E2E-1', invoice_id: 'pm-inv', sales_return_id: 'pm-sr', customer_id: 'pm-kunde', issued_at: T_PAY,
+      total_amount: 25, vat_amount: 0, cash_refund_amount: 25, receivable_cancel_amount: 0, refund_method: 'bank', status: 'ISSUED', created_at: now });
+    buche(db, branch_id, 'CREDIT_NOTE', 'pm-cn', [['REVENUE', 'DEBIT', 25], ['BANK', 'CREDIT', 25]], ['CUSTOMER', 'pm-kunde']);
+    // N — Altgold, gebucht: Ankauf 500 Cash, Verkauf 900 Cash.
+    insert(db, 'scrap_trades', { id: 'pm-sgt', branch_id, trade_number: 'SGT-E2E-1', seller_name: 'V', buyer_name: 'K', weight_grams: 10, karat: '21K', purchase_price: 500, sale_price: 900,
+      profit: 400, trade_date: DAY, status: 'completed', version: 1, created_at: now, updated_at: now });
+    insert(db, 'scrap_trade_lines', { id: 'pm-sgt-l', scrap_trade_id: 'pm-sgt', weight_grams: 10, karat: '21K', purchase_price: 500, sale_price: 900, profit: 400, position: 0, created_at: now });
+    insert(db, 'scrap_trade_payments', { id: 'pm-sgt-o', scrap_trade_id: 'pm-sgt', direction: 'OUT', method: 'cash', amount: 500, position: 0, created_at: now });
+    insert(db, 'scrap_trade_payments', { id: 'pm-sgt-i', scrap_trade_id: 'pm-sgt', direction: 'IN', method: 'cash', amount: 900, position: 0, created_at: now });
+    buche(db, branch_id, 'SCRAP_TRADE', 'pm-sgt', [['CASH', 'DEBIT', 400], ['REVENUE', 'CREDIT', 400]]);
   } finally { db.close(); }
 }
 const saldo = (where, params = []) => r3(dbQ(BIZ_DB, `SELECT COALESCE(SUM(CASE direction WHEN 'DEBIT' THEN amount ELSE -amount END), 0) AS s FROM ledger_entries WHERE ${where}`, params)[0]?.s);
@@ -542,15 +568,70 @@ try {
       `I alter PC2 (Weg über „Save") ⇒ klares Nein, nichts gebucht (${String(alt).slice(0, 140)})`);
   }
 
+  // ── J PC2: Einkaufsrückgabe-Erstattung in Banking, Bank → Cash ──
+  if (szene('J')) {
+    client = await lade(client, '/banking');
+    const c0 = await anzahl(client, OP);
+    const r = await wegAendern(client, 'pm-prt', 'cash', 'supplier refunded in cash');
+    ok(r === 'OK', `J PC2 Banking „Change method" Einkaufsrückgabe Bank → Cash (${r})`);
+    await dateiBis(() => wert('SELECT refund_method AS v FROM purchase_returns WHERE id = ?', ['pm-prt']) === 'cash', 30000);
+    ok(netto('BANK', 'PURCHASE_RETURN', 'pm-prt') === 0 && netto('CASH', 'PURCHASE_RETURN', 'pm-prt', DAY) === 30 && netto('INVENTORY', 'PURCHASE_RETURN', 'pm-prt') === -30
+      && S(tage('PURCHASE_RETURN', 'pm-prt')) === S([DAY]) && ausgeglichen(), 'J Bank 0, Cash +30 am 01.12., Lager unverändert');
+    ok((await anzahl(client, OP)) === c0 + 1 && (await treffer(client)).length === 0, 'J PC2 genau EIN payments.change_method, keine lokale Datenbank');
+  }
+
+  // ── K Primary: Kommissionsauszahlung in Banking, Cash → Bank (nur der Weg) ──
+  if (szene('K')) {
+    await gehFrisch(primary, '/banking');
+    const r = await wegAendern(primary, 'pm-cpo', 'bank', 'consignor was paid by bank transfer');
+    ok(r === 'OK', `K Primary „Change method" Kommissionsauszahlung Cash → Bank (${r})`);
+    await dateiBis(() => wert('SELECT payout_method AS v FROM consignments WHERE id = ?', ['pm-con']) === 'bank_transfer', 30000);
+    ok(netto('CASH', 'CONSIGNMENT_PAYOUT', 'pm-cpo') === 0 && netto('BANK', 'CONSIGNMENT_PAYOUT', 'pm-cpo', DAY) === -340
+      && netto('EXPENSES_OPERATING', 'CONSIGNMENT_PAYOUT', 'pm-cpo') === 340 && S(tage('CONSIGNMENT_PAYOUT', 'pm-cpo')) === S([DAY]) && ausgeglichen(), 'K Cash 0, Bank −340 am 01.12., Aufwand unverändert');
+    ok(wert("SELECT status || '/' || payout_status || '/' || payout_amount AS v FROM consignments WHERE id = ?", ['pm-con']) === 'paid_out/paid/340.0', 'K Status und Betrag der Kommission unverändert');
+  }
+
+  // ── L Primary: Auftragsstorno-Erstattung in Banking, Bank → Benefit ──
+  if (szene('L')) {
+    await gehFrisch(primary, '/banking');
+    const r = await wegAendern(primary, 'pm-ordc', 'benefit', 'refund went out via benefit');
+    ok(r === 'OK', `L Primary „Change method" Auftragsstorno-Erstattung Bank → Benefit (${r})`);
+    await dateiBis(() => netto('BENEFIT', 'ORDER_CANCEL', 'refund:pm-ordc', DAY) === -60, 30000);
+    ok(netto('BANK', 'ORDER_CANCEL', 'refund:pm-ordc') === 0 && netto('CUSTOMER_DEPOSITS', 'ORDER_CANCEL', 'refund:pm-ordc') === 60
+      && S(tage('ORDER_CANCEL', 'refund:pm-ordc')) === S([DAY]) && ausgeglichen(), 'L Bank 0, Benefit −60 am 01.12., Anzahlungskonto unverändert');
+  }
+
+  // ── M PC2: Verkaufsrückgabe-Erstattung in Banking, Bank → Cash ──
+  if (szene('M')) {
+    client = await lade(client, '/banking');
+    const r = await wegAendern(client, 'pm-sr', 'cash', 'customer got the refund in cash');
+    ok(r === 'OK', `M PC2 Banking „Change method" Verkaufsrückgabe Bank → Cash (${r})`);
+    await dateiBis(() => wert('SELECT refund_method AS v FROM sales_returns WHERE id = ?', ['pm-sr']) === 'cash', 30000);
+    ok(netto('BANK', 'CREDIT_NOTE', 'pm-cn') === 0 && netto('CASH', 'CREDIT_NOTE', 'pm-cn', DAY) === -25 && wert('SELECT refund_method AS v FROM credit_notes WHERE id = ?', ['pm-cn']) === 'cash'
+      && S(tage('CREDIT_NOTE', 'pm-cn')) === S([DAY]) && ausgeglichen(), 'M Bank 0, Cash −25 am 01.12., Gutschrift trägt den Weg');
+  }
+
+  // ── N Altgold: alter PC2 ändert den Weg einer gebuchten Teilzahlung über „Save" ⇒ Nein ──
+  if (szene('N')) {
+    const l0 = zahl("SELECT COUNT(*) AS n FROM ledger_entries WHERE source_module = 'SCRAP_TRADE'");
+    const alt = await altPc2(client, 'scrap_trades.update', { tradeId: 'pm-sgt', expectedVersion: 1, sellerName: 'V', buyerName: 'K', tradeDate: DAY,
+      lines: [{ weightGrams: 10, karat: '21K', purchasePrice: 500, salePrice: 900 }], paymentsOut: [{ method: 'bank', amount: 500 }], paymentsIn: [{ method: 'cash', amount: 900 }] });
+    ok(/SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD/.test(alt) && wert('SELECT method AS v FROM scrap_trade_payments WHERE id = ?', ['pm-sgt-o']) === 'cash'
+      && zahl("SELECT COUNT(*) AS n FROM ledger_entries WHERE source_module = 'SCRAP_TRADE'") === l0 && Number(wert('SELECT version AS v FROM scrap_trades WHERE id = ?', ['pm-sgt'])) === 1,
+      `N alter PC2 Altgold-Weg über „Save" ⇒ klares Nein, nichts gebucht (${String(alt).slice(0, 140)})`);
+  }
+
   // ── F Sync: jede neue Buchung und jede geänderte Zeile liegt beim Sync-Server ──
   {
     await syncRuhe();
-    const neu = dbQ(BIZ_DB, `SELECT id FROM ledger_entries WHERE created_at > ? AND source_id IN ('pm-pur-pay','pm-inv-pay','pm-fee','pm-exp-pay','pm-rep-pay','pm-rfee','pm-ord-pay','pm-dp','pm-tax')`, [SEED_AT]).map((x) => x.id);
+    const neu = dbQ(BIZ_DB, `SELECT id FROM ledger_entries WHERE created_at > ? AND source_id IN ('pm-pur-pay','pm-inv-pay','pm-fee','pm-exp-pay','pm-rep-pay','pm-rfee','pm-ord-pay','pm-dp','pm-tax','pm-prt','pm-cpo','refund:pm-ordc','pm-cn')`, [SEED_AT]).map((x) => x.id);
     const fehlt = neu.filter((id) => serverHat('ledger_entries', id) === 0);
     ok(neu.length >= 20 && fehlt.length === 0, `F alle ${neu.length} neuen Buchungen (Gegen- und Neubuchungen) beim Sync-Server (fehlt: ${fehlt.length})`);
     ok(serverHat('purchase_payments', 'pm-pur-pay', '%cash%') > 0 && serverHat('payments', 'pm-inv-pay', '%cash%') > 0 && serverHat('expense_payments', 'pm-exp-pay', '%cash%') > 0
       && serverHat('repairs', 'pm-rep', '%bank%') > 0 && serverHat('order_payments', 'pm-ord-pay', '%benefit%') > 0 && serverHat('expenses', 'pm-fee', '%CANCELLED%') > 0
-      && (!szene('G') || serverHat('debt_payments', 'pm-dp', '%cash%') > 0),
+      && (!szene('G') || serverHat('debt_payments', 'pm-dp', '%cash%') > 0)
+      && (!szene('J') || serverHat('purchase_returns', 'pm-prt', '%cash%') > 0) && (!szene('K') || serverHat('consignments', 'pm-con', '%bank_transfer%') > 0)
+      && (!szene('M') || (serverHat('sales_returns', 'pm-sr', '%cash%') > 0 && serverHat('credit_notes', 'pm-cn', '%cash%') > 0)),
       'F geänderte Zahlungszeilen und stornierte Gebühr beim Sync-Server');
     ok(ausgeglichen(), 'F Hauptbuch ausgeglichen');
   }

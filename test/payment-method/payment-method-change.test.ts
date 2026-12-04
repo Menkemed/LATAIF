@@ -686,6 +686,152 @@ function fall(p: {
   ok(code(st) === 'RECORD_CHANGED', `PC2 Partner mit veraltetem Weg → RECORD_CHANGED (${code(st)})`);
 }
 
+// ── N2) Owner 04.12.2026 (2) — Erstattungen (Auftragsstorno, Rückgaben), Kommission, Altgold-Sperre ─────────────
+{
+  resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb(); seedSupplier();
+  const P = posting;
+  // Auftragsstorno → Erstattung per Bank, berichtigt auf Cash (Weg nur in der Buchung).
+  DB.run(`INSERT INTO orders (id, branch_id, order_number, customer_id, requested_brand, requested_model, status, created_at, updated_at)
+    VALUES ('ord-c', 'branch-main', 'ORD-C', 'cust-1', 'Rolex', 'Daytona', 'cancelled', ?, ?)`, [NOW, NOW]);
+  imHaus(() => P.postOrderCancellationChoice({ orderId: 'ord-c', customerId: 'cust-1', totalPaid: 50, choice: 'refund', refundMethod: 'bank', occurredAt: T0 }));
+  fall({ tag: 'OCR', kind: 'order_cancel_refund', id: 'ord-c', mod: 'ORDER_CANCEL', src: 'refund:ord-c', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 50, sign: -1, table: '-', col: '-', rev: () => prev('orders', 'ord-c'), keep: ['CUSTOMER_DEPOSITS', 'cust-1'] });
+  const ocMeta = JSON.parse(s(`SELECT metadata_json FROM ledger_entries e1 WHERE source_module = 'ORDER_CANCEL' AND source_id = 'refund:ord-c' AND account = 'CASH'
+      AND reverses_entry_id IS NULL AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`));
+  ok(ocMeta.refundMethod === 'cash', `OCR Metadaten tragen den neuen Weg (${ocMeta.refundMethod})`);
+  DB.run(`INSERT INTO orders (id, branch_id, order_number, customer_id, requested_brand, requested_model, status, created_at, updated_at)
+    VALUES ('ord-o', 'branch-main', 'ORD-O', 'cust-1', 'Rolex', 'Daytona', 'pending', ?, ?),
+           ('ord-k', 'branch-main', 'ORD-K', 'cust-1', 'Rolex', 'Daytona', 'cancelled', ?, ?)`, [NOW, NOW, NOW, NOW]);
+  imHaus(() => P.postOrderCancellationChoice({ orderId: 'ord-k', customerId: 'cust-1', totalPaid: 30, choice: 'credit', occurredAt: T0 }));
+  ok(wirft(() => change({ kind: 'order_cancel_refund', paymentId: 'ord-o', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_FOUND', 'OCR Auftrag nicht storniert: abgewiesen');
+  ok(wirft(() => change({ kind: 'order_cancel_refund', paymentId: 'ord-k', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NO_LEDGER', 'OCR als Guthaben behalten: kein Geld');
+
+  // Verkaufsrückgabe: Erstattung per Bank (Gutschrift) + vom Kunden getragene Kartengebühr (REFUND) → beide auf Cash.
+  const srIns = (id: string, method: string, paid: number, status = 'COMPLETED'): void => DB.run(
+    `INSERT INTO sales_returns (id, branch_id, return_number, invoice_id, customer_id, status, total_amount, return_date, refund_amount, refund_paid_amount, refund_method, created_at)
+     VALUES (?, 'branch-main', ?, 'inv-x', 'cust-1', ?, 100, ?, 100, ?, ?, ?)`, [id, 'RET-' + id, status, DAY, paid, method, NOW]);
+  const cnIns = (id: string, srId: string, method: string): void => DB.run(
+    `INSERT INTO credit_notes (id, branch_id, credit_note_number, invoice_id, sales_return_id, customer_id, issued_at, total_amount, vat_amount, cash_refund_amount,
+       receivable_cancel_amount, refund_method, status, created_at) VALUES (?, 'branch-main', ?, 'inv-x', ?, 'cust-1', ?, 100, 0, 100, 0, ?, 'ISSUED', ?)`,
+    [id, 'CN-' + id, srId, T0, method, NOW]);
+  srIns('sr-1', 'bank', 100); cnIns('cn-1', 'sr-1', 'bank');
+  imHaus(() => P.postCreditNote({ id: 'cn-1', creditNoteNumber: 'CN-1', branchId: 'branch-main', invoiceId: 'inv-x', salesReturnId: 'sr-1', customerId: 'cust-1',
+    issuedAt: T0, totalAmount: 100, vatAmount: 0, cashRefundAmount: 100, receivableCancelAmount: 0, refundMethod: 'bank', createdAt: NOW } as never, { occurredAt: T0 }));
+  imHaus(() => P.postEntries([
+    { account: 'BANK', direction: 'DEBIT', amount: 2, counterpartyType: 'CUSTOMER', counterpartyId: 'cust-1', metadata: { kind: 'card_fee_customer_refund' } },
+    { account: 'EXPENSES_OPERATING', direction: 'CREDIT', amount: 2, metadata: { kind: 'card_fee_customer_refund' } },
+  ] as never, { occurredAt: T0, sourceModule: 'REFUND', sourceId: 'cardfee-refund:sr-1:x' }));
+  const snapB = snapshot();
+  ok(wirft(() => change({ kind: 'sales_return_refund', paymentId: 'sr-1', newMethod: 'benefit', reason: 'x' })) === 'REFUND_CARD_FEE_LINKED' && snapshot() === snapB,
+    'SRR Kunde trug Kartengebühr → Benefit abgewiesen, nichts geschrieben');
+  fall({ tag: 'SRR', kind: 'sales_return_refund', id: 'sr-1', mod: 'CREDIT_NOTE', src: 'cn-1', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 100, sign: -1, table: 'sales_returns', col: 'refund_method', rev: () => prev('sales_returns', 'sr-1'), keep: ['CUSTOMER_CREDIT', 'cust-1'] });
+  ok(near(net('BANK', 'REFUND', 'cardfee-refund:sr-1:x'), 0) && near(net('CASH', 'REFUND', 'cardfee-refund:sr-1:x', DAY), 2)
+    && JSON.stringify(days('REFUND', 'cardfee-refund:sr-1:x')) === JSON.stringify([DAY]), 'SRR getragene Kartengebühr wechselt mit (Cash +2 am 01.12., Bank netto 0)');
+  ok(s("SELECT refund_method FROM credit_notes WHERE id = 'cn-1'") === 'cash' && near(bal('EXPENSES_OPERATING'), -2), 'SRR Gutschrift trägt den Weg, Gebühr-Erstattung unverändert');
+  srIns('sr-c', 'card', 50); srIns('sr-k', 'credit', 50); srIns('sr-r', 'bank', 50, 'REJECTED'); srIns('sr-0', 'bank', 0);
+  ok(wirft(() => change({ kind: 'sales_return_refund', paymentId: 'sr-c', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_CARD_REFUND', 'SRR Erstattung auf Karte: ausgeschlossen');
+  ok(wirft(() => change({ kind: 'sales_return_refund', paymentId: 'sr-k', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_MONEY', 'SRR Guthaben: kein Geld');
+  ok(wirft(() => change({ kind: 'sales_return_refund', paymentId: 'sr-r', newMethod: 'cash', reason: 'x' })) === 'DOCUMENT_CANCELLED', 'SRR abgelehnte Rückgabe: abgewiesen');
+  ok(wirft(() => change({ kind: 'sales_return_refund', paymentId: 'sr-0', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NO_LEDGER', 'SRR noch nicht ausgezahlt: abgewiesen');
+
+  // Einkaufsrückgabe: Erstattung + erstattete Zusatzkosten per Bank → beide Zeilen auf Benefit.
+  const prIns = (id: string, method: string, status = 'COMPLETED'): void => DB.run(
+    `INSERT INTO purchase_returns (id, branch_id, return_number, purchase_id, supplier_id, status, total_amount, return_date, refund_amount, added_cost_refund, refund_method, created_at)
+     VALUES (?, 'branch-main', ?, 'pu-x', 'sup-1', ?, 80, ?, 70, 10, ?, ?)`, [id, 'PRT-' + id, status, DAY, method, NOW]);
+  prIns('pr-1', 'bank');
+  imHaus(() => P.postEntries([
+    { account: 'BANK', direction: 'DEBIT', amount: 70, counterpartyType: 'SUPPLIER', counterpartyId: 'sup-1', metadata: { refundMethod: 'bank', side: 'refund-in' } },
+    { account: 'BANK', direction: 'DEBIT', amount: 10, counterpartyType: 'SUPPLIER', counterpartyId: 'sup-1', metadata: { refundMethod: 'bank', side: 'added-cost-refund' } },
+    { account: 'INVENTORY', direction: 'CREDIT', amount: 80 },
+  ] as never, { occurredAt: T0, sourceModule: 'PURCHASE_RETURN', sourceId: 'pr-1' }));
+  const inv0 = bal('INVENTORY');
+  fall({ tag: 'PRR', kind: 'purchase_return_refund', id: 'pr-1', mod: 'PURCHASE_RETURN', from: 'bank', to: 'benefit', fromAcc: 'BANK', toAcc: 'BENEFIT',
+    amount: 80, sign: 1, table: 'purchase_returns', col: 'refund_method' });
+  ok(near(bal('INVENTORY'), inv0), 'PRR Lagerwert unverändert');
+  prIns('pr-c', 'bank', 'CANCELLED'); prIns('pr-k', 'credit');
+  ok(wirft(() => change({ kind: 'purchase_return_refund', paymentId: 'pr-c', newMethod: 'cash', reason: 'x' })) === 'DOCUMENT_CANCELLED', 'PRR stornierte Rückgabe: abgewiesen');
+  ok(wirft(() => change({ kind: 'purchase_return_refund', paymentId: 'pr-k', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_MONEY', 'PRR Lieferantenguthaben: kein Geld');
+
+  // Kommission (a): „Pay Out Consignor" ohne Rechnung, Cash → Bank; Eigentum/Abrechnung unberührt.
+  seedProduct('p-con', 0, 'MARGIN');
+  DB.run(`INSERT INTO consignments (id, branch_id, consignment_number, consignor_id, product_id, agreed_price, commission_rate, payout_amount, payout_status, payout_method,
+     payout_date, status, agreement_date, created_at, updated_at) VALUES ('con-1', 'branch-main', 'CON-1', 'cust-1', 'p-con', 400, 15, 340, 'paid', 'cash', ?, 'paid_out', ?, ?, ?)`,
+    [DAY, DAY, NOW, NOW]);
+  imHaus(() => P.postConsignmentPayout({ id: 'cpo-1', consignmentId: 'con-1', consignorId: 'cust-1', amount: 340, method: 'cash', paidAt: T0 }));
+  const conRow0 = s("SELECT status || '/' || payout_status || '/' || payout_amount || '/' || product_id FROM consignments WHERE id = 'con-1'");
+  const exp0 = bal('EXPENSES_OPERATING');
+  fall({ tag: 'CPO', kind: 'consignment_payout', id: 'cpo-1', mod: 'CONSIGNMENT_PAYOUT', from: 'cash', to: 'bank', fromAcc: 'CASH', toAcc: 'BANK',
+    amount: 340, sign: -1, table: '-', col: '-', rev: () => prev('consignments', 'con-1') });
+  ok(s("SELECT payout_method FROM consignments WHERE id = 'con-1'") === 'bank_transfer'
+    && s("SELECT status || '/' || payout_status || '/' || payout_amount || '/' || product_id FROM consignments WHERE id = 'con-1'") === conRow0
+    && near(bal('EXPENSES_OPERATING'), exp0), 'CPO nur der Weg (bank_transfer); Status, Betrag, Ware, Aufwand unverändert');
+  const tx = useBankingStore.getState().getTransactions();
+  const cpRow = tx.find((t) => t.change?.kind === 'consignment_payout');
+  imHaus(() => P.reverseConsignmentPayouts('con-1', NOW));
+  ok(near(net('BANK', 'CONSIGNMENT_PAYOUT', 'cpo-1'), 0) && near(net('CASH', 'CONSIGNMENT_PAYOUT', 'cpo-1'), 0) && balanced(),
+    'CPO spätere Rücknahme kehrt den berichtigten Weg um (netto 0)');
+  ok(wirft(() => change({ kind: 'consignment_payout', paymentId: 'cpo-1', newMethod: 'cash', reason: 'x' })) === 'PAYMENT_VOIDED', 'CPO zurückgenommen: abgewiesen');
+
+  // Kommission (b): Zahlung am Einlieferer-Einkauf — als Einkauf gesperrt, als Kommission änderbar; normaler Einkauf nicht.
+  const { pid: cpid, payId: cpay } = pur50();
+  DB.run("UPDATE purchases SET source_consignment_id = 'con-1' WHERE id = ?", [cpid]);
+  ok(wirft(() => change({ kind: 'purchase', paymentId: cpay, newMethod: 'cash', reason: 'x' })) === 'PAYMENT_CONSIGNMENT', 'CPB als Einkauf: abgewiesen (Kommission)');
+  fall({ tag: 'CPB', kind: 'consignment_payout', id: cpay, mod: 'PURCHASE_PAYMENT', from: 'bank', to: 'cash', fromAcc: 'BANK', toAcc: 'CASH',
+    amount: 1.075, sign: -1, table: 'purchase_payments', col: 'method', rev: () => prev('purchases', cpid), keep: ['ACCOUNTS_PAYABLE', 'sup-1'] });
+  const { payId: npay } = pur50();
+  ok(wirft(() => change({ kind: 'consignment_payout', paymentId: npay, newMethod: 'cash', reason: 'x' })) === 'PAYMENT_NOT_FOUND', 'CPB normaler Einkauf als Kommission: abgewiesen');
+
+  // Banking: die neuen Arten tragen ihre Korrekturdaten (Primary und PC2 lesen dieselbe Liste).
+  const kinds = new Set(tx.filter((t) => t.change).map((t) => t.change!.kind));
+  for (const k of ['order_cancel_refund', 'sales_return_refund', 'purchase_return_refund', 'consignment_payout']) {
+    ok(kinds.has(k as never), `BANK Zeile mit „Change method": ${k}`);
+  }
+  ok(!!cpRow && cpRow.change!.paymentId === 'cpo-1' && cpRow.change!.method === 'bank' && near(cpRow.amount, 340) && cpRow.date === DAY,
+    'BANK Kommissionsauszahlung je Buchung: Kennung, Weg, Betrag, Tag');
+  const oc = tx.find((t) => t.id === 'ocref-ord-c');
+  ok(!!oc && oc.flow === 'out' && near(oc.amount, 50) && oc.change!.method === 'cash' && oc.change!.revision === prev('orders', 'ord-c'), 'BANK Auftragsstorno-Erstattung erscheint (Abfluss, Weg, Fassung)');
+  ok(!tx.some((t) => t.change && ['sr-c', 'sr-k', 'pr-k'].includes(t.change.paymentId)), 'BANK Karte/Guthaben ohne Knopf');
+
+  // Sync-Vertrag: nur erlaubte Operationen.
+  const man = JSON.parse(src('src/core/sync/sync-business-schema.json')).tables as Record<string, { allowed_operations: string[] }>;
+  const bad = (DB.exec('SELECT DISTINCT table_name, action FROM sync_changelog')[0]?.values ?? []).filter(([t, a]) => !man[String(t)]?.allowed_operations.includes(String(a)));
+  ok(bad.length === 0, `N2 Sync-Vertrag: nur erlaubte Operationen (${JSON.stringify(bad)})`);
+  ok(['sales_returns', 'credit_notes', 'purchase_returns', 'consignments'].every((t) => changelog(t) > 0), 'N2 Weg-Änderungen im Abgleich (Rückgaben, Gutschrift, Kommission)');
+
+  // PC2: Pflichtfeld je Art.
+  const pe = (body: Record<string, unknown>): string => { try { pmCmd.parseChangePaymentMethod(body); return ''; } catch (e) { return (e as { code?: string }).code ?? 'x'; } };
+  for (const k of ['order_cancel_refund', 'sales_return_refund', 'consignment_payout']) {
+    ok(pe({ kind: k, paymentId: 'x', newMethod: 'bank', reason: 'r', expectedMethod: 'cash' }) === 'PAYMENT_METHOD_PAYLOAD_INVALID'
+      && pe({ kind: k, paymentId: 'x', newMethod: 'bank', reason: 'r', expectedRevision: 1 }) === '', `PC2 ${k}: Fassung Pflicht`);
+  }
+  ok(pe({ kind: 'purchase_return_refund', paymentId: 'x', newMethod: 'bank', reason: 'r' }) === 'PAYMENT_METHOD_PAYLOAD_INVALID'
+    && pe({ kind: 'purchase_return_refund', paymentId: 'x', newMethod: 'bank', reason: 'r', expectedMethod: 'cash' }) === '', 'PC2 Einkaufsrückgabe: gesehener Weg Pflicht');
+  ok(wirft(() => change({ kind: 'sales_return_refund', paymentId: 'sr-1', newMethod: 'card', reason: 'r' })) === 'PAYMENT_METHOD_INVALID', 'SRR neuer Weg Karte: kein erlaubter Weg');
+  const rp = await pmCmd.runChangePaymentMethod(deps() as never, identity('payments.change_method', 'pm-prr') as never,
+    { kind: 'purchase_return_refund', paymentId: 'pr-1', newMethod: 'bank', reason: 'PC2 zurück auf Bank', expectedMethod: 'benefit' });
+  ok((rp as { kind: string }).kind === 'ok' && near(net('BANK', 'PURCHASE_RETURN', 'pr-1', DAY), 80) && near(net('BENEFIT', 'PURCHASE_RETURN', 'pr-1'), 0),
+    'PC2 Einkaufsrückgabe zurück auf Bank (Fernbefehl)');
+}
+
+// ── SG) Altgold: der Weg einer GEBUCHTEN Teilzahlung nur über „Change method" ─────────────
+{
+  resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb();
+  const base = { sellerName: 'V', buyerName: 'K', tradeDate: DAY, lines: [{ weightGrams: 10, karat: '21K', purchasePrice: 500, salePrice: 900 }] as never };
+  const tr = imHaus(() => scrapH.createScrapTradeInHouse({ ...base, paymentsOut: [{ method: 'cash', amount: 500 }], paymentsIn: [{ method: 'cash', amount: 900 }] }, 'branch-main'));
+  const ver = (): number => n('SELECT version FROM scrap_trades WHERE id = ?', [tr.tradeId]);
+  const snapG = snapshot();
+  ok(wirft(() => imHaus(() => scrapH.updateScrapTradeInHouse(tr.tradeId, ver(), { ...base, paymentsOut: [{ method: 'bank', amount: 500 }], paymentsIn: [{ method: 'cash', amount: 900 }] }, 'branch-main')))
+    === scrapH.SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD && snapshot() === snapG && ver() === tr.version, 'SG Bearbeiten: Weg einer gebuchten Ankaufszahlung ändern abgewiesen, nichts geschrieben');
+  ok(wirft(() => imHaus(() => scrapH.updateScrapTradeInHouse(tr.tradeId, ver(), { ...base, paymentsOut: [{ method: 'cash', amount: 500 }], paymentsIn: [{ method: 'benefit', amount: 900 }] }, 'branch-main')))
+    === scrapH.SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD && snapshot() === snapG, 'SG Bearbeiten: Weg einer gebuchten Verkaufszahlung ändern abgewiesen');
+  imHaus(() => scrapH.updateScrapTradeInHouse(tr.tradeId, ver(), { ...base, paymentsOut: [{ method: 'cash', amount: 300 }, { method: 'bank', amount: 200 }], paymentsIn: [{ method: 'cash', amount: 900 }] }, 'branch-main'));
+  ok(near(net('CASH', 'SCRAP_TRADE', tr.tradeId), 600) && near(net('BANK', 'SCRAP_TRADE', tr.tradeId), -200) && balanced(), 'SG Betrag ändern + Teilzahlung hinzufügen: wie bisher');
+  ok(/ScrapRejected\(SCRAP_PAYMENT_METHOD_VIA_CHANGE_METHOD/.test(src('src/core/metals/scrap-house.ts')) && /scrap_trades\.update|updateScrapTradeInHouse/.test(src('src/core/bridge/metal-commands.ts')),
+    'SG Fernbefehl (auch alter PC2) läuft durch updateScrapTradeInHouse — dieselbe Sperre');
+  ok(/lockedCount/.test(src('src/pages/scrap-trades/ScrapTradeForm.tsx')) && /data-scrap-pay-locked/.test(src('src/pages/scrap-trades/ScrapTradeForm.tsx')), 'SG Maske: Wege gebuchter Teilzahlungen gesperrt + Hinweis');
+}
+
 // ── RG) Reparatur: der Weg einer GEBUCHTEN Zahlung nur über „Change method" ─────────────
 {
   resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb();
@@ -724,15 +870,16 @@ function fall(p: {
     && /OP_PAYMENTS_CHANGE_METHOD,\s*\n\s*\/\/[^\n]*\n\s*OP_PRODUCTS_BY_PHOTO_GET,/.test(src('src-tauri/src/bridge.rs')), 'REG Rust-Fernliste');
   ok(src('src/core/bridge/bridge-listener.ts').includes("import './payment-method-commands';"), 'REG Befehl am Primary geladen');
   for (const f of ['src/pages/invoices/InvoiceDetail.tsx', 'src/pages/purchases/PurchaseDetail.tsx', 'src/pages/expenses/ExpenseList.tsx', 'src/pages/repairs/RepairDetail.tsx', 'src/pages/orders/OrderDetail.tsx']) {
-    ok(src(f).includes('<ChangePaymentMethod kind='), `UI Knopf an ${f.split('/').pop()}`);
+    ok(/<ChangePaymentMethod[^>]*\bkind=/.test(src(f)), `UI Knopf an ${f.split('/').pop()}`);
   }
+  ok(/'consignment_payout' : 'purchase'/.test(src('src/pages/purchases/PurchaseDetail.tsx')), 'UI Einkauf: Kommissions-Auszahlung als consignment_payout');
   ok(!/zahlungBerichtigen\(p\.id, \{ method:/.test(src('src/pages/invoices/InvoiceDetail.tsx')), 'UI Rechnung: keine Weg-Auswahl ohne Grund mehr');
   ok(/perm\.isOwner/.test(src('src/components/payments/ChangePaymentMethod.tsx')), 'UI nur für ADMIN sichtbar');
   for (const f of ['src/pages/banking/BankingPage.tsx', 'src/components/agents/AgentSharePanel.tsx', 'src/pages/analytics/AnalyticsPage.tsx']) {
     ok(src(f).includes('<ChangePaymentMethod kind='), `UI Knopf an ${f.split('/').pop()}`);
   }
-  ok(pm.PAYMENT_KINDS.length === 17 && pm.PAYMENT_KINDS.every((k) => pm.ALLOWED_METHODS[k] && typeof pm.KIND_HAS_REVISION[k] === 'boolean'),
-    'REG 17 Arten, je Wege + Fassungsregel');
+  ok(pm.PAYMENT_KINDS.length === 21 && pm.PAYMENT_KINDS.every((k) => pm.ALLOWED_METHODS[k] && typeof pm.KIND_HAS_REVISION[k] === 'boolean'),
+    'REG 21 Arten, je Wege + Fassungsregel');
   void perms;
 }
 

@@ -21,6 +21,9 @@ import { useDebtStore } from '@/stores/debtStore';
 import { usePartnerStore } from '@/stores/partnerStore';
 import { useMetalStore } from '@/stores/metalStore';
 import { useScrapTradeStore } from '@/stores/scrapTradeStore';
+import { useSalesReturnStore } from '@/stores/salesReturnStore';
+import { useCreditNoteStore } from '@/stores/creditNoteStore';
+import { useConsignmentStore } from '@/stores/consignmentStore';
 
 export const OP_PAYMENTS_CHANGE_METHOD = 'payments.change_method';
 
@@ -37,6 +40,11 @@ function neuLesen(documentId?: string): void {
   try { usePartnerStore.getState().loadTransactions(); } catch { /* dito */ }
   try { useMetalStore.getState().loadMetals(); } catch { /* dito */ }
   try { useScrapTradeStore.getState().loadTrades(); } catch { /* dito */ }
+  // Owner 04.12.2026 (2) — Rückgaben, Gutschriften und Kommissionen.
+  try { useSalesReturnStore.getState().loadReturns(); } catch { /* dito */ }
+  try { useCreditNoteStore.getState().loadCreditNotes(); } catch { /* dito */ }
+  try { usePurchaseStore.getState().loadReturns(); } catch { /* dito */ }
+  try { useConsignmentStore.getState().loadConsignments(); } catch { /* dito */ }
   if (documentId) { try { useOrderPaymentStore.getState().loadPayments(documentId); } catch { /* dito */ } }
 }
 

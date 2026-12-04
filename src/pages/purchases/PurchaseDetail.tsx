@@ -523,7 +523,9 @@ export function PurchaseDetail() {
                     <span className="font-mono" style={{ fontSize: 13, color: p.voidedAt ? '#9CA3AF' : '#16A34A', textDecoration: p.voidedAt ? 'line-through' : 'none' }}><Bhd v={p.amount}/> BHD</span>
                     {/* v0.8.123 — „Change method" (Owner, Grund, Originaltag); Guthaben/Verrechnung zeigen keinen Knopf. */}
                     {!p.voidedAt && purchase.status !== 'CANCELLED' && (
-                      <ChangePaymentMethod kind="purchase" paymentId={p.id} currentMethod={p.method}
+                      <ChangePaymentMethod paymentId={p.id} currentMethod={p.method}
+                        // v0.8.123 — der automatische Einkauf beim Einlieferer: der Weg der Kommissionsauszahlung (nur der Weg).
+                        kind={(purchase as { sourceConsignmentId?: string }).sourceConsignmentId || /^Consignor payout/.test(purchase.notes ?? '') ? 'consignment_payout' : 'purchase'}
                         revision={(purchase as { revision?: number }).revision} onDone={() => loadPurchases()} />
                     )}
                     {!p.voidedAt && perm.isOwner && purchase.status !== 'CANCELLED' && p.method !== 'credit' && p.method !== 'offset' && (

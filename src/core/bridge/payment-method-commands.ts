@@ -7,7 +7,8 @@
 //
 //   payments.change_method  {kind: purchase|expense|invoice|repair|order|agent_settlement|agent_share|partner|partner_item|
 //                                  metal|loan|loan_payment|tax|customer_credit_refund|supplier_credit_refund|
-//                                  supplier_prepayment|scrap,
+//                                  supplier_prepayment|scrap|order_cancel_refund|sales_return_refund|
+//                                  purchase_return_refund|consignment_payout,
 //                            paymentId, newMethod: cash|bank|benefit|card, cardBrand?: normal|amex|debit (nur bei card),
 //                            reason, expectedRevision (Pflicht bei Belegen mit Fassung), expectedMethod (sonst Pflicht)}
 // ═════════════════════════════════════════════════════════════════

@@ -42,6 +42,8 @@ export const PAYMENT_KINDS = [
   'purchase', 'expense', 'invoice', 'repair', 'order',
   'agent_settlement', 'agent_share', 'partner', 'partner_item', 'metal', 'loan', 'loan_payment', 'tax',
   'customer_credit_refund', 'supplier_credit_refund', 'supplier_prepayment', 'scrap',
+  // Owner 04.12.2026 (2) — Erstattungen aus Auftragsstorno, Verkaufs- und Einkaufsrückgabe; Kommissionsauszahlungen.
+  'order_cancel_refund', 'sales_return_refund', 'purchase_return_refund', 'consignment_payout',
 ] as const;
 export type PaymentKind = typeof PAYMENT_KINDS[number];
 /** Die echten Geldwege. */
@@ -59,6 +61,7 @@ export const ALLOWED_METHODS: Record<PaymentKind, readonly MoneyMethod[]> = {
   // „Record VAT Payment": Kasse oder Bank (`postTaxPayment` bucht genau diese zwei).
   tax: ['cash', 'bank'],
   customer_credit_refund: CBB, supplier_credit_refund: CBB, supplier_prepayment: CBB, scrap: CBB,
+  order_cancel_refund: CBB, sales_return_refund: CBB, purchase_return_refund: CBB, consignment_payout: CBB,
 };
 /** Arten mit Kartengebühr (die Kartenart bestimmt den Satz) — nur dort fragt die Maske nach der Karte. */
 export const CARD_FEE_KINDS: readonly PaymentKind[] = ['invoice', 'repair', 'order'];
@@ -72,6 +75,7 @@ export const KIND_HAS_REVISION: Record<PaymentKind, boolean> = {
   agent_settlement: true, agent_share: true, metal: true, loan: true, loan_payment: true, scrap: true,
   partner: false, partner_item: false, tax: false, customer_credit_refund: false, supplier_credit_refund: false,
   supplier_prepayment: false,
+  order_cancel_refund: true, sales_return_refund: true, purchase_return_refund: false, consignment_payout: true,
 };
 
 export class PaymentMethodChangeRejected extends Error {
@@ -142,8 +146,12 @@ interface Loaded {
   feeModule: 'invoice' | 'order' | 'repair' | null;
   feeCreatedAt: string | null;
   allowed: readonly MoneyMethod[];
-  /** Trägt die Buchung mehrere Geldzeilen, die EINE dieser Zahlung (sonst: genau eine Zeile mit dem alten Konto). */
-  pick?: (rows: LiveRow[], from: LedgerAccount) => LiveRow | null;
+  /** Trägt die Buchung mehrere Geldzeilen: die Zeilen DIESER Zahlung (sonst: genau eine Zeile mit dem alten Konto). Leer = unerwartet. */
+  pick?: (rows: LiveRow[], from: LedgerAccount) => LiveRow[];
+  /** Abhängige Buchungen (andere Quellen), deren Zeilen mit dem alten Geldkonto mitwechseln (z. B. die vom Kunden getragene Kartengebühr einer Erstattung). */
+  deps?: Array<{ sourceModule: SourceModule; sourceId: string }>;
+  /** Eine zusätzliche Prüfung des neuen Wegs (wirft ein Nein). */
+  check?: (newMethod: MoneyMethod, depRows: LiveRow[]) => void;
   audit: { module: string; entityType: string; entityId: string };
 }
 
@@ -210,7 +218,7 @@ const PURCHASE: Adapter = {
     if (String(r.doc_status) === 'CANCELLED') throw nein('DOCUMENT_CANCELLED', 'The purchase is cancelled — its payments are not changed.');
     if (r.voided_at) throw nein('PAYMENT_VOIDED', 'This payment is voided — its method is not changed.');
     if (r.source_consignment_id || /^Consignor payout/.test(String(r.doc_notes ?? ''))) {
-      throw nein('PAYMENT_CONSIGNMENT', 'This is the automatic purchase of a consignment sale — correct it through the consignment.');
+      throw nein('PAYMENT_CONSIGNMENT', 'This is the payout of a consignment sale — change it as a consignment payout.');
     }
     const raw = String(r.method ?? '');
     const m = moneyNoCard(raw, 'purchase payment');
@@ -644,12 +652,15 @@ const SCRAP: Adapter = {
     const amount = F(r.amount);
     // Die Buchung des Geschäfts trägt je Teilzahlung eine Geldzeile: genau die dieser Teilzahlung (Richtung, Weg, Betrag).
     // Zwei gleiche Teilzahlungen sind gleichwertig — die erste passende.
-    const pick = (rows: LiveRow[], from: LedgerAccount): LiveRow | null => rows.find((x) => {
-      if (x.account !== from || Math.abs(Number(x.amount) - amount) > 0.0005) return false;
-      let meta: Record<string, unknown> = {};
-      try { meta = x.metadata_json ? JSON.parse(x.metadata_json) : {}; } catch { meta = {}; }
-      return meta.kind === art && String(meta.method ?? '') === raw;
-    }) ?? null;
+    const pick = (rows: LiveRow[], from: LedgerAccount): LiveRow[] => {
+      const hit = rows.find((x) => {
+        if (x.account !== from || Math.abs(Number(x.amount) - amount) > 0.0005) return false;
+        let meta: Record<string, unknown> = {};
+        try { meta = x.metadata_json ? JSON.parse(x.metadata_json) : {}; } catch { meta = {}; }
+        return meta.kind === art && String(meta.method ?? '') === raw;
+      });
+      return hit ? [hit] : [];
+    };
     return plain({
       documentId: S(r.scrap_trade_id), documentNumber: S(r.trade_number), docTable: null,
       rev: rev('scrap_trades', S(r.scrap_trade_id), 'version'), amount, raw, method: moneyNoCard(raw, 'scrap gold payment'),
@@ -674,11 +685,195 @@ const SCRAP: Adapter = {
   },
 };
 
+// ── Owner 04.12.2026 (2) — Erstattungen und Kommissionsauszahlungen ──────────
+
+/** Die eine lebende Geldzeile einer Buchung (Kasse/Bank/Benefit) in der gegebenen Richtung. */
+function moneyRow(rows: LiveRow[], direction: 'DEBIT' | 'CREDIT'): LiveRow | null {
+  const hits = rows.filter((x) => CASH_ACCOUNTS[x.account] && x.direction === direction);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * Erstattung beim Storno eines Auftrags („Cancel order" → Refund). Der Weg steht nur in der Buchung
+ * (`ORDER_CANCEL` / `refund:<Auftrag>`); Kennung der Zahlung = der Auftrag.
+ */
+const ORDER_CANCEL_REFUND: Adapter = {
+  label: 'order cancellation refund',
+  load(orderId, branchId) {
+    const r = query('SELECT id, branch_id, order_number, status FROM orders WHERE id = ?', [orderId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such order');
+    if (S(r.status).toLowerCase() !== 'cancelled') throw nein('PAYMENT_NOT_FOUND', 'This order is not cancelled — it has no cancellation refund.');
+    const sourceId = `refund:${orderId}`;
+    const geld = moneyRow(liveRows('ORDER_CANCEL', sourceId), 'CREDIT');
+    if (!geld) throw nein('PAYMENT_NO_LEDGER', 'This order has no live cash, bank or Benefit refund booking (kept as credit or forfeited). Nothing was changed.');
+    const raw = CASH_ACCOUNTS[geld.account];
+    return plain({
+      documentId: orderId, documentNumber: S(r.order_number), docTable: 'orders', rev: rev('orders', orderId), amount: geld.amount, raw,
+      method: raw, paidAt: geld.occurred_at, createdAt: geld.occurred_at, sourceModule: 'ORDER_CANCEL', sourceId, kind: 'order_cancel_refund',
+      audit: { module: 'Order', entityType: 'orders', entityId: orderId },
+    });
+  },
+  rowMethod: (m) => m,
+  // Der Auftrag trägt keinen Erstattungsweg — nur die Buchung (oben), der Kopf (Fassung) und das Audit.
+  write() { /* nichts */ },
+};
+
+/**
+ * Ausgezahlte Erstattung einer Verkaufsrückgabe (`sales_returns.refund_method`). Das Geld steht in der Gutschrift
+ * (`CREDIT_NOTE`, eine Geldzeile). Die vom Kunden getragene Kartengebühr (`REFUND` `cardfee-refund:<Rückgabe>:…`,
+ * Soll Kasse/Bank) wechselt mit. Eine Erstattung AUF die Karte bleibt ausgeschlossen: dort hängt die Gebühr am Weg.
+ */
+const SALES_RETURN_REFUND: Adapter = {
+  label: 'sales return refund',
+  load(returnId, branchId) {
+    const r = query(
+      'SELECT id, branch_id, return_number, status, refund_method, refund_paid_amount FROM sales_returns WHERE id = ?', [returnId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such sales return');
+    if (S(r.status).toUpperCase() === 'REJECTED') throw nein('DOCUMENT_CANCELLED', 'The return is cancelled — its refund is not changed.');
+    const raw = S(r.refund_method);
+    if (raw === 'card') {
+      throw nein('PAYMENT_CARD_REFUND',
+        'This refund went back to the card — the processor fee refund depends on it, so it is not changed automatically. Nothing was changed.');
+    }
+    const m = moneyNoCard(raw, 'sales return refund');
+    if (!(F(r.refund_paid_amount) > 0)) throw nein('PAYMENT_NO_LEDGER', 'No refund has been paid out on this return yet. Nothing was changed.');
+    const cn = query(`SELECT id FROM credit_notes WHERE sales_return_id = ? AND status != 'CANCELLED' LIMIT 1`, [returnId])[0];
+    if (!cn) throw nein('PAYMENT_NO_LEDGER', 'This return has no live credit note. Nothing was changed.');
+    const cnId = S(cn.id);
+    const geld = moneyRow(liveRows('CREDIT_NOTE', cnId), 'CREDIT');
+    if (!geld) throw nein('PAYMENT_NO_LEDGER', 'The credit note of this return shows no single cash, bank or Benefit refund line. Nothing was changed.');
+    const deps = query(
+      `SELECT DISTINCT source_id FROM ledger_entries WHERE source_module = 'REFUND' AND source_id LIKE ?`, [`cardfee-refund:${returnId}:%`])
+      .map((x) => ({ sourceModule: 'REFUND' as SourceModule, sourceId: S(x.source_id) }));
+    return {
+      ...plain({
+        documentId: returnId, documentNumber: S(r.return_number), docTable: null, rev: rev('sales_returns', returnId), amount: geld.amount, raw,
+        method: m, paidAt: geld.occurred_at, createdAt: geld.occurred_at, sourceModule: 'CREDIT_NOTE', sourceId: cnId, kind: 'sales_return_refund',
+        audit: { module: 'Sales', entityType: 'sales_returns', entityId: returnId },
+        pick: (rows, from) => rows.filter((x) => x.account === from && x.direction === 'CREDIT'),
+      }),
+      deps,
+      check(newMethod, depRows) {
+        // Die Gebühr trägt der Kunde nur bei Kasse/Bank (Weg ③ der Erstattung) — Benefit kennt diesen Weg nicht.
+        if (depRows.length > 0 && newMethod === 'benefit') {
+          throw nein('REFUND_CARD_FEE_LINKED',
+            'The customer carried the card fee on this refund (cash/bank) — it cannot move to Benefit automatically. Nothing was changed.');
+        }
+      },
+    };
+  },
+  rowMethod: (m) => m,
+  write(returnId, l, m) {
+    const db = getDatabase();
+    db.run('UPDATE sales_returns SET refund_method = ? WHERE id = ?', [m, returnId]);
+    trackChange('sales_returns', returnId, 'update', {});
+    db.run('UPDATE credit_notes SET refund_method = ? WHERE id = ?', [m, l.sourceId]);
+    trackChange('credit_notes', l.sourceId, 'update', {});
+  },
+  // Die Fassung steigt per Trigger mit dem Weg (oben); sales_returns hat kein updated_at.
+  touch() { /* nichts */ },
+};
+
+/** Erstattung einer Lieferantenrückgabe in Geld (`purchase_returns.refund_method`; Erstattung + getrennt erstattete Zusatzkosten). */
+const PURCHASE_RETURN_REFUND: Adapter = {
+  label: 'purchase return refund',
+  load(returnId, branchId) {
+    const r = query(
+      `SELECT id, branch_id, return_number, status, refund_method, refund_amount, COALESCE(added_cost_refund, 0) AS added
+         FROM purchase_returns WHERE id = ?`, [returnId])[0];
+    if (!r || S(r.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such purchase return');
+    if (S(r.status).toUpperCase() === 'CANCELLED') throw nein('DOCUMENT_CANCELLED', 'The return is cancelled — its refund is not changed.');
+    const raw = S(r.refund_method);
+    const m = moneyNoCard(raw, 'purchase return refund');
+    return plain({
+      documentId: returnId, documentNumber: S(r.return_number), docTable: null, rev: null, amount: F(r.refund_amount) + F(r.added), raw,
+      method: m, paidAt: liveRows('PURCHASE_RETURN', returnId)[0]?.occurred_at ?? '', createdAt: '', sourceModule: 'PURCHASE_RETURN', sourceId: returnId,
+      kind: 'purchase_return_refund', audit: { module: 'Purchase', entityType: 'purchase_returns', entityId: returnId },
+      // Erstattung und getrennt erstattete Zusatzkosten kommen auf demselben Weg zurück — beide Zeilen wechseln.
+      pick: (rows, from) => rows.filter((x) => x.account === from && x.direction === 'DEBIT'),
+    });
+  },
+  rowMethod: (m) => m,
+  write(returnId, _l, m) {
+    getDatabase().run('UPDATE purchase_returns SET refund_method = ? WHERE id = ?', [m, returnId]);
+    trackChange('purchase_returns', returnId, 'update', {});
+  },
+};
+
+/**
+ * Kommission: NUR der Weg einer Auszahlung an den Einlieferer — Eigentum, Verkauf und Abrechnung bleiben unberührt.
+ *  (a) Auszahlung ohne Rechnung („Pay Out Consignor"): Buchung `CONSIGNMENT_PAYOUT` mit eigener Kennung.
+ *  (b) Verkauf mit Rechnung: die Zahlung am automatischen Einkauf beim Einlieferer (`purchase_payments`).
+ */
+const CONSIGNMENT_PAYOUT: Adapter = {
+  label: 'consignment payout',
+  load(paymentId, branchId) {
+    const pp = query(
+      `SELECT pp.*, p.purchase_number, p.status AS doc_status, p.branch_id AS doc_branch, p.source_consignment_id, p.notes AS doc_notes
+         FROM purchase_payments pp JOIN purchases p ON p.id = pp.purchase_id WHERE pp.id = ?`, [paymentId])[0];
+    if (pp) {
+      if (S(pp.doc_branch) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such consignment payout');
+      if (!pp.source_consignment_id && !/^Consignor payout/.test(S(pp.doc_notes))) {
+        throw nein('PAYMENT_NOT_FOUND', 'This is not a consignment payout — change it as a purchase payment.');
+      }
+      if (S(pp.doc_status) === 'CANCELLED') throw nein('DOCUMENT_CANCELLED', 'The purchase is cancelled — its payments are not changed.');
+      if (pp.voided_at) throw nein('PAYMENT_VOIDED', 'This payment is voided — its method is not changed.');
+      const raw = S(pp.method);
+      return plain({
+        documentId: S(pp.purchase_id), documentNumber: S(pp.purchase_number), docTable: 'purchases', rev: rev('purchases', S(pp.purchase_id)),
+        amount: pp.amount, raw, method: moneyNoCard(raw, 'consignment payout'), paidAt: pp.paid_at, createdAt: pp.created_at,
+        sourceModule: 'PURCHASE_PAYMENT', sourceId: paymentId, kind: 'consignment_payout',
+        audit: { module: 'Consignment', entityType: 'purchase_payments', entityId: paymentId },
+      });
+    }
+    const rows = liveRows('CONSIGNMENT_PAYOUT', paymentId);
+    if (rows.length === 0) {
+      const any = query(`SELECT 1 FROM ledger_entries WHERE source_module = 'CONSIGNMENT_PAYOUT' AND source_id = ? LIMIT 1`, [paymentId]).length > 0;
+      throw any ? nein('PAYMENT_VOIDED', 'This payout is reversed — its method is not changed.') : nein('PAYMENT_NOT_FOUND', 'no such consignment payout');
+    }
+    const geld = moneyRow(rows, 'CREDIT');
+    if (!geld) throw nein('PAYMENT_LEDGER_UNEXPECTED', 'The booking of this payout shows no single cash, bank or Benefit line. Nothing was changed.');
+    let meta: Record<string, unknown> = {};
+    try { meta = geld.metadata_json ? JSON.parse(geld.metadata_json) : {}; } catch { meta = {}; }
+    const conId = S(meta.consignmentId);
+    const con = query('SELECT id, branch_id, consignment_number FROM consignments WHERE id = ?', [conId])[0];
+    if (!con || S(con.branch_id) !== branchId) throw nein('PAYMENT_NOT_FOUND', 'no such consignment payout');
+    const raw = CASH_ACCOUNTS[geld.account];
+    return plain({
+      documentId: conId, documentNumber: S(con.consignment_number), docTable: null, rev: rev('consignments', conId), amount: geld.amount, raw,
+      method: raw, paidAt: geld.occurred_at, createdAt: geld.occurred_at, sourceModule: 'CONSIGNMENT_PAYOUT', sourceId: paymentId,
+      kind: 'consignment_payout', audit: { module: 'Consignment', entityType: 'consignments', entityId: conId },
+    });
+  },
+  rowMethod: (m) => m,
+  write(paymentId, l, m, _b, now) {
+    const db = getDatabase();
+    if (l.sourceModule === 'PURCHASE_PAYMENT') {
+      db.run('UPDATE purchase_payments SET method = ? WHERE id = ?', [m, paymentId]);
+      trackChange('purchase_payments', paymentId, 'update', {});
+      return;
+    }
+    // Die Kommission zeigt den Weg ihrer LETZTEN Auszahlung (`payout_method`, wie beim Auszahlen gesetzt).
+    const letzte = query(
+      `SELECT account FROM ledger_entries e1 WHERE source_module = 'CONSIGNMENT_PAYOUT' AND direction = 'CREDIT' AND reverses_entry_id IS NULL
+          AND account IN ('CASH', 'BANK', 'BENEFIT') AND metadata_json LIKE ?
+          AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)
+        ORDER BY occurred_at DESC, created_at DESC LIMIT 1`, [`%"consignmentId":"${l.documentId}"%`])[0];
+    const weg = letzte ? CASH_ACCOUNTS[S(letzte.account)] : m;
+    db.run('UPDATE consignments SET payout_method = ?, updated_at = ? WHERE id = ?', [weg === 'bank' ? 'bank_transfer' : weg, now, l.documentId]);
+    trackChange('consignments', l.documentId, 'update', {});
+  },
+  // (b) der Einkauf: updated_at + Abgleich (Fassung per Trigger); (a) die Kommission ist oben schon berührt.
+  touch(l, now) { if (l.docTable) touchHeader(l.docTable, l.documentId, now); },
+};
+
 const ADAPTERS: Record<PaymentKind, Adapter> = {
   purchase: PURCHASE, expense: EXPENSE, invoice: INVOICE, repair: REPAIR, order: ORDER,
   agent_settlement: AGENT_SETTLEMENT, agent_share: AGENT_SHARE, partner: PARTNER, partner_item: PARTNER_ITEM, metal: METAL,
   loan: LOAN, loan_payment: LOAN_PAYMENT, tax: TAX, customer_credit_refund: CUSTOMER_CREDIT_REFUND,
   supplier_credit_refund: SUPPLIER_CREDIT_REFUND, supplier_prepayment: SUPPLIER_PREPAYMENT, scrap: SCRAP,
+  order_cancel_refund: ORDER_CANCEL_REFUND, sales_return_refund: SALES_RETURN_REFUND, purchase_return_refund: PURCHASE_RETURN_REFUND,
+  consignment_payout: CONSIGNMENT_PAYOUT,
 };
 
 // ── Hauptbuch ──────────────────────────────────────────────────────────────
@@ -698,17 +893,19 @@ function liveRows(sourceModule: SourceModule, sourceId: string): LiveRow[] {
  * Zeile wird getauscht (eine Buchung mit mehreren Geldzeilen); sonst jede Zeile mit dem alten Konto.
  */
 function rebookMoneyLeg(sourceModule: SourceModule, sourceId: string, rows: LiveRow[], from: LedgerAccount, to: LedgerAccount,
-  newRowMethod: string, now: string, reason: string, swapId: string | null): void {
+  newRowMethod: string, now: string, reason: string, swapIds: readonly string[] | null): void {
+  const swapSet = swapIds ? new Set(swapIds) : null;
   reverseSource(sourceModule, sourceId, now, { mirrorOriginalDates: true, metadata: { paymentMethodChange: true, reason } });
   const byTx = new Map<string, LiveRow[]>();
   for (const r of rows) { const l = byTx.get(r.transaction_id) ?? []; l.push(r); byTx.set(r.transaction_id, l); }
   for (const tx of byTx.values()) {
     const lines: LedgerEntryInput[] = tx.map((r) => {
-      const swap = swapId ? r.id === swapId : r.account === from;
+      const swap = swapSet ? swapSet.has(r.id) : r.account === from;
       let meta: Record<string, unknown> = {};
       try { meta = r.metadata_json ? JSON.parse(r.metadata_json) : {}; } catch { meta = {}; }
-      // Mit gezielter Zeile trägt nur sie den neuen Weg (die anderen Teilzahlungen behalten ihren).
-      if ('method' in meta && (swapId ? swap : true)) meta.method = newRowMethod;
+      // Mit gezielten Zeilen tragen nur sie den neuen Weg (die anderen Teilzahlungen behalten ihren).
+      if ('method' in meta && (swapSet ? swap : true)) meta.method = newRowMethod;
+      if ('refundMethod' in meta && (swapSet ? swap : true)) meta.refundMethod = newRowMethod;
       return {
         account: (swap ? to : r.account) as LedgerAccount,
         direction: r.direction as LedgerEntryInput['direction'],
@@ -759,8 +956,10 @@ export interface PaymentMethodPlan {
   fees: FeeRow[];
   moneyLegChanges: boolean;
   feeChanges: boolean;
-  /** Die getauschte Zeile bei einer Buchung mit mehreren Geldzeilen. */
-  swapId: string | null;
+  /** Die getauschten Zeilen bei einer Buchung mit mehreren Geldzeilen. */
+  swapIds: string[] | null;
+  /** Abhängige Quellen mit ihren lebenden Zeilen (Konto = altes Geldkonto). */
+  depRows: Array<{ sourceModule: SourceModule; sourceId: string; rows: LiveRow[] }>;
 }
 
 function cleanReason(raw: unknown): string {
@@ -799,14 +998,14 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
   const from = accountOf(l.method);
   const to = accountOf(newMethod);
   const moneyLegChanges = from !== to;
-  let swapId: string | null = null;
+  let swapIds: string[] | null = null;
   if (moneyLegChanges) {
     if (l.pick) {
-      const hit = l.pick(rows, from);
-      if (!hit) {
+      const hits = l.pick(rows, from);
+      if (hits.length === 0) {
         throw nein('PAYMENT_LEDGER_UNEXPECTED', `The booking does not show the ${from} line of this payment — it is not changed automatically. Nothing was changed.`);
       }
-      swapId = hit.id;
+      swapIds = hits.map((h) => h.id);
     } else {
       const hits = rows.filter((r) => r.account === from);
       const other = rows.filter((r) => r.account === to);
@@ -815,6 +1014,11 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
       }
     }
   }
+  // Abhängige Buchungen: ihre lebenden Zeilen mit dem alten Geldkonto wechseln mit.
+  const depRows = (l.deps ?? [])
+    .map((d) => ({ ...d, rows: liveRows(d.sourceModule, d.sourceId) }))
+    .filter((d) => d.rows.some((r) => r.account === from));
+  if (l.check) l.check(newMethod, depRows.flatMap((d) => d.rows));
   // Kartengebühr: alt (diese Zahlung) und neu — nur in Modulen mit Kartengebühr.
   const fees = l.method === 'card' ? activeFees(l) : [];
   if (fees.length > 1) {
@@ -831,11 +1035,12 @@ export function planPaymentMethodChange(req: PaymentMethodChangeRequest, ctx: Pa
   // Stichtag und gemeldete Quartale: der Tag der Buchungen (Gegen- und Neubuchung) und der Gebühr.
   const dates: CorrectionDate[] = [
     ...rows.map((r) => ({ iso: r.occurred_at, what: `the ${adapter.label}` })),
+    ...depRows.flatMap((d) => d.rows.map((r) => ({ iso: r.occurred_at, what: 'its dependent booking' }))),
     ...fees.flatMap((f) => activeSourceDates('EXPENSE', f.id).map((iso) => ({ iso, what: 'its card fee' }))),
   ];
   const issue = correctionDateIssue(ctx.branchId, dates);
   if (issue) throw nein((issue as { code?: string }).code ?? 'CORRECTION_DATE_LOCKED', issue.message);
-  return { loaded: l, newMethod, newBrand, rows, fees, moneyLegChanges, feeChanges, swapId };
+  return { loaded: l, newMethod, newBrand, rows, fees, moneyLegChanges, feeChanges, swapIds, depRows };
 }
 
 // ── Schreiben ────────────────────────────────────────────────────────────────
@@ -854,7 +1059,11 @@ export function changePaymentMethodInHouse(req: PaymentMethodChangeRequest, ctx:
 
   // 1) Geld: Gegenbuchung an den Originaltagen + dieselben Zeilen mit dem neuen Konto.
   if (plan.moneyLegChanges) {
-    rebookMoneyLeg(l.sourceModule, l.sourceId, rows, accountOf(l.method), accountOf(newMethod), newRowMethod, ctx.now, reason, plan.swapId);
+    rebookMoneyLeg(l.sourceModule, l.sourceId, rows, accountOf(l.method), accountOf(newMethod), newRowMethod, ctx.now, reason, plan.swapIds);
+    // Abhängige Buchungen ebenso (Gegenbuchung am Originaltag, dieselben Zeilen mit dem neuen Konto).
+    for (const d of plan.depRows) {
+      rebookMoneyLeg(d.sourceModule, d.sourceId, d.rows, accountOf(l.method), accountOf(newMethod), newRowMethod, ctx.now, reason, null);
+    }
   }
 
   // 2) Kartengebühr: die alte an ihrem Tag gegenbuchen und stornieren …

@@ -621,11 +621,40 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
 
   // CONSIGNOR PAYOUT (Plan §Commission §8): du schuldest Besitzer, Auszahlung ist Outflow.
   // Wird als EXPENSE_OUT kategorisiert (liability settlement).
+  // v0.8.123 — je LEBENDE Auszahlungsbuchung eine Zeile (Tag, Konto und Betrag aus dem Hauptbuch, auch Teilauszahlungen),
+  // mit „Change method"; nur eine vollständig bezahlte Kommission ohne solche Buchung (Altbestand) bleibt die Sammelzeile.
+  const payoutRows = safeQuery('consignment_payout_entries',
+    `SELECT e1.source_id, e1.account, e1.amount, e1.occurred_at, e1.created_at, c.id AS con_id, c.consignment_number, c.revision
+       FROM ledger_entries e1
+       JOIN consignments c ON e1.metadata_json LIKE '%"consignmentId":"' || c.id || '"%'
+      WHERE e1.source_module = 'CONSIGNMENT_PAYOUT' AND e1.direction = 'CREDIT' AND e1.reverses_entry_id IS NULL
+        AND e1.account IN ('CASH', 'BANK', 'BENEFIT') AND c.branch_id = ?
+        AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`,
+    [branchId]
+  );
+  const mitBuchung = new Set<string>();
+  for (const p of payoutRows) {
+    mitBuchung.add(p.con_id as string);
+    const method = String(p.account).toLowerCase();
+    txs.push({
+      id: `cpay-${p.source_id}`,
+      date: String(p.occurred_at ?? '').slice(0, 10),
+      createdAt: (p.created_at as string) || String(p.occurred_at ?? ''),
+      type: 'EXPENSE_OUT',
+      account: accountFor(method),
+      amount: (p.amount as number) || 0,
+      flow: 'out',
+      relatedModule: 'consignment',
+      relatedEntityId: p.con_id as string,
+      description: `Consignor payout · ${p.consignment_number || ''}`,
+      change: { kind: 'consignment_payout', paymentId: String(p.source_id), method, revision: Number(p.revision ?? 0) },
+    });
+  }
   const payouts = safeQuery('consignment_payouts',
     `SELECT id, consignment_number, payout_amount, payout_method, payout_date, updated_at
      FROM consignments WHERE branch_id = ? AND payout_status = 'paid' AND payout_amount > 0`,
     [branchId]
-  );
+  ).filter((p) => !mitBuchung.has(p.id as string));
   for (const p of payouts) {
     const date = (p.payout_date as string) || '';
     txs.push({
@@ -650,7 +679,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
   // (bucht CR CUSTOMER_CREDIT, kein Cash/Bank). Sonst Phantom-Bank-Zeile im Log
   // (accountFor('credit')→'bank'). Analog zur purchase_returns-Query.
   const salesRet = safeQuery('sales_returns',
-    `SELECT id, refund_amount, refund_paid_amount, refund_paid_date, refund_method, return_date, return_number, invoice_id, created_at,
+    `SELECT id, refund_amount, refund_paid_amount, refund_paid_date, refund_method, return_date, return_number, invoice_id, created_at, revision,
             (SELECT cn.id FROM credit_notes cn WHERE cn.sales_return_id = sales_returns.id LIMIT 1) AS credit_note_id
      FROM sales_returns WHERE branch_id = ? AND status != 'REJECTED'
        AND (refund_paid_amount > 0 OR refund_amount > 0)
@@ -679,6 +708,9 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       link: (r.credit_note_id as string)
         ? `/credit-notes/${r.credit_note_id}`
         : ((r.invoice_id as string) ? `/invoices/${r.invoice_id}` : undefined),
+      // v0.8.123 — ausgezahlte Erstattung (Kasse/Bank/Benefit; eine Karten-Erstattung bleibt, wie sie ist).
+      ...(paid > 0 && ['cash', 'bank', 'benefit'].includes(String(r.refund_method ?? ''))
+        ? { change: { kind: 'sales_return_refund' as const, paymentId: String(r.id), method: String(r.refund_method), revision: Number(r.revision ?? 0) } } : {}),
     });
   }
 
@@ -687,7 +719,7 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
   // Kundenretouren); das Geld erscheint erst mit dem tatsächlichen Eingang (supplier_credit_refunds, unten).
   const purchRet = safeQuery('purchase_returns',
     // v0.8.101 — dazu die getrennt erstatteten Zusatzkosten (Reparatur …): auch sie kommen als Geld vom Lieferanten zurück.
-    `SELECT id, refund_amount + COALESCE(added_cost_refund, 0) AS refund_amount, refund_method, return_date, return_number, purchase_id, created_at
+    `SELECT id, refund_amount + COALESCE(added_cost_refund, 0) AS refund_amount, refund_method, return_date, return_number, purchase_id, created_at, status
      FROM purchase_returns WHERE branch_id = ? AND refund_amount + COALESCE(added_cost_refund, 0) > 0
        -- v0.8.101 „Cancel return": war das Geld echt geflossen und ging beim Storno an den Lieferanten zurück (REVERSED), bleibt
        -- der Eingang stehen (Historie) und die Rückzahlung erscheint unten als eigener Ausgang. Ein ERFASSUNGSFEHLER (ENTRY_ERROR,
@@ -711,6 +743,36 @@ export function bankTransactionsFor(ctx: BusinessReadContext, transfers: BankTra
       description: `Purchase refund · ${r.return_number || ''}`,
       // v0.3.3 — Refund hat keine eigene Detail-Page → auf die Quell-Purchase verlinken.
       link: (r.purchase_id as string) ? `/purchases/${r.purchase_id}` : undefined,
+      // v0.8.123 — Erstattung in Geld einer nicht stornierten Rückgabe.
+      ...(String(r.status ?? '').toUpperCase() !== 'CANCELLED' && ['cash', 'bank', 'benefit'].includes(String(r.refund_method ?? ''))
+        ? { change: { kind: 'purchase_return_refund' as const, paymentId: String(r.id), method: String(r.refund_method) } } : {}),
+    });
+  }
+
+  // v0.8.123 — REFUND_OUT: Erstattung beim Storno eines Auftrags (die lebende Geldzeile der Buchung `refund:<Auftrag>`).
+  // Vorher fehlte dieser Geldabgang in der Liste (der Saldo kam schon immer aus dem Hauptbuch).
+  const orderRefunds = safeQuery('order_cancel_refunds',
+    `SELECT o.id, o.order_number, o.revision, e1.account, e1.amount, e1.occurred_at, e1.created_at
+       FROM ledger_entries e1 JOIN orders o ON e1.source_id = 'refund:' || o.id
+      WHERE e1.source_module = 'ORDER_CANCEL' AND e1.direction = 'CREDIT' AND e1.reverses_entry_id IS NULL
+        AND e1.account IN ('CASH', 'BANK', 'BENEFIT') AND o.branch_id = ?
+        AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`,
+    [branchId]
+  );
+  for (const r of orderRefunds) {
+    const method = String(r.account).toLowerCase();
+    txs.push({
+      id: `ocref-${r.id}`,
+      date: String(r.occurred_at ?? '').slice(0, 10),
+      createdAt: (r.created_at as string) || String(r.occurred_at ?? ''),
+      type: 'REFUND',
+      account: accountFor(method),
+      amount: (r.amount as number) || 0,
+      flow: 'out',
+      relatedModule: 'order',
+      relatedEntityId: r.id as string,
+      description: `Order cancellation refund · ${r.order_number || ''}`,
+      change: { kind: 'order_cancel_refund', paymentId: String(r.id), method, revision: Number(r.revision ?? 0) },
     });
   }
 

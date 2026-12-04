@@ -65,6 +65,8 @@ function emptyLine(): ScrapTradeLineInput {
 
 export function ScrapTradeForm({ initial, submitLabel, onSubmit, onCancel, disabled = false, busy = false }: ScrapTradeFormProps) {
   const { customers, loadCustomers } = useCustomerStore();
+  // v0.8.123 — ein bestehendes (gebuchtes) Geschäft: die Wege seiner Teilzahlungen wechseln nur über „Change method“.
+  const gebucht = !!initial && initial.status !== 'cancelled';
   const { suppliers, loadSuppliers } = useSupplierStore();
 
   // MEDIA-SCRAP — die gespeicherten Fotos einmal holen (geprüft) und als Objekt-URLs zeigen; beim
@@ -365,6 +367,7 @@ export function ScrapTradeForm({ initial, submitLabel, onSubmit, onCancel, disab
             target={totals.purchase}
             onChange={splits => patch('paymentsOut', splits)}
             disabled={disabled}
+            lockedCount={gebucht ? (initial?.paymentsOut?.length ?? 0) : 0}
           />
           <SplitPaymentEditor
             label="Payment In (from Buyer)"
@@ -373,8 +376,14 @@ export function ScrapTradeForm({ initial, submitLabel, onSubmit, onCancel, disab
             target={totals.sale}
             onChange={splits => patch('paymentsIn', splits)}
             disabled={disabled}
+            lockedCount={gebucht ? (initial?.paymentsIn?.length ?? 0) : 0}
           />
         </div>
+        {gebucht && (
+          <div data-scrap-pay-locked style={{ fontSize: 11, color: '#6B7280', marginTop: 8 }}>
+            Booked payments keep their method here — to correct a method use „Change method&quot; in Banking (original day, reason required).
+          </div>
+        )}
 
         {/* Totals + Profit Display */}
         <div
@@ -466,7 +475,7 @@ function TotalCell({ label, value, valueBhd }: { label: string; value?: string; 
 }
 
 function SplitPaymentEditor({
-  label, side, splits, target, onChange, disabled,
+  label, side, splits, target, onChange, disabled, lockedCount = 0,
 }: {
   label: string;
   side: 'out' | 'in';
@@ -474,6 +483,8 @@ function SplitPaymentEditor({
   target: number;
   onChange: (splits: ScrapTradePaymentInput[]) => void;
   disabled: boolean;
+  /** v0.8.123 — so viele vorhandene (gebuchte) Teilzahlungen behalten ihren Weg; Korrektur über „Change method". */
+  lockedCount?: number;
 }) {
   const sum = useMemo(() => splits.reduce((s, p) => s + (Number(p.amount) || 0), 0), [splits]);
   const remaining = Math.round((target - sum) * 1000) / 1000;
@@ -534,8 +545,8 @@ function SplitPaymentEditor({
                   key={opt.value}
                   type="button"
                   data-scrap-pay-method={opt.value}
-                  onClick={() => patchSplit(idx, 'method', opt.value)}
-                  disabled={disabled}
+                  onClick={() => { if (!(idx < lockedCount && opt.value !== split.method)) patchSplit(idx, 'method', opt.value); }}
+                  disabled={disabled || (idx < lockedCount && opt.value !== split.method)}
                   style={{
                     padding: '5px 10px', fontSize: 11, borderRadius: 999,
                     border: '1px solid ' + (split.method === opt.value ? '#0F0F10' : '#E5E9EE'),

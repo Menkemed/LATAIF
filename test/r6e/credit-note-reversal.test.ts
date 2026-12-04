@@ -725,6 +725,7 @@ marker('CENTRAL_UI_R6E_PAID_REFUND_CANCEL_CONTRACT_PINNED');
     'src/core/offsets/party-offset-restore.ts': 'Sperre beim Aufheben einer Verrechnung: spätere Gutschrift ohne CANCELLED',
     'src/core/reports/reconciliation-snapshot.ts': 'Abstimmung ohne CANCELLED',
     'src/core/returns/return-cancel-house.ts': 'der Storno selbst (setzt CANCELLED)',
+    'src/core/payments/payment-method-change.ts': 'v0.8.123 Erstattungsweg einer Verkaufsrückgabe: nur die lebende Gutschrift (ohne CANCELLED), Weg mitführen',
     'src/core/sync/sync-service.ts': 'Tabellenzuordnung des Abgleichs',
     'src/core/db/database.ts': 'Schema/Migration',
     'src/stores/bankingStore.ts': 'Verweis; Retouren REJECTED und Guthaben-Erstattung ausgeschlossen',
