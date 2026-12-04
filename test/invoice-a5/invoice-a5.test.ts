@@ -68,7 +68,8 @@ const margin = buildInvoiceA5Data({ ...basis, invoice: { number: 'B0712', status
     { productId: 'w', quantity: 1, taxScheme: 'MARGIN', vatRate: 10, vatAmount: 180, lineTotal: 4500 },
     { productId: 'g', quantity: 2, taxScheme: 'MARGIN', vatRate: 10, vatAmount: 90, lineTotal: 5000 },
   ] } });
-ok(margin.title === 'TAX INVOICE' && margin.marginNotice && margin.lines.every((l) => l.vatPct === 0 && l.vatAmount === 0)
+// v0.8.124 (Owner) — der Titel folgt der Zahlung: 0 bezahlt → „UNPAID INVOICE", auch wenn der interne Status FINAL wäre.
+ok(margin.title === 'UNPAID INVOICE' && margin.marginNotice && margin.lines.every((l) => l.vatPct === 0 && l.vatAmount === 0)
   && margin.lines[1].rate === 2500 && margin.lines[1].qty === 2 && margin.lines[0].rate === 4500,
   'MARGIN keine Steuer auf dem Beleg (0 %, 0.000), Preis inklusive, Stückpreis je Menge — und der Margin-Hinweis');
 ok(margin.subtotal === 9500 && margin.vatTotal === 0 && margin.grandTotal === 9500 && margin.vatLabel === 'VAT Amount (0%)'
@@ -94,13 +95,17 @@ const storniert = buildInvoiceA5Data({ ...basis, invoice: { number: 'B0714', sta
   lines: [{ productId: 'c', quantity: 1, taxScheme: 'VAT_10', vatRate: 10, vatAmount: 100, lineTotal: 1100 }] } });
 ok(ohneMargin.title === 'PROFORMA INVOICE' && !ohneMargin.marginNotice && ohneMargin.invoice[1][1] === '01-Sep-26' && storniert.stamp === 'CANCELLED' && storniert.title === 'TAX INVOICE',
   'STATUS Entwurf = Proforma, storniert = Stempel, ohne Margin-Zeile kein Hinweis');
-ok(gemischt.title === 'ADVANCE PAYMENT INVOICE' && margin.title === 'TAX INVOICE' && invoiceA5Html(gemischt).includes('<h1>ADVANCE PAYMENT INVOICE</h1>'),
-  'STATUS angezahlt (PARTIAL) = „Advance Payment Invoice", final = „Tax Invoice"');
+const voll = buildInvoiceA5Data({ ...basis, invoice: { number: 'B0715', status: 'FINAL', issuedAt: '2026-08-31', grossAmount: 9500, paidAmount: 9500,
+  lines: [{ productId: 'w', quantity: 1, taxScheme: 'MARGIN', vatRate: 10, vatAmount: 180, lineTotal: 9500 }] } });
+ok(gemischt.title === 'ADVANCE PAYMENT INVOICE' && voll.title === 'TAX INVOICE' && margin.title === 'UNPAID INVOICE'
+  && invoiceA5Html(gemischt).includes('<h1>ADVANCE PAYMENT INVOICE</h1>'),
+  'STATUS nach Zahlung: angezahlt = „Advance Payment Invoice", voll bezahlt = „Tax Invoice", unbezahlt = „Unpaid Invoice"');
 
 // ── HTML ──
 {
   const h = invoiceA5Html(margin);
-  ok(/@page \{ size: A5 portrait;/.test(h) && /<h1>TAX INVOICE<\/h1>/.test(h), 'HTML Seitenformat A5 hoch, Titel „TAX INVOICE"');
+  ok(/@page \{ size: A5 portrait;/.test(h) && /<h1>UNPAID INVOICE<\/h1>/.test(h) && /<h1>TAX INVOICE<\/h1>/.test(invoiceA5Html(voll)),
+    'HTML Seitenformat A5 hoch, Titel „UNPAID INVOICE" bzw. bezahlt „TAX INVOICE"');
   ok(['Item Description', 'Qty', 'Rate<span>(BHD)</span>', 'VAT<span>%</span>', 'VAT Amount<span>(BHD)</span>', 'Amount<span>(BHD)</span>', 'Customer Details', 'Invoice Details',
     'Amount in Words :', 'Subtotal', 'Grand Total', 'VAT HAS BEEN IMPOSED USING THE PROFIT MARGIN SCHEME', 'Terms &amp; Conditions:', 'Customer’s Signature', 'Authorised Signatory']
     .every((t) => h.includes(t)), 'HTML alle Teile der Vorlage: Spalten, Kunde/Rechnung, Worte, Summen, Hinweis, Bedingungen, Unterschriften');

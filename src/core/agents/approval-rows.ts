@@ -3,6 +3,7 @@
 // Ohne Store, ohne DB — unter node testbar.
 import type { AgentTransfer, Invoice } from '@/core/models/types';
 import type { ItemListFilter } from '@/core/pdf/itemListPdf';
+import { agentReceivableOf, isCustomerCollected } from './agent-overview.ts';
 
 export function filterApprovalTransfers(transfers: AgentTransfer[], filter: ItemListFilter): AgentTransfer[] {
   switch (filter) {
@@ -16,6 +17,8 @@ export function filterApprovalTransfers(transfers: AgentTransfer[], filter: Item
 export function approvalStatusLabel(t: AgentTransfer, invoice?: Invoice): string {
   if (t.status === 'returned') return 'Returned';
   if (t.status === 'transferred') return 'On Approval';
+  // v0.8.124 — „I collected from customer": die Rechnung gehört dem Endkunden; ihr Zahlstand ist kein Agentenstatus.
+  if (isCustomerCollected(t) && (t.status === 'sold' || t.status === 'settled')) return 'Sold (I collected)';
   if (t.invoiceId && invoice) {
     const paid = invoice.paidAmount || 0;
     const gross = invoice.grossAmount || 0;
@@ -35,7 +38,8 @@ export interface ApprovalRowMoney {
   ourPrice: number;
   /** Verkaufspreis beim Endkunden, falls erfasst. */
   salePrice: number | null;
-  /** Unsere Forderung — nur bei verkauften Stücken (Rechnung brutto, sonst Abrechnungsbetrag). */
+  /** Unsere Forderung AN DEN AGENTEN — nur bei verkauften „Agent collected"-Stücken (Rechnung an den Agenten brutto,
+   *  sonst Abrechnungsbetrag). „I collected" und stornierte Rechnungen: keine Agentenforderung (null). */
   amountDue: number | null;
   paid: number | null;
   outstanding: number | null;
@@ -47,11 +51,9 @@ export interface ApprovalRowMoney {
  */
 export function approvalRowMoney(t: AgentTransfer, invoice?: Invoice): ApprovalRowMoney {
   const base = { ourPrice: t.agentPrice || 0, salePrice: t.actualSalePrice ?? null };
-  if (!isApprovalSold(t)) return { ...base, amountDue: null, paid: null, outstanding: null };
-  const amountDue = invoice ? (invoice.grossAmount || 0) : ((t.settlementAmount ?? t.actualSalePrice ?? t.agentPrice) || 0);
-  const paid = invoice
-    ? (invoice.paidAmount || 0)
-    : t.settlementStatus === 'paid' ? (t.settlementAmount ?? amountDue)
-    : t.settlementStatus === 'partial' ? (t.settlementPaidAmount || 0) : 0;
-  return { ...base, amountDue, paid, outstanding: Math.max(0, amountDue - paid) };
+  // v0.8.124 — dieselbe Regel wie Übersicht/Detail/Statement (core/agents/agent-overview.ts). Vorher stand bei
+  // „I collected" die KUNDENrechnung (z. B. 250) als Forderung an den Agenten im Druck und im Excel.
+  const rec = isApprovalSold(t) ? agentReceivableOf(t, (iid) => (invoice && iid === t.invoiceId ? invoice : undefined)) : null;
+  if (!rec) return { ...base, amountDue: null, paid: null, outstanding: null };
+  return { ...base, amountDue: rec.amount, paid: rec.paid, outstanding: rec.open };
 }

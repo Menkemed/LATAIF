@@ -71,6 +71,7 @@ import { SettleBalanceLauncher } from '@/components/parties/SettleBalanceLaunche
 import { reverseDebtOffsetOnPrimary } from '@/core/offsets/party-offsets';
 import { NO_DEBT_OFFSET, type OffsetRef } from '@/core/offsets/party-offset-reads';
 import { movesPieceStock } from '@/core/lots/stock-contract';
+import { invoiceDisplayStatus, type InvoiceReturnState } from '@/core/invoices/invoice-display-status';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '\u2014';
@@ -165,23 +166,15 @@ export function InvoiceDetail() {
 
   useEffect(() => { loadInvoices(); loadCustomers(); loadProducts(); loadCategories(); loadSalesReturns(); loadCreditNotes(); loadRepairs(); loadEmployees(); }, [loadInvoices, loadCustomers, loadProducts, loadCategories, loadSalesReturns, loadCreditNotes, loadRepairs, loadEmployees]);
 
-  // Derived status label — industry-standard naming (SAP/Xero/QuickBooks):
-  // CANCELLED → Cancelled
-  // DRAFT → Pending
-  // gross-credits = 0 → Cancelled (fully credited)
-  // paid >= gross-credits → Paid
-  // paid > 0 → Partially Paid
-  // paid = 0 → Unpaid
+  // v0.8.124 — derselbe Anzeige-Status wie Rechnungsliste, Artikel, Mitarbeiter und PDF-Titel
+  // (core/invoices/invoice-display-status.ts): Draft · Unpaid · Partially Paid · Paid · (Partially) Returned ·
+  // Credited · Cancelled. Der interne Status PARTIAL/FINAL bleibt unverändert.
   function derivedInvoiceLabel(inv: { status: string; grossAmount: number; paidAmount: number; id: string }): string {
-    if (inv.status === 'CANCELLED') return 'Cancelled';
-    if (inv.status === 'DRAFT') return 'Pending';
     // R6E-CN — eine stornierte Gutschrift mindert nichts mehr (ihre Buchung ist umgekehrt).
     const credited = (creditNotes || []).filter(cn => cn.invoiceId === inv.id && cn.status !== 'CANCELLED').reduce((s, cn) => s + (cn.totalAmount || 0), 0);
-    const effGross = Math.max(0, inv.grossAmount - credited);
-    if (effGross < 0.01 && credited > 0) return 'Credited';
-    if (inv.paidAmount >= effGross - 0.01) return 'Paid';
-    if (inv.paidAmount > 0) return 'Partially Paid';
-    return 'Unpaid';
+    let returnState: InvoiceReturnState = 'NONE';
+    try { returnState = getInvoiceReturnSummary(inv.id, inv.grossAmount, inv.paidAmount).returnState; } catch { /* ohne Retourenübersicht */ }
+    return invoiceDisplayStatus(inv, returnState, credited);
   }
 
   const invoice = useMemo(() => invoices.find(i => i.id === id), [invoices, id]);
@@ -737,7 +730,8 @@ export function InvoiceDetail() {
                   return <Button variant="secondary" onClick={openReturnModal}><RotateCcw size={14} /> Create Return</Button>;
                 })()}
                 {canCancel && perm.canEditInvoices && <Button variant="danger" onClick={() => setConfirmCancel(true)}><XCircle size={14} /> Cancel</Button>}
-                {perm.canDeleteInvoices && !isPaid && <Button variant="danger" {...primaryOnlyDeleteProps()} onClick={() => setConfirmDelete(true)}>Delete</Button>}
+                {/* v0.8.124 — Löschen nur für Entwürfe (ohne Zahlung/Buchung/Verknüpfung; der Store prüft hart). */}
+                {perm.canDeleteInvoices && invoice.status === 'DRAFT' && !isPaid && <Button variant="danger" {...primaryOnlyDeleteProps()} onClick={() => setConfirmDelete(true)} data-invoice-delete>Delete</Button>}
               </>
           </div>
         </div>

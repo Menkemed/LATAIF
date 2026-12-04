@@ -7,6 +7,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import type { Agent, AgentTransfer } from '@/core/models/types';
 import type { AgentShareMovement } from '@/core/agents/agent-share';
+import { agentOverview, type AgentInvoiceLookup, type AgentReceivableRow, type AgentShareRow } from '../agents/agent-overview.ts';
 
 const esc = (v: unknown): string => String(v ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
@@ -22,43 +23,37 @@ export interface AgentStatementInput {
   invoiceLabel: (invoiceId: string) => string;
   branchName?: string;
   printedAt?: Date;
+  /** v0.8.124 — Rechnungsstand (Status/Betrag/bezahlt): Agent-collected-Rechnungen an den Agenten zählen zur Forderung. */
+  invoiceOf?: AgentInvoiceLookup;
 }
 
 export interface AgentStatementFigures {
   receivable: number;
   payable: number;
   reclaim: number;
-  receivableRows: Array<{ t: AgentTransfer; open: number }>;
-  shareRows: Array<{ t: AgentTransfer; share: number; paid: number; offset: number; repaid: number; outstanding: number }>;
+  receivableRows: AgentReceivableRow[];
+  shareRows: AgentShareRow[];
 }
 
 /** Die Zahlen des Auszugs — rein (auch für Tests). */
-export function agentStatementFigures(transfers: readonly AgentTransfer[]): AgentStatementFigures {
-  const receivableRows = transfers
-    .filter((t) => t.status === 'sold' && !t.invoiceId && t.collectionMode !== 'CUSTOMER')
-    .map((t) => ({ t, open: Math.max(0, (t.settlementAmount || 0) - (t.settlementPaidAmount || 0)) }))
-    .filter((r) => r.open > 0.0005);
-  const shareRows = transfers
-    .filter((t) => t.agentShare && (t.collectionMode === 'CUSTOMER' || t.agentShare.share !== 0 || t.agentShare.hasSettlement))
-    .map((t) => ({ t, ...t.agentShare! }));
-  const receivable = receivableRows.reduce((s, r) => s + r.open, 0);
-  let payable = 0, reclaim = 0;
-  for (const r of shareRows) { if (r.outstanding > 0) payable += r.outstanding; else reclaim += -r.outstanding; }
-  const r3 = (n: number) => Math.round(n * 1000) / 1000;
-  return { receivable: r3(receivable), payable: r3(payable), reclaim: r3(reclaim), receivableRows, shareRows };
+// v0.8.124 — dieselbe Berechnung wie Übersicht und Agentendetail (core/agents/agent-overview.ts).
+export function agentStatementFigures(transfers: readonly AgentTransfer[], invoiceOf?: AgentInvoiceLookup): AgentStatementFigures {
+  const o = agentOverview(transfers, invoiceOf);
+  return { receivable: o.agentReceivable, payable: o.agentPayable, reclaim: o.agentReclaim,
+    receivableRows: o.receivableRows.filter((r) => r.open > 0.0005), shareRows: o.shareRows };
 }
 
 const KIND: Record<string, string> = { SHARE: 'Agent share', PAYMENT: 'Paid to agent', REPAYMENT: 'Repaid by agent', OFFSET: 'Offset' };
 
 export function agentStatementHtml(inp: AgentStatementInput): string {
-  const f = agentStatementFigures(inp.transfers);
+  const f = agentStatementFigures(inp.transfers, inp.invoiceOf);
   const at = inp.printedAt ?? new Date();
   const th = 'text-align:left;border-bottom:1px solid #999;padding:4px 6px;font-size:10px;text-transform:uppercase;color:#555';
   const td = 'padding:4px 6px;border-bottom:1px solid #eee;font-size:11px';
   const num = `${td};text-align:right;font-family:monospace`;
   const recRows = f.receivableRows.map((r) => `<tr><td style="${td}">${esc(r.t.transferNumber)}</td><td style="${td}">${esc(inp.itemLabel(r.t))}</td>`
-    + `<td style="${td}">${esc((r.t.soldAt || '').slice(0, 10))}</td><td style="${num}">${bhd(r.t.settlementAmount || 0)}</td>`
-    + `<td style="${num}">${bhd(r.t.settlementPaidAmount || 0)}</td><td style="${num}">${bhd(r.open)}</td></tr>`).join('');
+    + `<td style="${td}">${esc((r.t.soldAt || '').slice(0, 10))}</td><td style="${num}">${bhd(r.amount)}</td>`
+    + `<td style="${num}">${bhd(r.paid)}</td><td style="${num}">${bhd(r.open)}</td></tr>`).join('');
   const shareRows = f.shareRows.map((r) => `<tr><td style="${td}">${esc(r.t.transferNumber)}</td><td style="${td}">${esc(inp.itemLabel(r.t))}</td>`
     + `<td style="${td}">${r.t.invoiceId ? esc(inp.invoiceLabel(r.t.invoiceId)) : '—'}</td><td style="${num}">${bhd(r.share)}</td>`
     + `<td style="${num}">${bhd(r.paid)}</td><td style="${num}">${bhd(r.offset)}</td><td style="${num}">${bhd(r.repaid)}</td>`

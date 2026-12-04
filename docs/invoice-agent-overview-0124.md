@@ -1,0 +1,164 @@
+# v0.8.124 — Rechnungsstatus-Anzeige, Rechnungsliste, Löschen, Agentenübersicht
+
+Stand 04.12.2026. Basis v0.8.123 (main `390445a8`). Reine Anzeige- und Regeländerung:
+- keine DB-Migration
+- keine Änderung an Buchung, VAT-Logik oder NBR-Export
+- keine produktiven Daten berührt
+
+## 1. Rechnungsstatus — eine Anzeige
+
+Der interne Status bleibt unverändert:
+
+| Status | Bedeutung |
+|---|---|
+| `DRAFT` | Entwurf |
+| `PARTIAL` | ausgestellt, nicht voll bezahlt; auch der Startstatus jeder ausgestellten Rechnung |
+| `FINAL` | voll bezahlt |
+| `CANCELLED` | storniert |
+| `RETURNED` | retourniert |
+
+VAT-Export, Buchung und `openCount` lesen weiter nur ihn.
+
+Die Anzeige kommt aus **einer** Funktion: `src/core/invoices/invoice-display-status.ts`.
+
+| Lage | Anzeige |
+|---|---|
+| keine Zahlung | **Unpaid** |
+| teilweise bezahlt | **Partially Paid** |
+| voll bezahlt | **Paid** |
+| Entwurf | Draft (Detail bisher „Pending") |
+| Retoure | Returned / Partially Returned |
+| voll gutgeschrieben | Credited |
+| storniert | Cancelled |
+
+Genutzt von:
+- Rechnungsliste
+- Rechnungsdetail (Kopf und Feld „Status")
+- Artikelansicht (Verkäufe)
+- Mitarbeiteransicht (Sales)
+
+Vorher zeigten Artikel und Mitarbeiter den rohen Status („Partially Paid" bzw. „partial") auch bei 0 BHD Zahlung, z. B. PINV-59.
+
+## 2. PDF-Titel (Owner-Entscheidung)
+
+`invoicePdfTitle` in `core/pdf/invoice-a5.ts`:
+
+| Zahlung | Titel |
+|---|---|
+| keine Zahlung | UNPAID INVOICE |
+| teilweise | ADVANCE PAYMENT INVOICE |
+| voll | TAX INVOICE |
+
+Sonderfälle unverändert:
+- Entwurf → PROFORMA INVOICE.
+- Storniert bzw. retourniert → TAX INVOICE.
+- Storniert zusätzlich mit Stempel CANCELLED.
+
+Der Titel folgt dem bezahlten Betrag, nicht dem internen Status.
+
+## 3. Rechnungsliste
+
+Filter: **All | Open | Draft | Unpaid | Partial | Paid | Returned | Cancelled**
+
+Die Filter richten sich nach dem angezeigten Status:
+- **All**: alles außer Stornierten.
+- **Cancelled**: nur die Stornierten.
+- **Open**: Unpaid + Partially Paid; genau die Zeilen mit „Pay"-Knopf, wie Dashboard „Add Payment".
+- **Returned**: auch Teilretouren.
+- Der Dashboard-Unterfilter `returns` bleibt.
+- Alte Links `?filter=FINAL` zeigen „Paid".
+
+Stornierte Rechnungen (Referenz PINV-2026-000058, 190 BHD):
+- Remaining immer „—", nie rot.
+- Der Rechnungsbetrag bleibt sichtbar.
+- Die offene Anzahl im Untertitel zählte sie schon vorher nicht (`invoiceListExtrasFor` schließt CANCELLED aus).
+- Die Liste hat keine weitere Summe.
+
+## 4. Löschen
+
+`deleteInvoice` (nur am Primary) löscht **nur einen Entwurf**:
+- ohne Zahlung (`payments`)
+- ohne Buchung (`ledger_entries` der Rechnung oder ihrer Zahlungen)
+- ohne Agentenverknüpfung (`agent_transfers.invoice_id`)
+
+Die bestehenden Sperren bleiben: Kommission, VAT-Quartal, Verrechnung, Storno, Retoure/Gutschrift.
+
+Sonst gibt es die Ablehnung `INVOICE_DELETE_NOT_DRAFT`, ohne dass etwas geschrieben wird. Ausgestellte und stornierte Rechnungen bleiben; die Korrektur ist das Storno.
+
+Der Knopf „Delete" erscheint nur bei Entwürfen.
+
+Rechnungsnummern kommen aus dem Zähler `document_sequences` und werden nie wiederverwendet. Ein Test belegt das.
+
+## 5. Agentenübersicht — eine Berechnung
+
+### Ursache der 190
+
+Fall: Lataif Babul Bahrain, TRF-2026-00030, PINV-2026-000059.
+
+Die Kachel in Approvals und die KPIs im Agentendetail zählten als „Total Sold" den Abrechnungsbetrag `settlementAmount`. Bei „I collected" ist das Our Price + unser Mehrerlösanteil: 130 + 60 = 190, nicht der Verkaufspreis 250.
+
+„Paid" nahm die **Kundenrechnung**, „Outstanding" = Sold − Paid. Die Abrechnungsart wurde ignoriert.
+
+Ebenso falsch: Approval-Druck und -Excel (`approvalRowMoney`). Sie zeigten bei „I collected" die Kundenrechnung (250) als Forderung an den Agenten.
+
+Das war ein Anzeigefehler, kein Buchungsfehler. Die Buchungen von PINV-59 wurden am 04.12. lesend geprüft: Forderung 250 beim Kunden, Agentenanteil 60 als Verbindlichkeit, Hauptbuch ausgeglichen. Sie bleiben unverändert.
+
+### Jetzt
+
+`src/core/agents/agent-overview.ts` → `agentOverview(transfers, invoiceOf)`. Rein, Primary = PC2 (Transfers mit Abrechnungsart und Anteil über `loadAgentTransfersFor` / `store.agents.get`).
+
+| Zahl | Regel |
+|---|---|
+| Total Given | Our Price, ohne zurückgegebene/stornierte Transfers |
+| Total Sold | tatsächlicher Verkaufspreis (`actualSalePrice`), ohne stornierte Rechnungen |
+| Agent Receivable | „Agent collected" ohne Rechnung: Abrechnung − bezahlt (Verrechnungen eingeschlossen); mit Rechnung an den Agenten: offener Rechnungsbetrag |
+| Agent Payable | offener Agentenanteil („I collected") |
+| Agent Reclaim | zu viel ausgezahlter Anteil (eigene Zahl) |
+| Customer Receivable | „I collected": offene Kundenrechnung; nur Information, gehört dem Kundenkonto |
+
+Geldbewegungen werden getrennt geführt:
+
+| Bewegung | Richtung |
+|---|---|
+| vom Agenten erhalten | Eingang, ohne Verrechnungen |
+| mit Anteil verrechnet | kein Geldfluss |
+| an den Agenten ausgezahlt | Ausgang |
+| vom Agenten zurückgezahlt | Eingang |
+
+Stornierte Rechnungen zählen nirgends. Stornierte bzw. ersetzte Anteilsbewegungen schließt `shareStateOf` aus (`reversed_at`). Agent Sale und Consignment bleiben getrennt; Consignment kommt hier nicht vor.
+
+Genutzt von:
+- Kachel in Approvals
+- Agentendetail (KPIs und Zusammenfassung)
+- Settlement Statement (`agentStatementFigures(transfers, invoiceOf)`; mit Rechnungsstand zählen auch Agent-collected-Rechnungen an den Agenten)
+- Approval-Druck und -Excel (`approvalRowMoney`; Status „Sold (I collected)")
+
+Die TransferTable zeigte „I collected" schon seit v0.8.121 richtig.
+
+Analytics bleibt unverändert:
+- Die Kommission kommt aus `commission_amount`.
+- Agent-Settlement-Eingänge zählen nur ohne Rechnung.
+- Es gibt keine Agentenforderung und keine Doppelzählung.
+
+Referenz TRF-30 nach der Änderung:
+
+| Zahl | Wert |
+|---|---|
+| Given | 130 |
+| Sold | 250 |
+| Agent Receivable | 0 |
+| Agent Payable | 60 |
+| Customer Receivable | 250 (Kundenkonto) |
+
+## 6. Beweise
+
+- `test/v0124/invoice-agent-overview.test.ts` (41/0): Status, PDF-Titel, Filter, Remaining, Referenzfall TRF-30, gemischter Agent mit Teilzahlung, Verrechnung, Rückforderung und Storno.
+- Löschsperre (Entwurf mit Buchung bzw. Zahlung abgelehnt, leerer Entwurf gelöscht, Nummer nicht wiederverwendet): `test/hardening/post-0858-guards.test.ts`.
+- Angepasst, weil ausgestellte Rechnungen nicht mehr gelöscht werden (jetzt: Ablehnung prüfen bzw. Storno statt Löschen):
+  - bulk-metal
+  - b1-offset
+  - stock-lot-integrity
+  - return-cancel-status
+  - invoice-a5 (Titel nach Zahlung)
+  - invoice-list-order (Pin)
+- E2E `invoice-list-order-pc2` auf die neuen Filter umgestellt; nicht gelaufen (kein Build in diesem Schritt).

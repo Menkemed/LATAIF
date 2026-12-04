@@ -383,10 +383,11 @@ function storno(rid: string): string {
   const db = neu(); product(db, 'pK', 100); reload();
   const lot = lotOf(db, kauf('pK', 1, 100, false));
   const inv = rechnung([LINE('pK', 1)]); voll(db, inv);
+  // v0.8.124 — eine bezahlte (ausgestellte) Rechnung wird nicht gelöscht: abgelehnt, das Stück bleibt verkauft.
   const d = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(inv)));
   reload();
-  ok(d === '', `8 Löschen läuft (${d})`);
-  stand(db, 'pK', lot, { status: 'in_stock', rest: 1 }, '8 nach Löschen (vorher: sold)');
+  ok(/INVOICE_DELETE_NOT_DRAFT/.test(d), `8 Löschen abgelehnt (${d.slice(0, 40)})`);
+  stand(db, 'pK', lot, { status: 'sold', rest: 0 }, '8 nach abgelehntem Löschen unverändert');
 }
 
 // ══ 9 — Kommission: Gegenprobe ═════════════════════════════════════════════════

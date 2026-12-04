@@ -266,11 +266,15 @@ function zustand(db: Db): string {
   ok(lotRem(db, 'lot-pL') === 2 && qty(db, 'pL') === 2 && st(db, 'pL') === 'in_stock',
     `1 …gibt genau 2 zurück: Los 2, Menge 2, in_stock (${lotRem(db, 'lot-pL')}/${qty(db, 'pL')}/${st(db, 'pL')})`);
 
-  const d = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(inv1)));
+  // v0.8.124 — ausgestellte Rechnung: Löschen abgelehnt (nur Entwürfe), nichts geändert; der Weg ist das Storno.
+  const vorD = zustand(db);
+  const d0 = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(inv1)));
+  ok(/INVOICE_DELETE_NOT_DRAFT/.test(d0) && zustand(db) === vorD && lotRem(db, 'lot-pL') === 2, `1 Löschen inv1 (ausgestellt): abgelehnt, nichts geändert (${d0.slice(0, 40)})`);
+  const d = meldung(() => imHaus(() => cancelInvoiceInHouse({ invoiceId: inv1, refundMethod: 'cash' }, 'branch-main')));
   reload();
   ok(d === '' && lotRem(db, 'lot-pL') === 3 && qty(db, 'pL') === 3,
-    `1 Löschen inv1 gibt genau 1 zurück: Los 3, Menge 3 (${d} ${lotRem(db, 'lot-pL')}/${qty(db, 'pL')})`);
-  ok(n(db, 'SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?', [inv1]) === 0, '1 …Zeilen gelöscht');
+    `1 Storno inv1 gibt genau 1 zurück: Los 3, Menge 3 (${d} ${lotRem(db, 'lot-pL')}/${qty(db, 'pL')})`);
+  ok(n(db, 'SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?', [inv1]) > 0 && invStatus(db, inv1) === 'CANCELLED', '1 …Beleg und Zeilen bleiben (CANCELLED)');
 
   const inv3 = rechnung([LINE('pL', 2)]);
   ok(lotRem(db, 'lot-pL') === 1, `1 SETUP Rechnung qty 2: Los 1 (${lotRem(db, 'lot-pL')})`);
@@ -430,9 +434,10 @@ function altRechnung(db: Db, pid: string, lineQty: number, qtyNachAltvertrag: nu
   product(db, 'pC3', null, 5); reload();
   const inv3 = altRechnung(db, 'pC3', 3, 4, 'FINAL');
   classifyLegacyInvoiceLines(db as never);
+  // v0.8.124 — eine FINALe Rechnung wird nicht gelöscht (nur Entwürfe): abgelehnt, Menge unverändert.
   const d = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(inv3)));
   reload();
-  ok(d === '' && qty(db, 'pC3') === 5, `3C Löschen: genau der eine alte Abzug zurück (4→5), nicht 3 (${d} ${qty(db, 'pC3')})`);
+  ok(/INVOICE_DELETE_NOT_DRAFT/.test(d) && qty(db, 'pC3') === 4, `3C Löschen einer FINALen Altzeile: abgelehnt, Menge bleibt 4 (${d.slice(0, 40)} ${qty(db, 'pC3')})`);
 }
 
 // ══ 4 — Reparatur-Serviceprodukt ═══════════════════════════════════════════════

@@ -135,3 +135,19 @@ Klicks nahmen; verkauft hatte der Agent am 26.11.2026. Die Nummer soll bleiben.
 - Warum keine direkte DB-Korrektur: Hauptbuchzeilen synchronisieren nur als Einfügung — ein geändertes Datum käme
   bei Sync-Server und PC2 nie an.
 - Tests: `test/agent-share/sale-date.test.ts`; E2E-Szene I in `test/e2e/agent-i-collected.e2e.mjs`.
+
+## 9. Übersicht und Auszüge (v0.8.124)
+
+Alle Agentenzahlen (Kachel in Approvals, Agentendetail, Statement, Approval-Druck/-Excel) kommen aus `core/agents/agent-overview.ts`.
+
+| Zahl | Regel |
+|---|---|
+| Total Sold | tatsächlicher Verkaufspreis |
+| Agent Receivable | nur „Agent collected“ |
+| Agent Payable | offener Agentenanteil |
+| Reclaim | eigene Zahl |
+| Customer Receivable | Kundenrechnung bei „I collected“; nur Information (Kundenkonto) |
+
+TRF-2026-00030: Given 130 · Sold 250 · Receivable 0 · Payable 60 · Customer Receivable 250.
+
+Vorher: Sold 190 (Abrechnungsbetrag) und Outstanding 190 — ein Anzeigefehler, die Buchungen blieben unverändert. Details: `docs/invoice-agent-overview-0124.md`.

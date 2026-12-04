@@ -244,10 +244,13 @@ async function korrigieren(c, tag, grund) {
   return alleOk(r);
 }
 
-const ALLE = 'E9,E6,E3,E4,E5,E1,E7,E2,E8';
-const ALLE_TAGE = '19 Nov 26,17 Nov 26,17 Nov 26,16 Nov 26,15 Nov 26,14 Nov 26,13 Nov 26,12 Nov 26,11 Nov 26';
+// v0.8.124 — „All" blendet stornierte Rechnungen aus (E8 nur unter „Cancelled"); Filter nach Zahlung:
+// Unpaid = ausgestellt ohne Zahlung (E6, E1, E2), Partial = teilbezahlt (E5), Paid = voll bezahlt (E3, E4, E7).
+const ALLE = 'E9,E6,E3,E4,E5,E1,E7,E2';
+const ALLE_TAGE = '19 Nov 26,17 Nov 26,17 Nov 26,16 Nov 26,15 Nov 26,14 Nov 26,13 Nov 26,12 Nov 26';
+const SICHTBAR = RECHNUNGEN.length - 1;   // ohne die stornierte E8
 const FILTER = [
-  ['Draft', 'E9'], ['Open', 'E6,E5,E1,E2'], ['Partial', 'E6,E5,E1,E2'], ['Final', 'E3,E4,E7'],
+  ['Draft', 'E9'], ['Open', 'E6,E5,E1,E2'], ['Unpaid', 'E6,E1,E2'], ['Partial', 'E5'], ['Paid', 'E3,E4,E7'],
   ['Returned', ''], ['Cancelled', 'E8'], ['All', ALLE],
 ];
 
@@ -324,7 +327,7 @@ try {
   ok(ladefolge === 'E8,E7,E6,E5,E4,E3,E2,E1,E9', `SETUP Ausgang: die Ladefolge (created_at) ist eine andere (${ladefolge})`);
 
   // ── 1 Primary ────────────────────────────────────────────────────────────
-  const P = await uebersicht(primary, RECHNUNGEN.length);
+  const P = await uebersicht(primary, SICHTBAR);
   console.log('      Primary: ' + namen(P) + '  |  ' + P.map((x) => x.datum).join(', '));
   ok(namen(P) === ALLE, `1 PRIMARY nach dem angezeigten Datum, neueste zuerst (${namen(P)})`);
   ok(P.map((x) => x.datum).join(',') === ALLE_TAGE, `1 PRIMARY die angezeigten Tage fallen (${P.map((x) => x.datum).join(', ')})`);
@@ -332,7 +335,7 @@ try {
     `1 Endrechnungen stehen am Endrechnungsdatum; das vorläufige Datum steht klein darunter (${S(P.filter((x) => x.vorl).map((x) => x.name + ':' + x.vorl))})`);
 
   // ── 2 PC2 ────────────────────────────────────────────────────────────────
-  const C = await uebersicht(client, RECHNUNGEN.length);
+  const C = await uebersicht(client, SICHTBAR);
   console.log('      PC2:     ' + namen(C) + '  |  ' + C.map((x) => x.datum).join(', '));
   ok(S(C) === S(P), `2 PC2 zeigt DIESELBE Reihenfolge und dieselben Tage wie der Primary (${namen(C)})`);
 
@@ -343,7 +346,7 @@ try {
       const { r, z } = await filter(c, label);
       if (r !== 'OK' || namen(z) !== erwartet) fehler.push(`${label}: ${r} → ${namen(z) || '(leer)'} statt ${erwartet || '(leer)'}`);
     }
-    ok(fehler.length === 0, `3 ${wer} jeder Filter (Draft, Open, Partial, Final, Returned, Cancelled, All) in derselben Reihenfolge${fehler.length ? ' — ' + fehler.join('; ') : ''}`);
+    ok(fehler.length === 0, `3 ${wer} jeder Filter (Draft, Open, Unpaid, Partial, Paid, Returned, Cancelled, All) in derselben Reihenfolge${fehler.length ? ' — ' + fehler.join('; ') : ''}`);
   }
 
   // ── 4 „Correct final date" am PC2: E3 17.11. → 11.11. ────────────────────
@@ -360,10 +363,10 @@ try {
       console.log('      DB: ' + S(dbQ(BIZ_DB, 'SELECT final_issued_at, revision, status, number_finalized_at FROM invoices WHERE id = ?', [ID('E3')])) + ' edits=' + S(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM invoice_edits')));
     }
     ok(r1 === 'OK' && r2 === 'OK' && gespeichert, `4 PC2 berichtigt das Endrechnungsdatum über den Primary (echte Maus/Tastatur) (${r1} / ${r2})`);
-    const NACH = 'E9,E6,E4,E5,E1,E7,E2,E8,E3';
-    const C2 = await uebersicht(client, RECHNUNGEN.length);
-    ok(namen(C2) === NACH, `4 PC2: E3 steht jetzt am 11.11. — gleicher Tag wie E8, die zuletzt erfasste (E8) zuerst (${namen(C2)})`);
-    const P2 = await uebersicht(primary, RECHNUNGEN.length);
+    const NACH = 'E9,E6,E4,E5,E1,E7,E2,E3';   // v0.8.124: die stornierte E8 (ebenfalls 11.11.) steht nur unter „Cancelled"
+    const C2 = await uebersicht(client, SICHTBAR);
+    ok(namen(C2) === NACH, `4 PC2: E3 steht jetzt am 11.11. — ganz unten (${namen(C2)})`);
+    const P2 = await uebersicht(primary, SICHTBAR);
     ok(namen(P2) === NACH && S(P2) === S(C2), `4 PRIMARY ebenso (${namen(P2)})`);
     ok((await client.ev('return window.__alerts.length;')) === 0, `4 keine Fehlermeldung (${await client.ev('return JSON.stringify(window.__alerts);')})`);
   }

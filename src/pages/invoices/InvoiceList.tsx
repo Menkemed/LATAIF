@@ -27,6 +27,7 @@ import { businessDateIssue, latestBusinessDate, todayIso } from '@/core/utils/bu
 import { WriteError } from '@/components/shared/WriteError';
 import { invoiceListExtrasFor } from '@/core/data/page-reads';
 import { useListState } from '@/hooks/useListNav';
+import { invoiceDisplayStatus, invoiceMatchesFilter, invoiceRemaining, INVOICE_LIST_FILTERS, INVOICE_STATUS_STYLE, type InvoiceDisplayStatus, type InvoiceListFilter } from '@/core/invoices/invoice-display-status';
 import { customerFullName } from '@/core/customers/customer-name';
 
 function fmtDate(iso?: string): string {
@@ -34,32 +35,13 @@ function fmtDate(iso?: string): string {
   return new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
 }
 
-// Display-Status: leitet aus invoice.status + paid + returnState einen User-friendly Label ab.
-// Reihenfolge: CANCELLED > Returned > Partially Returned > Draft > Paid > Partially Paid > Unpaid.
-type DisplayStatus = 'Cancelled' | 'Returned' | 'Partially Returned' | 'Draft' | 'Paid' | 'Partially Paid' | 'Unpaid';
+// v0.8.124 — Anzeige-Status, Filter und offener Betrag aus EINER gemeinsamen Logik
+// (core/invoices/invoice-display-status.ts): dieselbe wie Detail, Artikel, Mitarbeiter und PDF-Titel.
+type DisplayStatus = InvoiceDisplayStatus;
+const deriveDisplayStatus = (inv: { status: string; grossAmount: number; paidAmount: number },
+  returnState: 'NONE' | 'PARTIAL_RETURN' | 'RETURNED'): DisplayStatus => invoiceDisplayStatus(inv, returnState);
 
-function deriveDisplayStatus(
-  inv: { status: string; grossAmount: number; paidAmount: number },
-  returnState: 'NONE' | 'PARTIAL_RETURN' | 'RETURNED'
-): DisplayStatus {
-  if (inv.status === 'CANCELLED') return 'Cancelled';
-  if (returnState === 'RETURNED') return 'Returned';
-  if (returnState === 'PARTIAL_RETURN') return 'Partially Returned';
-  if (inv.status === 'DRAFT') return 'Draft';
-  if (inv.paidAmount >= inv.grossAmount - 0.005) return 'Paid';
-  if (inv.paidAmount > 0.005) return 'Partially Paid';
-  return 'Unpaid';
-}
-
-const STATUS_STYLE: Record<DisplayStatus, { fg: string; bg: string }> = {
-  'Paid':                { fg: '#16A34A', bg: 'rgba(22,163,74,0.10)' },
-  'Partially Paid':      { fg: '#FF8730', bg: 'rgba(255,135,48,0.10)' },
-  'Unpaid':              { fg: '#DC2626', bg: 'rgba(220,38,38,0.08)' },
-  'Returned':            { fg: '#DC2626', bg: 'rgba(220,38,38,0.08)' },
-  'Partially Returned':  { fg: '#D97706', bg: 'rgba(217,119,6,0.10)' },
-  'Cancelled':           { fg: '#6B7280', bg: 'rgba(107,114,128,0.10)' },
-  'Draft':               { fg: '#6B7280', bg: 'rgba(107,114,128,0.10)' },
-};
+const STATUS_STYLE: Record<DisplayStatus, { fg: string; bg: string }> = INVOICE_STATUS_STYLE;
 
 export function InvoiceList() {
   const navigate = useNavigate();
@@ -175,22 +157,15 @@ export function InvoiceList() {
         const sum = getInvoiceReturnSummary(inv.id, inv.grossAmount, inv.paidAmount);
         return sum.outstandingRefund > 0.001;
       });
-    } else if (filterStatus === 'PARTIAL' || filterStatus === 'FINAL') {
-      r = r.filter(i => {
-        if (i.status !== filterStatus) return false;
-        const sum = getInvoiceReturnSummary(i.id, i.grossAmount, i.paidAmount);
-        return sum.returns.length === 0;
-      });
-    } else if (filterStatus === 'OPEN') {
-      // Dashboard-Shortcut „Add Payment" → /invoices?filter=OPEN. Zeigt genau die
-      // Rechnungen mit offenem Betrag (= die mit sichtbarem „Pay"-Button).
+    } else {
+      // v0.8.124 — All (ohne Stornierte) | Open | Draft | Unpaid | Partial | Paid | Cancelled: nach dem
+      // ANGEZEIGTEN Status (Zahlung), nicht nach dem internen PARTIAL/FINAL. „Open" (Dashboard „Add Payment")
+      // = genau die Rechnungen mit sichtbarem „Pay"-Button. Alte Links ?filter=FINAL zeigen „Paid".
+      const f = (filterStatus === 'FINAL' ? 'PAID' : filterStatus) as InvoiceListFilter;
       r = r.filter(i => {
         const sum = getInvoiceReturnSummary(i.id, i.grossAmount, i.paidAmount);
-        const ds = deriveDisplayStatus(i, sum.returnState);
-        return ds === 'Unpaid' || ds === 'Partially Paid';
+        return invoiceMatchesFilter(f, deriveDisplayStatus(i, sum.returnState));
       });
-    } else if (filterStatus) {
-      r = r.filter(i => i.status === filterStatus);
     }
     if (searchQuery) {
       r = r.filter(inv => {
@@ -351,11 +326,10 @@ export function InvoiceList() {
             </select>
           )}
           <div className="flex gap-1" style={{ marginRight: 8 }}>
-            {['', 'OPEN', 'DRAFT', 'PARTIAL', 'FINAL', 'RETURNED', 'CANCELLED'].map(s => {
-              const active = filterStatus === s;
-              const label = s ? s.charAt(0) + s.slice(1).toLowerCase() : 'All';
+            {INVOICE_LIST_FILTERS.map(({ key: s, label }) => {
+              const active = filterStatus === s || (s === 'PAID' && filterStatus === 'FINAL');
               return (
-                <button key={s} onClick={() => setFilterStatus(s)}
+                <button key={s} onClick={() => setFilterStatus(s)} data-invoice-filter={s || 'ALL'}
                   className="cursor-pointer" style={{
                     padding: '5px 10px', fontSize: 11, borderRadius: 999, border: 'none',
                     background: active ? 'rgba(15,15,16,0.08)' : 'transparent',
@@ -405,7 +379,8 @@ export function InvoiceList() {
 
       {filtered.map(inv => {
         const customer = customers.find(c => c.id === inv.customerId);
-        const remaining = Math.max(0, inv.grossAmount - inv.paidAmount);
+        // v0.8.124 — storniert: kein offener Betrag („—", nie rot, nie in offenen Summen); der Rechnungsbetrag bleibt.
+        const remaining = invoiceRemaining(inv) ?? 0;
         const sum = getInvoiceReturnSummary(inv.id, inv.grossAmount, inv.paidAmount);
         const displayStatus = deriveDisplayStatus(inv, sum.returnState);
         const statusStyle = STATUS_STYLE[displayStatus];
@@ -463,7 +438,7 @@ export function InvoiceList() {
             <span className="font-mono" style={{ fontSize: 13, color: inv.paidAmount >= inv.grossAmount - 0.005 ? '#16A34A' : '#4B5563' }}>
               <Bhd v={inv.paidAmount}/>
             </span>
-            <span className="font-mono" style={{ fontSize: 13, color: remaining > 0.005 ? '#DC2626' : '#9CA3AF' }}>
+            <span className="font-mono" data-invoice-remaining style={{ fontSize: 13, color: remaining > 0.005 ? '#DC2626' : '#9CA3AF' }}>
               {remaining > 0.005 ? <Bhd v={remaining}/> : '—'}
             </span>
             <div className="flex items-center gap-2" style={{ minWidth: 0 }}>

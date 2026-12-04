@@ -386,7 +386,7 @@ const lotRem = (db: Db, lot: string): number => n(db, 'SELECT qty_remaining FROM
 // ══ 7 — deleteInvoice: CANCELLED und mit Retoure/Gutschrift gesperrt ═════════════
 {
   const db = neu();
-  product(db, 'p7', 3); reload();
+  product(db, 'p7', 8); reload();   // v0.8.124: mehr Bestand für die Entwurfsfälle
   const invC = rechnung('p7', 'cust-1', 0);
   imHaus(() => cancelInvoiceInHouse({ invoiceId: invC, refundMethod: 'cash' }, 'branch-main'));
   reload();
@@ -405,11 +405,37 @@ const lotRem = (db: Db, lot: string): number => n(db, 'SELECT qty_remaining FROM
   ok(/Cannot delete an invoice with a return or credit note/.test(m2), `7 mit Retoure/Gutschrift löschen: abgelehnt (${m2})`);
   ok(zustand(db) === vor2 && lotRem(db, 'lot-p7') === lotVor2, `7 …Lose unverändert (${lotVor2})`);
 
-  // Negativkontrolle: einfache Rechnung löschen gibt das Los zurück.
+  // v0.8.124 — auch eine einfache AUSGESTELLTE Rechnung wird nicht gelöscht (nur Entwürfe); nichts ändert sich.
   const invN = rechnung('p7', 'cust-1', 0);
   const lotVor3 = lotRem(db, 'lot-p7');
+  const vor3 = zustand(db);
   const m3 = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(invN)));
-  ok(m3 === '' && lotRem(db, 'lot-p7') === lotVor3 + 1, `7 NEG normale Rechnung löschen läuft, Los +1 (${lotVor3}→${lotRem(db, 'lot-p7')}) ${m3}`);
+  ok(/Only a draft invoice can be deleted/.test(m3) && lotRem(db, 'lot-p7') === lotVor3 && zustand(db) === vor3,
+    `7 ausgestellte Rechnung löschen: abgelehnt, Los unverändert (${lotVor3}) ${m3.slice(0, 40)}`);
+
+  // v0.8.124 — Entwurf MIT Buchung: abgelehnt. Entwurf MIT Zahlung: abgelehnt.
+  const invB = rechnung('p7', 'cust-1', 0);
+  db.run("UPDATE invoices SET status = 'DRAFT' WHERE id = ?", [invB]); reload();
+  const vorB = zustand(db);
+  const mB = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(invB)));
+  ok(/already has bookings/.test(mB) && zustand(db) === vorB, `7 Entwurf mit Buchung: Löschen abgelehnt, nichts geändert (${mB.slice(0, 50)})`);
+  const invZ = rechnung('p7', 'cust-1', 5);
+  db.run("UPDATE invoices SET status = 'DRAFT' WHERE id = ?", [invZ]); reload();
+  const mZ = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(invZ)));
+  ok(/already has a payment/.test(mZ), `7 Entwurf mit Zahlung: Löschen abgelehnt (${mZ.slice(0, 50)})`);
+  // Entwurf OHNE Zahlung/Buchung/Verknüpfung: gelöscht, Los zurück, die Nummer wird nicht wiederverwendet.
+  const invD = rechnung('p7', 'cust-1', 0);
+  const nrD = s(db, 'SELECT invoice_number FROM invoices WHERE id = ?', [invD]);
+  db.run("DELETE FROM ledger_entries WHERE source_id = ?", [invD]);
+  db.run("UPDATE invoices SET status = 'DRAFT' WHERE id = ?", [invD]); reload();
+  const lotVorD = lotRem(db, 'lot-p7');
+  const mD = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(invD)));
+  ok(mD === '' && n(db, 'SELECT COUNT(*) FROM invoices WHERE id = ?', [invD]) === 0 && lotRem(db, 'lot-p7') === lotVorD + 1,
+    `7 leerer Entwurf: gelöscht, Los +1 (${mD})`);
+  const invNach = rechnung('p7', 'cust-1', 0);
+  const nrNach = s(db, 'SELECT invoice_number FROM invoices WHERE id = ?', [invNach]);
+  ok(!!nrD && !!nrNach && nrNach !== nrD && n(db, 'SELECT COUNT(*) FROM invoices WHERE invoice_number = ?', [nrD]) === 0,
+    `7 Nummer des gelöschten Entwurfs wird nicht wiederverwendet (${nrD} → neu ${nrNach})`);
 }
 
 // ══ 8 — cancelReturnInHouse: Stück schon wieder verkauft ════════════════════════

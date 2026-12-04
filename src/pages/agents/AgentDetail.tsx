@@ -20,7 +20,8 @@ import { runApprovalPrint } from '@/core/pdf/agent-print-helpers';
 import { approvalPrintImageUrl, exportApprovalsToExcel } from './approval-excel';
 import type { ItemListFilter } from '@/core/pdf/itemListPdf';
 import { customerFullName } from '@/core/customers/customer-name';
-import { agentStatementFigures, printAgentStatement } from '@/core/pdf/agent-settlement-statement';
+import { printAgentStatement } from '@/core/pdf/agent-settlement-statement';
+import { agentOverview } from '@/core/agents/agent-overview';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { productDisplayName } from '@/core/products/display-name';
 
@@ -53,40 +54,15 @@ export function AgentDetail() {
     [transfers, id],
   );
 
-  // v0.8.121 — „I collected from customer": die Kundenrechnung gehört dem Endkunden, nicht dem Agenten. Forderung an den
-  // Agenten und unsere Schuld an ihn (Agentenanteil) stehen GETRENNT.
-  const agentTransfers = useMemo(() => myTransfers.filter(t => !(t.collectionMode === 'CUSTOMER' && t.invoiceId)), [myTransfers]);
-  const share = useMemo(() => agentStatementFigures(myTransfers), [myTransfers]);
-  const hasShare = share.shareRows.length > 0;
-
-  const stats = useMemo(() => {
-    const activeTransfers = myTransfers.filter(t => t.status === 'transferred');
-    // Owner 14.11.2026 — ein stornierter Transfer ist wie ein zurückgegebener wieder im Lager.
-    const totalGiven = myTransfers
-      .filter(t => t.status !== 'returned' && t.status !== 'cancelled')
-      .reduce((s, t) => s + (t.agentPrice || 0), 0);
-    // v0.7.22 — "Total Sold" = settlementAmount (was uns zusteht), nicht Brutto-
-    // Verkaufspreis. Bei 'split' zählt die Kunden-Marge nicht als unsere Forderung.
-    const totalSold = agentTransfers
-      .filter(t => t.status === 'sold' || t.status === 'settled')
-      .reduce((s, t) => s + ((t.settlementAmount ?? t.actualSalePrice ?? t.agentPrice) || 0), 0);
-    const totalPaid = agentTransfers.reduce((s, t) => {
-      if (t.invoiceId) {
-        const inv = invoices.find(i => i.id === t.invoiceId);
-        return s + (inv?.paidAmount || 0);
-      }
-      if (t.settlementStatus === 'paid') {
-        return s + ((t.settlementAmount ?? t.actualSalePrice ?? t.agentPrice) || 0);
-      }
-      if (t.settlementStatus === 'partial') {
-        return s + (t.settlementPaidAmount || 0);
-      }
-      return s;
-    }, 0);
-    const outstanding = Math.max(0, totalSold - totalPaid);
-    const isActive = activeTransfers.length > 0;
-    return { activeCount: activeTransfers.length, totalGiven, totalSold, totalPaid, outstanding, isActive };
-  }, [myTransfers, agentTransfers, invoices]);
+  // v0.8.124 — EINE Berechnung (core/agents/agent-overview.ts), dieselbe wie die Kachel in Approvals und das
+  // Statement: Total Sold = tatsächlicher Verkaufspreis; Agent Receivable (Agent collected) und Agent Payable
+  // (Agentenanteil, I collected) getrennt; die Kundenrechnung bei „I collected" nur als Info (Kundenkonto).
+  const invoiceOf = useMemo(() => {
+    const byId = new Map(invoices.map(i => [i.id, i]));
+    return (iid: string) => byId.get(iid);
+  }, [invoices]);
+  const ov = useMemo(() => agentOverview(myTransfers, invoiceOf), [myTransfers, invoiceOf]);
+  const stats = { activeCount: ov.itemsWithAgent, isActive: ov.itemsWithAgent > 0 };
 
   if (!agent) {
     return (
@@ -144,6 +120,7 @@ export function AgentDetail() {
                   agent, transfers: myTransfers, movements: shareMovements.filter(m => m.agentId === agent.id),
                   itemLabel: (t) => { const p = products.find(x => x.id === t.productId); return p ? productDisplayName(p) : ''; },
                   invoiceLabel: (iid) => { const inv = invoices.find(i => i.id === iid); return inv ? formatInvoiceDisplayShort(inv) : ''; },
+                  invoiceOf,
                 });
               } catch (e) { alert('Print failed: ' + (e instanceof Error ? e.message : String(e))); }
             }}>
@@ -162,49 +139,53 @@ export function AgentDetail() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 28 }}>
           <Card>
             <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Total Given</div>
-            <div className="font-display" style={{ fontSize: 24, color: '#0F0F10' }}>
-              <Bhd v={stats.totalGiven}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+            <div className="font-display" data-agent-kpi-given style={{ fontSize: 24, color: '#0F0F10' }}>
+              <Bhd v={ov.totalGiven}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
             </div>
             <div style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>{stats.activeCount} item(s) currently with this client</div>
           </Card>
           <Card>
             <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Total Sold</div>
-            <div className="font-display" style={{ fontSize: 24, color: '#0F0F10' }}>
-              <Bhd v={stats.totalSold}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+            <div className="font-display" data-agent-kpi-sold style={{ fontSize: 24, color: '#0F0F10' }}>
+              <Bhd v={ov.totalSold}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
             </div>
+            <div style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>Actual sale prices</div>
           </Card>
           <Card>
-            <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Total Paid</div>
-            <div className="font-display" style={{ fontSize: 24, color: '#7EAA6E' }}>
-              <Bhd v={stats.totalPaid}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+            <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Agent Receivable</div>
+            <div className="font-display" data-agent-kpi-receivable style={{ fontSize: 24, color: ov.agentReceivable > 0 ? '#AA6E6E' : '#6B7280' }}>
+              <Bhd v={ov.agentReceivable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
             </div>
+            <div style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>Agent owes us (agent collected) · received <Bhd v={ov.receivedFromAgent}/>{ov.offsetAgainstShare > 0 ? <> · offset <Bhd v={ov.offsetAgainstShare}/></> : null}</div>
           </Card>
           <Card>
-            <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Outstanding</div>
-            <div className="font-display" style={{ fontSize: 24, color: stats.outstanding > 0 ? '#AA6E6E' : '#6B7280' }}>
-              <Bhd v={stats.outstanding}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+            <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Agent Payable</div>
+            <div className="font-display" data-agent-kpi-payable style={{ fontSize: 24, color: ov.agentPayable > 0 ? '#AA6E6E' : '#6B7280' }}>
+              <Bhd v={ov.agentPayable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
             </div>
+            <div style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }}>We owe the agent (agent share) · paid out <Bhd v={ov.paidToAgent}/>{ov.repaidByAgent > 0 ? <> · repaid <Bhd v={ov.repaidByAgent}/></> : null}</div>
           </Card>
         </div>
 
-        {hasShare && (
+        {(ov.shareRows.length > 0 || ov.customerReceivable > 0.0005) && (
           <div data-agent-share-summary style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16, marginTop: -12, marginBottom: 28 }}>
             <Card>
-              <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Agent owes us (agent collected)</div>
-              <div className="font-display" style={{ fontSize: 20, color: share.receivable > 0 ? '#AA6E6E' : '#6B7280' }}>
-                <Bhd v={share.receivable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
-              </div>
-            </Card>
-            <Card>
               <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>We owe the agent (agent share)</div>
-              <div className="font-display" style={{ fontSize: 20, color: share.payable > 0 ? '#AA6E6E' : '#6B7280' }} data-agent-share-payable>
-                <Bhd v={share.payable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+              <div className="font-display" style={{ fontSize: 20, color: ov.agentPayable > 0 ? '#AA6E6E' : '#6B7280' }} data-agent-share-payable>
+                <Bhd v={ov.agentPayable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
               </div>
             </Card>
             <Card>
               <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Agent owes back (reclaim)</div>
-              <div className="font-display" style={{ fontSize: 20, color: share.reclaim > 0 ? '#AA6E6E' : '#6B7280' }}>
-                <Bhd v={share.reclaim}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+              <div className="font-display" style={{ fontSize: 20, color: ov.agentReclaim > 0 ? '#AA6E6E' : '#6B7280' }} data-agent-share-reclaim>
+                <Bhd v={ov.agentReclaim}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
+              </div>
+            </Card>
+            <Card>
+              <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 6 }}>Customer receivable (customer account)</div>
+              <div className="font-display" style={{ fontSize: 20, color: '#6B7280' }} data-agent-customer-receivable
+                title="I collected from customer — the open customer invoice is on the customer's account, not owed by the agent">
+                <Bhd v={ov.customerReceivable}/> <span style={{ fontSize: 13, color: '#6B7280' }}>BHD</span>
               </div>
             </Card>
           </div>

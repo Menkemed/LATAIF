@@ -27,6 +27,7 @@ import { useProductStore } from '@/stores/productStore';
 import { useCustomerStore } from '@/stores/customerStore';
 import { useOrderStore } from '@/stores/orderStore';
 import { useInvoiceStore } from '@/stores/invoiceStore';
+import { agentOverview } from '@/core/agents/agent-overview';
 import { useEmployeeStore } from '@/stores/employeeStore';
 import type { Agent } from '@/core/models/types';
 import { Bhd } from '@/components/ui/Bhd';
@@ -255,33 +256,13 @@ export function AgentList() {
             </div>
           )}
           {agents.map(agent => {
-            // Plan §Agent Ledger §9: Total Given / Sold / Paid / Outstanding pro Agent.
+            // v0.8.124 — EINE Berechnung (core/agents/agent-overview.ts), dieselbe wie Agentendetail und Statement:
+            // Total Sold = tatsächlicher Verkaufspreis; Forderung an den Agenten und unsere Schuld (Agentenanteil)
+            // getrennt; die Kundenrechnung bei „I collected" gehört dem Kundenkonto und ist keine Agentenforderung.
+            // Vorher: Sold = Abrechnungsbetrag (bei „I collected" 130 + 60 = 190) und Paid = Kundenrechnung.
             const myTransfers = transfers.filter(t => t.agentId === agent.id);
+            const ov = agentOverview(myTransfers, (iid) => invoices.find(i => i.id === iid));
             const activeTransfers = myTransfers.filter(t => t.status === 'transferred');
-            // Owner 14.11.2026 — ein stornierter Transfer ist wie ein zurückgegebener wieder im Lager.
-            const totalGiven = myTransfers
-              .filter(t => t.status !== 'returned' && t.status !== 'cancelled')
-              .reduce((s, t) => s + (t.agentPrice || 0), 0);
-            // v0.7.22 — "Total Sold" = was uns aus den Verkäufen ZUSTEHT (settlementAmount),
-            // nicht der Brutto-Verkaufspreis. Bei 'split' ist das Our Price + unser Anteil
-            // (Kunden-Marge zählt NICHT als unsere Forderung). 'full': settlement = sale.
-            const totalSold = myTransfers
-              .filter(t => t.status === 'sold' || t.status === 'settled')
-              .reduce((s, t) => s + ((t.settlementAmount ?? t.actualSalePrice ?? t.agentPrice) || 0), 0);
-            const totalPaid = myTransfers.reduce((s, t) => {
-              if (t.invoiceId) {
-                const inv = invoices.find(i => i.id === t.invoiceId);
-                return s + (inv?.paidAmount || 0);
-              }
-              if (t.settlementStatus === 'paid') {
-                return s + ((t.settlementAmount ?? t.actualSalePrice ?? t.agentPrice) || 0);
-              }
-              if (t.settlementStatus === 'partial') {
-                return s + (t.settlementPaidAmount || 0);
-              }
-              return s;
-            }, 0);
-            const outstanding = Math.max(0, totalSold - totalPaid);
             // Plan §Agent §Status (User-Spec): Aktiv = mindestens ein Item beim Agent.
             const isActive = activeTransfers.length > 0;
             return (
@@ -303,21 +284,31 @@ export function AgentList() {
                 <div style={{ borderTop: '1px solid #E5E9EE', marginTop: 10, paddingTop: 10, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <div>
                     <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Total Given</div>
-                    <div className="font-mono" style={{ fontSize: 13, color: '#0F0F10' }}><Bhd v={totalGiven}/> BHD</div>
+                    <div className="font-mono" data-agent-card-given style={{ fontSize: 13, color: '#0F0F10' }}><Bhd v={ov.totalGiven}/> BHD</div>
                   </div>
                   <div>
                     <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Total Sold</div>
-                    <div className="font-mono" style={{ fontSize: 13, color: '#0F0F10' }}><Bhd v={totalSold}/> BHD</div>
+                    <div className="font-mono" data-agent-card-sold style={{ fontSize: 13, color: '#0F0F10' }}><Bhd v={ov.totalSold}/> BHD</div>
                   </div>
-                  <div>
-                    <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Total Paid</div>
-                    <div className="font-mono" style={{ fontSize: 13, color: '#7EAA6E' }}><Bhd v={totalPaid}/> BHD</div>
+                  <div title="What the agent owes us (agent collected)">
+                    <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Agent Receivable</div>
+                    <div className="font-mono" data-agent-card-receivable style={{ fontSize: 13, color: ov.agentReceivable > 0 ? '#AA6E6E' : '#6B7280' }}><Bhd v={ov.agentReceivable}/> BHD</div>
                   </div>
-                  <div>
-                    <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Outstanding</div>
-                    <div className="font-mono" style={{ fontSize: 13, color: outstanding > 0 ? '#AA6E6E' : '#6B7280' }}><Bhd v={outstanding}/> BHD</div>
+                  <div title="What we owe the agent (agent share, I collected)">
+                    <div style={{ fontSize: 10, color: '#6B7280', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Agent Payable</div>
+                    <div className="font-mono" data-agent-card-payable style={{ fontSize: 13, color: ov.agentPayable > 0 ? '#AA6E6E' : '#6B7280' }}><Bhd v={ov.agentPayable}/> BHD</div>
                   </div>
                 </div>
+                {(ov.customerReceivable > 0.0005 || ov.agentReclaim > 0.0005) && (
+                  <div style={{ marginTop: 8, fontSize: 11, color: '#6B7280', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {ov.agentReclaim > 0.0005 && <span data-agent-card-reclaim>Agent owes back (reclaim): <Bhd v={ov.agentReclaim}/> BHD</span>}
+                    {ov.customerReceivable > 0.0005 && (
+                      <span data-agent-card-customer-receivable title="I collected from customer — the open customer invoice belongs to the customer's account, not to the agent">
+                        Customer receivable (customer account): <Bhd v={ov.customerReceivable}/> BHD
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div style={{ borderTop: '1px solid #E5E9EE', marginTop: 10, paddingTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
                   <button onClick={(e) => { e.stopPropagation(); setEditAgent(agent); setEditAgentForm({ ...agent }); }}
                     className="cursor-pointer" style={{ padding: '3px 10px', fontSize: 11, border: '1px solid #D5D9DE', color: '#6B7280', borderRadius: 4, background: 'none' }}>

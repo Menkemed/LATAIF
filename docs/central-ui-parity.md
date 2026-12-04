@@ -4047,3 +4047,18 @@ Beweise: `test/payment-method/payment-method-change.test.ts`, `test/e2e/payment-
 Registry 225 → 226 (Buchungen 137 → 138)
 kein Push/Tag/Release
 ```
+
+## v0.8.124 — Rechnungsstatus-Anzeige und Agentenübersicht (04.12.2026)
+
+Keine neue Fernbuchung, keine Registry-Änderung. Kanonisch: `docs/invoice-agent-overview-0124.md`.
+
+- Rechnungsstatus, PDF-Titel und Listenfilter kommen aus `core/invoices/invoice-display-status.ts`.
+- Die Agentenzahlen kommen aus `core/agents/agent-overview.ts`.
+- Beide sind rein und rechnen auf Primary und PC2 aus denselben geladenen Listen.
+- Die Artikelansicht bekommt Brutto/bezahlt über `page.product_detail.get` (Zusatzfelder; ein alter Client ignoriert sie).
+- `deleteInvoice` bleibt nur am Primary und löscht nur noch leere Entwürfe (`INVOICE_DELETE_NOT_DRAFT`).
+
+```
+Registry unverändert (226)
+kein Push/Tag/Release
+```

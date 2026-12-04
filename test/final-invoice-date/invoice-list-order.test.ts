@@ -360,7 +360,7 @@ async function pc2Liste(): Promise<{ liste: string; finalVon: (id: string) => un
   ok(/import \{ sortInvoicesByDisplayedDate \} from '@\/core\/invoices\/invoice-list-order';/.test(list), 'L10 Liste nutzt die gemeinsame Regel');
   ok(/return sortInvoicesByDisplayedDate\(r, \(invId\) => nbrPaymentsByInvoice\.get\(invId\)\);\s*\}, \[[^\]]*nbrPaymentsByInvoice\]\);/.test(memo),
     'L10 Sortierung ist der letzte Schritt von `filtered` (nach Kunde, Mitarbeiter, Status, Rückgabe, Suche) und hängt an den Zahlungen');
-  ok((memo.match(/return r;/g) || []).length === 0 && /filterStatus === 'RETURNED'[\s\S]*filterStatus === 'returns'[\s\S]*filterStatus === 'OPEN'[\s\S]*searchQuery/.test(memo),
+  ok((memo.match(/return r;/g) || []).length === 0 && /filterStatus === 'RETURNED'[\s\S]*filterStatus === 'returns'[\s\S]*invoiceMatchesFilter\(f, [\s\S]*searchQuery/.test(memo),
     'L10 kein Filterzweig gibt unsortiert zurück');
   ok(/\{filtered\.map\(inv => \{/.test(list) && /const d = invoiceDocumentDate\(inv, nbrPaymentsByInvoice\.get\(inv\.id\)\);/.test(list),
     'L10 die Zeilen kommen aus `filtered`, die Datumsspalte aus denselben Zahlungen');

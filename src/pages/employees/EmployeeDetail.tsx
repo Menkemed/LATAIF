@@ -21,6 +21,7 @@ import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { useSharedWrites } from '@/core/data/shared-write';
 import { WriteError } from '@/components/shared/WriteError';
 import { saveEmployeeUpdate } from '@/core/masterdata/masterdata-save';
+import { invoiceDisplayStatus } from '@/core/invoices/invoice-display-status';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '—';
@@ -353,7 +354,7 @@ export function EmployeeDetail() {
                   <span className="font-mono" style={{ fontSize: 13, color: '#0F0F10' }}><Bhd v={row.grossAmount}/></span>
                   <span className="font-mono" style={{ fontSize: 13, color: row.paidAmount > 0 ? '#16A34A' : '#9CA3AF' }}><Bhd v={row.paidAmount}/></span>
                   <span className="font-mono" style={{ fontSize: 13, color: row.margin >= 0 ? '#16A34A' : '#DC2626' }}><Bhd v={row.margin}/></span>
-                  <span style={{ fontSize: 11, color: '#4B5563', textTransform: 'capitalize' }}>{row.status.toLowerCase()}</span>
+                  <span data-employee-sale-status style={{ fontSize: 11, color: '#4B5563' }}>{invoiceDisplayStatus(row)}</span>
                 </div>
               ))}
             </>

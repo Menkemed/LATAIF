@@ -538,10 +538,16 @@ const balancedInventory = (db: Db): boolean => {
     `J2 Storno mit Zahlung: über die Retoure genau einmal zurück (${S(k2)})`);
   ok(inventory(db) === 200 && balancedInventory(db) && invOk(id), 'J2 kein doppelter INVENTORY-Effekt');
   const inv3 = verkauf([{ lotId: id, weight: '30', price: '90' }]);
-  imHaus(() => useInvoiceStore.getState().deleteInvoice(inv3));
+  // v0.8.124 — eine ausgestellte Rechnung wird nicht gelöscht (nur Entwürfe); Korrektur = Storno.
+  const vorDel = S(moves(id));
+  const j3 = meldung(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(inv3)));
+  reload();
+  ok(/INVOICE_DELETE_NOT_DRAFT/.test(j3) && lot(id).remainingWeightMg === 70000 && S(moves(id)) === vorDel,
+    `J3 ausgestellte Rechnung löschen: abgelehnt, Los und Bewegungen unverändert (${j3.slice(0, 40)})`);
+  imHaus(() => cancelInvoiceInHouse({ invoiceId: inv3, refundMethod: 'cash' }, 'branch-main'));
   reload();
   const last = moves(id).at(-1)!;
-  ok(lot(id).remainingWeightMg === 100000 && last.kind === 'SALE_REVERSAL' && last.sourceId === inv3 && !!last.sourceLineId, 'J3 Löschen: exakt zurück, Bewegung behält Rechnungs- und Zeilen-Id');
+  ok(lot(id).remainingWeightMg === 100000 && last.kind === 'SALE_REVERSAL' && last.sourceId === inv3 && !!last.sourceLineId, 'J3 Storno statt Löschen: exakt zurück, Bewegung behält Rechnungs- und Zeilen-Id');
   ok(balancedInventory(db) && invOk(id), 'J3 INVENTORY = Σ Restwert');
 }
 
@@ -658,8 +664,9 @@ const reconOk = (): boolean => {
   imHaus(() => cancelInvoiceInHouse({ invoiceId: neck, refundMethod: 'cash' }, 'branch-main')); reload(); allOk = allOk && reconOk();
   ok(S(sold()) === S({ RING: 7000 }), 'M5 stornierte Rechnung zählt nicht');
   const del = verkauf([{ lotId: id, weight: '3', type: 'EARRINGS', price: '9' }]); allOk = allOk && reconOk();
-  imHaus(() => useInvoiceStore.getState().deleteInvoice(del)); reload(); allOk = allOk && reconOk();
-  ok(S(sold()) === S({ RING: 7000 }), 'M6 gelöschte Rechnung zählt nicht');
+  // v0.8.124 — Löschen nur für Entwürfe: die ausgestellte Rechnung wird storniert.
+  imHaus(() => cancelInvoiceInHouse({ invoiceId: del, refundMethod: 'cash' }, 'branch-main')); reload(); allOk = allOk && reconOk();
+  ok(S(sold()) === S({ RING: 7000 }), 'M6 stornierte (statt gelöschte) Rechnung zählt nicht');
   const net = -moves(id).filter((m) => ['SALE', 'SALE_REVERSAL', 'RETURN', 'RETURN_CANCEL'].includes(m.kind)).reduce((s0, m) => s0 + m.weightMg, 0);
   ok(net === 7000, `M7 Invariante 9: Σ Sold as = Netto-Verkauf aus Bewegungen (${net})`);
   imHaus(() => lh.writeOffInHouse({ actionId: newAction(), lotId: id, expectedRevision: lot(id).revision, weightMg: 1200, reason: 'x' }, CTXB)); allOk = allOk && reconOk();
@@ -670,8 +677,9 @@ const reconOk = (): boolean => {
   const page = reads.bulkMetalsPageFor(RCTX);
   ok(page.articles.length === 2 && page.totalValueFils === bulkValueFils(db) && page.reconciliation.ok, `M9 Seite: 2 Artikel, Gesamtwert = Σ Restwert (${page.totalValueFils})`);
   const detail = reads.bulkLotDetailFor(RCTX, id)!;
-  ok(detail.movements.length === moves(id).length && detail.sales.length === 2 && detail.lot.composition.length === 5, 'M10 Lot-Detail: Verlauf, Verkäufe, Composition');
-  ok(detail.movements.some((m) => m.document === 'deleted invoice'), 'M10 …gelöschte Rechnung im Verlauf benannt');
+  ok(detail.movements.length === moves(id).length && detail.lot.composition.length === 5 && detail.sales.length === 3, `M10 Lot-Detail: Verlauf, Composition, 3 Verkäufe (inkl. der stornierten statt gelöschten Rechnung) (Verkäufe ${detail.sales.length}: ${JSON.stringify(detail.sales.map((x) => [x.document ?? x.invoiceNumber, x.status]))})`);
+  ok(!detail.movements.some((m) => m.document === 'deleted invoice') && detail.movements.every((m) => !!m.document),
+    'M10 …jede Bewegung mit Beleg (v0.8.124: keine gelöschte Rechnung mehr — die ausgestellte wurde storniert)');
   const forSale = reads.bulkLotsForSaleFor(RCTX);
   ok(forSale.length === 1 && forSale[0].lotId === id, 'M11 Lot-Auswahl: nur aktive Lots mit Rest');
   const prev = reads.bulkAllocationPreviewFor(RCTX, id, 5000);

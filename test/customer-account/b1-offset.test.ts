@@ -283,7 +283,8 @@ const loanNr = (id: string): string => s(DB, 'SELECT loan_number FROM debts WHER
   const nachVat = stand();
   DB.run("DELETE FROM vat_filings WHERE id = 'vf-test'");
   ok(vatClose === 'VAT_PERIOD_FILED' && nachVat === vorVat, `R-15 eingereichtes Quartal: schließende Verrechnung abgelehnt, nichts geschrieben (${vatClose})`);
-  imHaus(() => useInvoiceStore.getState().deleteInvoice(B0));
+  // v0.8.124 — B0 ist ausgestellt: Löschen nur für Entwürfe → abgelehnt, nichts geändert.
+  ok(wirft(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(B0))) === 'INVOICE_DELETE_NOT_DRAFT', 'R-16a ausgestellte Rechnung löschen abgelehnt');
   reload();
   ok(debtState(L1).open === 600 && debtState(L2).open === 800 && eq(Number(inv(A)[1]), 0), 'R-16 Rechnung und Darlehen unverändert offen');
 }
@@ -469,9 +470,10 @@ reload();
     'U-18 Rechnung mit wirksamer Verrechnung wird nicht gelöscht, nichts geändert');
   imHaus(() => po.reverseDebtOffsetInHouse({ offsetId: T3.offsetId }, HCTX));
   reload();
-  ok(wirft(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(C))) === '' && n(DB, 'SELECT COUNT(*) FROM invoices WHERE id = ?', [C]) === 0
+  // v0.8.124 — auch ohne Verrechnung bleibt eine ausgestellte Rechnung erhalten (Löschen nur für Entwürfe).
+  ok(wirft(() => imHaus(() => useInvoiceStore.getState().deleteInvoice(C))) === 'INVOICE_DELETE_NOT_DRAFT' && n(DB, 'SELECT COUNT(*) FROM invoices WHERE id = ?', [C]) === 1
     && s(DB, 'SELECT status FROM party_offsets WHERE id = ?', [T3.offsetId]) === 'REVERSED' && eq(debtState(L1).open, 600) && ledgerBalanced(),
-    'U-18b nach „Remove offset" löschbar; L1 wieder 600, Verrechnung bleibt als REVERSED');
+    'U-18b nach „Remove offset": L1 wieder 600, Verrechnung REVERSED; die ausgestellte Rechnung wird nicht gelöscht');
   ok(wirft(() => imHaus(() => useDebtStore.getState().deleteDebt(L3))) === '', 'U-19 ein Darlehen ohne wirksame Verrechnung bleibt löschbar');
   // Kontrollfall OHNE Verrechnung: dieselbe Rechnung (900, 300 bar) storniert — der AR-Abstand der bestehenden Storno-Regel
   // (stornierte Zahlung + Gutschrift) ist genau derselbe wie mit Verrechnung; die Verrechnung fügt nichts hinzu.

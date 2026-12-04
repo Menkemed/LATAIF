@@ -259,6 +259,30 @@ interface InvoiceStore {
   getNextInvoiceNumber: () => string;
 }
 
+/** v0.8.124 — Löschsperre: nur ein Entwurf ohne Zahlung, Buchung oder Agenten-/Kommissionsverknüpfung. */
+export const INVOICE_DELETE_NOT_DRAFT = 'INVOICE_DELETE_NOT_DRAFT';
+export function invoiceDeleteBlocker(id: string, status: string): string | null {
+  if (status !== 'DRAFT') {
+    return 'Only a draft invoice can be deleted. An issued invoice stays on record — cancel it instead.';
+  }
+  const n = (sql: string, p: unknown[]) => Number(query(sql, p)[0]?.c || 0);
+  if (n('SELECT COUNT(*) AS c FROM payments WHERE invoice_id = ?', [id]) > 0) {
+    return 'This draft already has a payment — it cannot be deleted.';
+  }
+  if (n(`SELECT COUNT(*) AS c FROM ledger_entries WHERE source_id = ?
+           OR source_id IN (SELECT id FROM payments WHERE invoice_id = ?)`, [id, id]) > 0) {
+    return 'This draft already has bookings — it cannot be deleted.';
+  }
+  let linked = 0;
+  try { linked += n('SELECT COUNT(*) AS c FROM agent_transfers WHERE invoice_id = ?', [id]); } catch { /* Tabelle fehlt */ }
+  if (linked > 0) return 'This draft is linked to an approval transfer — it cannot be deleted.';
+  return null;
+}
+function assertInvoiceDeletableDraft(id: string, status: string): void {
+  const why = invoiceDeleteBlocker(id, status);
+  if (why) throw new InvoiceActionRejected(INVOICE_DELETE_NOT_DRAFT, why);
+}
+
 function rowToInvoice(row: Record<string, unknown>): Invoice {
   return {
     // R4C — die Fassung reist mit: ohne sie kann ein Aenderungsauftrag nicht sagen, WORAUF er
@@ -1897,6 +1921,10 @@ export const useInvoiceStore = create<InvoiceStore>((set, get) => ({
     if (delLinked > 0) {
       throw new Error('Cannot delete an invoice with a return or credit note. Cancel the return / credit note first.');
     }
+    // v0.8.124 (Owner) — endgültig gelöscht wird NUR ein Entwurf ohne Zahlung, Buchung und relevante
+    // Verknüpfung. Ausgestellte und stornierte Rechnungen bleiben erhalten (Korrektur = Storno). Die Nummer
+    // kommt aus dem Zähler (document_sequences) und wird nie wiederverwendet.
+    assertInvoiceDeletableDraft(id, delRow ? String(delRow.status) : '');
     // Vor dem Cancel die Auto-Expenses fuer Reverse-Posting einsammeln.
     const linkedExpenses = query(
       `SELECT id, expense_number, branch_id, category, amount, paid_amount, payment_method,

@@ -453,6 +453,8 @@ export interface ProductDetailReads {
     invoiceId: string; invoiceNumber: string; status: string; specialMark: boolean;
     numberFinalizedAt?: string;
     issuedAt: string; customerName: string; unitPrice: number; quantity: number; lineTotal: number;
+    /** v0.8.124 — für den gemeinsamen Anzeige-Status (Zahlung statt internem PARTIAL/FINAL). */
+    grossAmount: number; paidAmount: number;
   }>;
   purchases: Array<{
     purchaseId: string; purchaseNumber: string; status: string; purchaseDate: string;
@@ -513,6 +515,7 @@ export function productDetailReadsFor(ctx: BusinessReadContext, productId: strin
 
   const saleRows = query(
     `SELECT i.id AS inv_id, i.invoice_number, i.status, i.special_mark, i.number_finalized_at, i.issued_at,
+            i.gross_amount, i.paid_amount,
             c.first_name, c.last_name,
             il.unit_price, il.quantity, il.line_total
        FROM invoice_lines il
@@ -617,6 +620,7 @@ export function productDetailReadsFor(ctx: BusinessReadContext, productId: strin
       numberFinalizedAt: (r.number_finalized_at as string | null) || undefined,
       customerName: [r.first_name, r.last_name].filter(Boolean).join(' ').trim() || '—',
       unitPrice: n(r.unit_price), quantity: n(r.quantity) || 1, lineTotal: n(r.line_total),
+      grossAmount: n(r.gross_amount), paidAmount: n(r.paid_amount),
     })),
     purchases: purchaseRows.map((r) => ({
       purchaseId: s(r.pur_id), purchaseNumber: s(r.purchase_number), status: s(r.status),

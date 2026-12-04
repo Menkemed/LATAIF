@@ -51,6 +51,7 @@ import { useAiIdentifyGate, aiTextLocked, AI_TEXT_ON_PRIMARY } from '@/core/ai/a
 import { productDisplayName, productDisplayLines, brandModelHidden } from '@/core/products/display-name';
 import { StonesEditor } from '@/components/products/StonesEditor';
 import { diamondWeightInfo, readStones } from '@/core/products/stones';
+import { invoiceDisplayStatus, INVOICE_STATUS_STYLE } from '@/core/invoices/invoice-display-status';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -1456,14 +1457,10 @@ export function ProductDetail() {
                 </thead>
                 <tbody>
                   {productSales.map(s => {
-                    const labelMap: Record<string, { label: string; bg: string; fg: string; border: string }> = {
-                      FINAL:     { label: 'Paid',           bg: '#ECFDF5', fg: '#047857', border: '#A7F3D0' },
-                      PARTIAL:   { label: 'Partially Paid', bg: '#FFF7ED', fg: '#9A3412', border: '#FED7AA' },
-                      DRAFT:     { label: 'Draft',          bg: '#F3F4F6', fg: '#6B7280', border: '#D5D9DE' },
-                      CANCELLED: { label: 'Cancelled',      bg: '#FEF2F2', fg: '#B91C1C', border: '#FECACA' },
-                      RETURNED:  { label: 'Returned',       bg: '#F3EEFF', fg: '#6D28D9', border: '#DDD6FE' },
-                    };
-                    const meta = labelMap[s.status] || { label: s.status, bg: '#F3F4F6', fg: '#6B7280', border: '#D5D9DE' };
+                    // v0.8.124 — gemeinsamer Anzeige-Status (nach Zahlung, nicht nach internem PARTIAL/FINAL).
+                    const shown = invoiceDisplayStatus({ status: s.status, grossAmount: s.grossAmount, paidAmount: s.paidAmount });
+                    const st = INVOICE_STATUS_STYLE[shown];
+                    const meta = { label: shown, bg: st.bg, fg: st.fg, border: 'transparent' };
                     const dateOnly = s.issuedAt ? s.issuedAt.split('T')[0] : '—';
                     return (
                       <tr key={s.invoiceId}

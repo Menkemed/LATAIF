@@ -15,6 +15,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { formatGrams, karatText, productDisplayName } from '../products/display-name.ts';
 import { extraDescription } from '../invoices/line-print-product.ts';
+import { invoicePdfTitle } from '../invoices/invoice-display-status.ts';
 import { caratThousandths, fmtCarat, stonesSummary } from '../products/stones.ts';
 
 // ── Firma ──────────────────────────────────────────────────────────────────────────────────────
@@ -255,8 +256,9 @@ export function buildInvoiceA5Data(input: InvoiceA5Input): InvoiceA5Data {
   return {
     company: input.company,
     logos: input.logos ?? {},
-    // FINAL (voll bezahlt) = Tax Invoice; PARTIAL (angezahlt) = Advance Payment Invoice; Entwurf = Proforma.
-    title: invoice.status === 'PARTIAL' ? 'ADVANCE PAYMENT INVOICE' : invoice.status === 'DRAFT' ? 'PROFORMA INVOICE' : 'TAX INVOICE',
+    // v0.8.124 (Owner) — nach Zahlung: keine → UNPAID INVOICE, teilweise → ADVANCE PAYMENT INVOICE, voll → TAX INVOICE;
+    // Entwurf → PROFORMA INVOICE, storniert/retourniert → TAX INVOICE (+ Stempel CANCELLED). Gemeinsame Logik.
+    title: invoicePdfTitle(invoice),
     stamp: invoice.status === 'CANCELLED' ? 'CANCELLED' : '',
     customer: kunde,
     invoice: beleg,
