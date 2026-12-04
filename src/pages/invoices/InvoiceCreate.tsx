@@ -218,9 +218,11 @@ export function InvoiceCreate() {
   const [overpay, setOverpay] = useState<Record<string, ConsignorOverpayChoice>>({});
   // E5/E9 — die Wahl je Kommission für eine schon bezahlte Verlust-Ausgabe, die den neuen Verlust übersteigt.
   const [lossOverpay, setLossOverpay] = useState<Record<string, ConsignorOverpayChoice>>({});
+  // v0.8.125 — Alt-Verlust-Ausgaben, die in den Einkauf umgestellt werden sollen (je Kommission).
+  const [migrateLoss, setMigrateLoss] = useState<Record<string, boolean>>({});
   const [askAllPaid, setAskAllPaid] = useState(false);
   const isCorrection = isEditMode && mixedAllowed && (bound.length > 0 || conDrafts.length > 0);
-  const plan = useConsignmentCorrectionPlan(isCorrection ? bound : [], isCorrection ? conRows : [], purchaseVat);
+  const plan = useConsignmentCorrectionPlan(isCorrection ? bound : [], isCorrection ? conRows : [], purchaseVat, migrateLoss);
   const [notes, setNotes] = useState('');
   const [staffId, setStaffId] = useState<string>('');
   const [editReason, setEditReason] = useState('');  // Pflicht-Grund im Edit-Modus (Audit)
@@ -727,6 +729,10 @@ export function InvoiceCreate() {
           ...(Object.keys(neueVat).length ? { consignorTaxSchemes: neueVat as Record<string, 'ZERO' | 'VAT_10'> } : {}),
           ...(Object.keys(overpay).length ? { consignorOverpay: overpay } : {}),
           ...(Object.keys(lossOverpay).length ? { lossOverpay } : {}),
+          ...(() => {
+            const m = plan.legacyLosses.filter((l) => !l.changed && migrateLoss[l.consignmentId]).map((l) => l.consignmentId);
+            return m.length ? { migrateConsignorLoss: m } : {};
+          })(),
         };
         if (aendernRechnung.remote && conIds.some((id) => !revOf(id))) {
           setError(fehlertext(nichtAmClient('correcting this invoice (no consignment revision loaded)'))); return;
@@ -1256,6 +1262,8 @@ export function InvoiceCreate() {
               onOverpay: (pid: string, v: ConsignorOverpayChoice) => setOverpay((prev) => ({ ...prev, [pid]: v })),
               lossOverpay,
               onLossOverpay: (cid: string, v: ConsignorOverpayChoice) => setLossOverpay((prev) => ({ ...prev, [cid]: v })),
+              migrateLoss,
+              onMigrateLoss: (cid: string, v: boolean) => setMigrateLoss((prev) => ({ ...prev, [cid]: v })),
               onKeep: (c: Consignment) => {
                 const l = (editInvoice.lines || []).find((x) => x.productId === c.productId);
                 const gross = Math.round((Number(l?.lineTotal) || 0) * 1000) / 1000;

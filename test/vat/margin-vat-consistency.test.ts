@@ -459,8 +459,9 @@ const zeileVon = (db: Db, inv: string, pid: string): unknown[] => db.exec('SELEC
     '§1 Einstand der Kommission: Auszahlung 960 (ohne Einkaufs-VAT), 872,727 mit VAT 10 % (Vorsteuer abgezogen)');
   const fix = computeConsignmentSale({ commissionType: 'consignor_fixed', agreedPrice: 1000 } as never, 900);
   const split = computeConsignmentSale({ commissionType: 'cost_split', agreedPrice: 1000, excessSplitPct: 50 } as never, 1200);
-  ok(mixedMod.consignorLotCost(fix, 900, 'ZERO') === 900 && r3(mixedMod.consignorLotCost(split, 1200, 'ZERO')) === 1100,
-    '§1 Unterdeckung: Einstand = Verkaufspreis (Rest ist Verlust-Ausgabe); Gewinnteilung: Einstand = Auszahlung 1.100');
+  // v0.8.125 (Lösung A) — auch unter dem Boden ist der Einstand die vereinbarte Auszahlung (1.000), nicht mehr der Verkaufspreis.
+  ok(mixedMod.consignorLotCost(fix, 900, 'ZERO') === 1000 && r3(mixedMod.consignorLotCost(split, 1200, 'ZERO')) === 1100,
+    '§1 Unterdeckung: Einstand = vereinbarte Auszahlung 1.000 (v0.8.125, keine Verlust-Ausgabe); Gewinnteilung: Einstand = Auszahlung 1.100');
 }
 
 // ══ §2 „Record Sale" Primary und PC2: 1.200 / Auszahlung 960 ⇒ 21,818 in Zeile, Hauptbuch, NBR und Auswertung ══════
@@ -510,7 +511,8 @@ for (const weg of ['primary', 'pc2'] as const) {
 for (const fall of [
   { name: 'Gewinnteilung 50 %', model: { model: 'cost_split', excessSplitPct: 50 }, preis: 1200, ack: false, soll: [1200, 1100, 'MARGIN', 9.091] },
   { name: 'Agreed + Excess', model: FIX, preis: 1200, ack: false, soll: [1200, 1000, 'MARGIN', 18.182] },
-  { name: 'Unterdeckung', model: FIX, preis: 900, ack: true, soll: [900, 900, 'MARGIN', 0] },
+  // v0.8.125 (Lösung A) — Einstand 1.000 > Preis 900: negative Marge, Margen-VAT 0 (wie vorher, nur jetzt mit dem vollen Einstand).
+  { name: 'Unterdeckung', model: FIX, preis: 900, ack: true, soll: [900, 1000, 'MARGIN', 0] },
 ]) {
   const db = freshDb();
   const k = await kommission(db, 'cust-1', 'Calatrava', fall.model);

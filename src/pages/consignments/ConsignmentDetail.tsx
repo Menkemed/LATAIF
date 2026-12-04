@@ -1342,7 +1342,7 @@ export function ConsignmentDetail() {
               {payoutLock.locked
                 ? payoutLock.reason
                 : form.payoutModel === 'consignor_fixed'
-                ? 'Consignor gets the Agreed Price guaranteed — anything we sell above goes to us. Below agreed creates a Consignor-Loss expense.'
+                ? 'Consignor gets the Agreed Price guaranteed — anything we sell above goes to us. Below agreed: the purchase still carries the agreed price, the difference is our loss on the sale.'
                 : form.payoutModel === 'cost_split'
                 ? "Consignor names his cost (= Agreed Price). Profit above his cost is split with him — by default 50/50."
                 : 'We keep a percentage of the actual sale price — consignor gets the rest.'}

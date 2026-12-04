@@ -1288,9 +1288,9 @@ export function ConsignmentList() {
               </div>
               <p style={{ fontSize: 11, color: '#6B7280', marginTop: 8 }}>
                 {commissionType === 'consignor_fixed'
-                  ? 'Consignor gets the Agreed Price guaranteed — anything we sell above goes to us. Below agreed creates a Consignor-Loss expense.'
+                  ? 'Consignor gets the Agreed Price guaranteed — anything we sell above goes to us. Below agreed: the purchase still carries the agreed price, the difference is our loss on the sale.'
                   : commissionType === 'cost_split'
-                  ? 'Consignor names his cost (= Agreed Price). Profit above his cost is split with him — by default 50/50. He gets his cost guaranteed; below-cost sales create a Consignor-Loss expense.'
+                  ? 'Consignor names his cost (= Agreed Price). Profit above his cost is split with him — by default 50/50. He gets his cost guaranteed; below cost, the purchase still carries his cost and the difference is our loss on the sale.'
                   : 'We keep a percentage of the actual sale price — consignor gets the rest.'}
               </p>
             </div>

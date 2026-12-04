@@ -57,7 +57,8 @@ import { issuedAtIso } from '@/core/invoices/issued-at';
 import { assertMixedInvoiceActor } from '@/core/invoices/mixed-invoice-permission';
 import type { OverpayChoice } from '@/core/invoices/invoice-refund';
 import {
-  CONSIGNMENT_LINE_LOCKED, CONSIGNMENT_PURCHASE_UNCLEAR, CONSIGNOR_OVERPAY_CHOICE_REQUIRED, CONSIGNOR_PURCHASE_MIXED_CHANGE,
+  CONSIGNMENT_LINE_LOCKED, CONSIGNMENT_PURCHASE_UNCLEAR, CONSIGNOR_LOSS_MIGRATION_ADMIN, CONSIGNOR_LOSS_MIGRATION_PAID, CONSIGNOR_LOSS_NOT_LEGACY,
+  CONSIGNOR_OVERPAY_CHOICE_REQUIRED, CONSIGNOR_PURCHASE_MIXED_CHANGE,
   CONSIGNOR_VAT_LOCKED, CORRECTION_REVISION_REQUIRED, INVOICE_NEEDS_A_LINE, OWN_LINE_IS_CONSIGNMENT, SALE_BEFORE_CONSIGNMENT, SALE_BEFORE_PAID_PURCHASE,
   VAT_SHORTFALL_UNCONFIRMED, consignmentLineAmounts, consignmentVatShortfall, consignorPurchaseAmount,
   type ConsignorOverpayChoice, type MixedInvoiceCorrection, type SaleScheme,
@@ -105,6 +106,8 @@ export interface MixedInvoiceCorrected {
   consignorClaims: Array<{ purchaseId: string; creditId: string; amount: number; kind: ConsignorOverpayChoice }>;
   /** E5/E9 — was ein Einlieferer aus einer schon bezahlten Verlust-Ausgabe zu viel erhielt: Guthaben oder Rückforderung. */
   lossClaims: Array<{ consignmentId: string; expenseId: string; creditId: string; amount: number; kind: ConsignorOverpayChoice }>;
+  /** v0.8.125 — Kommissionen, deren Alt-Verlust-Ausgabe in den Einkauf umgestellt wurde (Einkauf = Auszahlung, Ausgabe storniert). */
+  lossMigrated: string[];
 }
 
 const F = (n: unknown): number => Math.round((Number(n) || 0) * 1000);
@@ -166,6 +169,8 @@ interface Teil {
   /** Preis oder Steuerart geändert (oder neu). */
   changed: boolean;
   added: boolean;
+  /** v0.8.125 — Alt-Verlust-Ausgabe in den Einkauf umstellen (`migrateConsignorLoss`). */
+  migrate: boolean;
   /** Der Einkauf dieser Kommission (bleibend) bzw. der, an den sie kommt (neu, E6) — `null`: neuer Einkauf. */
   purchaseId: string | null;
   purchaseLineId?: string;
@@ -232,21 +237,7 @@ function verlustStornieren(expenseId: string, now: string): void {
   trackUpdate('expenses', expenseId, { status: 'CANCELLED', reason: 'consignment-correction' });
 }
 
-/** Eine neue Verlust-Ausgabe — derselbe Weg wie „Record Sale" (unbezahlt, beim Einlieferer als Lieferant). */
-function verlustAnlegen(con: Record<string, unknown>, supplierId: string, amount: number, salePrice: number, date: string): string {
-  const e = useExpenseStore.getState().createExpense({
-    category: 'ConsignorLoss',
-    amount,
-    supplierId,
-    paymentMethod: 'cash',
-    description: `Consignor guarantee shortfall · ${s(con.consignment_number)} · sold ${salePrice} BHD vs agreed ${s(con.agreed_price)} BHD`,
-    expenseDate: date,
-    relatedModule: 'consignment',
-    relatedEntityId: s(con.id),
-    payNow: false,
-  });
-  return e.id;
-}
+// v0.8.125 (Lösung A) — keine neue Verlust-Ausgabe mehr (früher `verlustAnlegen`): die Auszahlung steht am Einkauf.
 
 function einkaufPlanOf(purchaseId: string, branchId: string): EinkaufPlan {
   const row = query('SELECT * FROM purchases WHERE id = ? AND branch_id = ?', [purchaseId, branchId])[0];
@@ -381,7 +372,7 @@ export function correctMixedInvoiceInHouse(
     }
     const priceChanged = added || F(con!.sale_price) !== F(it.salePrice);
     if (priceChanged && econ.belowFloor && it.acknowledgeShortfall !== true) {
-      nein('SALE_BELOW_FLOOR', `${nr}: sale ${it.salePrice} below consignor floor ${econ.floor} — confirm the shortfall (it is booked as Consignor Loss)`);
+      nein('SALE_BELOW_FLOOR', `${nr}: sale ${it.salePrice} below consignor floor ${econ.floor} — confirm the shortfall (the consignor still gets the agreed payout — the difference is LATAIF's loss on the sale)`);
     }
     if (changed) {
       const ergebnis = consignmentVatShortfall(econ, it.taxScheme, a.persistedVat);
@@ -392,9 +383,32 @@ export function correctMixedInvoiceInHouse(
     return {
       con: con!, id: it.consignmentId, nr, productId, consignorId: s(con!.consignor_id), salePrice: it.salePrice, scheme: it.taxScheme,
       econ, net: a.calc.netAmount, vat: a.persistedVat, gross: a.calc.grossAmount,
-      purchaseAmount: consignorPurchaseAmount(econ, it.salePrice), line, changed, added, purchaseId: null,
+      purchaseAmount: consignorPurchaseAmount(econ, it.salePrice), line, changed, added, migrate: false, purchaseId: null,
     };
   });
+  // v0.8.125 (Owner-Entscheidung Lösung A) — einen Alt-Verkauf unter dem Boden (Einkauf = Verkaufspreis + Verlust-Ausgabe) auf
+  // die neue Regel stellen: der Einkauf trägt die volle Auszahlung, die Verlust-Ausgabe wird storniert, der Wareneinsatz folgt.
+  // Ausdrücklich je Kommission, nur ADMIN, nur eine bleibende Zeile, nur unbezahlte Verlust-Ausgaben (eine bezahlte prüft der
+  // Buchhalter). Eine GEÄNDERTE Zeile folgt der neuen Regel ohnehin (Einkauf = Auszahlung, Verlust-Ausgabe → 0).
+  {
+    const umstellen = Array.isArray(corr.migrateConsignorLoss) ? corr.migrateConsignorLoss : [];
+    if (umstellen.length > 0 && actor.role !== 'ADMIN') {
+      nein(CONSIGNOR_LOSS_MIGRATION_ADMIN, 'moving an old consignor loss into the consignor purchase is done by an ADMIN');
+    }
+    for (const cid of new Set(umstellen.map((x) => s(x)))) {
+      const t = teile.find((x) => x.id === cid && !x.added);
+      if (!t) nein(CONSIGNOR_LOSS_NOT_LEGACY, 'the consignor loss to move belongs to a consignment that stays on this invoice');
+      const rows = verluste(cid, branchId);
+      if (rows.length === 0) nein(CONSIGNOR_LOSS_NOT_LEGACY, `${t!.nr}: there is no open consignor loss expense — nothing to move`);
+      if (rows.some((r) => r.settledF > 0)) {
+        nein(CONSIGNOR_LOSS_MIGRATION_PAID, `${t!.nr}: its consignor loss expense was already (partly) paid — it is not moved automatically; please check it with the accountant`);
+      }
+      if (s(t!.con.status) !== 'sold') {
+        throw new InvoiceActionRejected(CONSIGNMENT_LINE_LOCKED, `${t!.nr} is "${s(t!.con.status)}" — its sale stays as it is. Nothing was changed.`);
+      }
+      t!.migrate = true;
+    }
+  }
   // Eine eigene Zeile ist nie ein Kommissionsartikel dieser Korrektur (die stehen im Kommissionsteil).
   const konsArtikel = new Set([...[...gebunden.values()].map((c) => s(c.product_id)), ...teile.map((t) => t.productId)]);
   if (ownLines.some((l) => konsArtikel.has(s(l.productId)))) {
@@ -424,9 +438,9 @@ export function correctMixedInvoiceInHouse(
   for (const t of teile) {
     if (t.added) continue;
     const pid = einkaufDerKommission(t.con, invoiceId, branchId);
-    const braucht = t.changed || datumWechsel || Object.keys(steuerWunsch).length > 0;
+    const braucht = t.changed || t.migrate || datumWechsel || Object.keys(steuerWunsch).length > 0;
     if (!pid) {
-      if (t.changed) nein(CONSIGNMENT_PURCHASE_UNCLEAR, `${t.nr}: the consignor's purchase of this sale is not clear — its line stays as it is`);
+      if (t.changed || t.migrate) nein(CONSIGNMENT_PURCHASE_UNCLEAR, `${t.nr}: the consignor's purchase of this sale is not clear — its line stays as it is`);
       continue;
     }
     if (!braucht) continue;
@@ -435,7 +449,7 @@ export function correctMixedInvoiceInHouse(
     if (!z) nein(CONSIGNMENT_PURCHASE_UNCLEAR, `${t.nr}: this item's line in the consignor's purchase ${p.number} is not clear`);
     t.purchaseId = pid;
     t.purchaseLineId = s(z!.id);
-    if (t.changed && F(z!.line_total) !== F(t.purchaseAmount)) p.amounts.set(s(z!.id), t.purchaseAmount);
+    if ((t.changed || t.migrate) && F(z!.line_total) !== F(t.purchaseAmount)) p.amounts.set(s(z!.id), t.purchaseAmount);
   }
   for (const [pid, v] of Object.entries(steuerWunsch)) {
     const p = plaene.get(pid) ?? (query('SELECT 1 FROM purchases WHERE id = ?', [pid]).length ? planFuer(pid) : undefined);
@@ -619,8 +633,10 @@ export function correctMixedInvoiceInHouse(
   for (const t of teile) {
     if (t.added) continue;
     const rows = verluste(t.id, branchId);
-    const zielF = F(t.econ.loss);
     const altF = rows.reduce((x, r) => x + r.amountF, 0);
+    // v0.8.125 (Lösung A) — eine geänderte oder umgestellte Zeile hat keine Verlust-Ausgabe mehr (die Auszahlung steht am
+    // Einkauf); eine unveränderte Alt-Zeile behält ihre Ausgabe, wie sie ist.
+    const zielF = t.changed || t.migrate ? 0 : altF;
     if (zielF === altF && !datumWechsel) continue;
     const plan = verlustPlan(rows, zielF);
     verlustPlaene.push({ teil: t, rows, plan, kosten: kostenPlanen(t.con, rows, plan.amounts) });
@@ -649,7 +665,7 @@ export function correctMixedInvoiceInHouse(
   for (const ev of entfernteVerluste.values()) for (const r of ev.rows) {
     for (const iso of activeSourceDates('EXPENSE', r.id)) tage.push({ iso, what: 'the reversal of the consignor loss' });
   }
-  if (neueEinkaeufe.size > 0 || teile.some((t) => t.added && t.econ.loss > 0) || verlustPlaene.some((v) => v.plan.extraF > 0)) {
+  if (neueEinkaeufe.size > 0) {
     tage.push({ iso: neuerTag, what: 'the consignor side of this sale' });
   }
   for (const [pid, tag] of ueberTag) tage.push({ iso: tag, what: `the consignor credit from purchase ${plaene.get(pid)!.number}` });
@@ -907,10 +923,6 @@ export function correctMixedInvoiceInHouse(
       updateExpenseInHouse(r.id, { ...(neuF !== r.amountF ? { amount: B(neuF) } : {}), ...(wandert ? { expenseDate: neuerTag } : {}) },
         ctx, undefined, { mirrorOriginalDates: true });
     }
-    if (v.plan.extraF > 0 || (v.rows.length === 0 && F(v.teil.econ.loss) > 0)) {
-      const betragF = v.rows.length === 0 ? F(v.teil.econ.loss) : v.plan.extraF;
-      verlustAnlegen(v.teil.con, supplierOf(v.teil.consignorId), B(betragF), v.teil.salePrice, neuerTag);
-    }
   }
   for (const ev of entfernteVerluste.values()) {
     for (const r of ev.rows) {
@@ -918,9 +930,6 @@ export function correctMixedInvoiceInHouse(
       if (k) kostenAusfuehren(ev.con, k);
       else if (r.settledF === 0) verlustStornieren(r.id, now);
     }
-  }
-  for (const t of teile) {
-    if (t.added && t.econ.loss > 0) verlustAnlegen(t.con, supplierOf(t.consignorId), t.econ.loss, t.salePrice, neuerTag);
   }
 
   // h) Die Kommissionen: entfernte zurück auf „active" (wie „Cancel Sale"), bleibende und neue mit dem Verkauf.
@@ -955,7 +964,7 @@ export function correctMixedInvoiceInHouse(
     const vorher = { status: s(t.con.status), salePrice: t.con.sale_price ?? null, buyerId: t.con.buyer_id ?? null,
       payoutAmount: t.con.payout_amount ?? null, commissionAmount: t.con.commission_amount ?? null };
     const kundeWechsel = s(t.con.buyer_id) !== neuerKunde;
-    if (!t.added && !t.changed && !kundeWechsel) continue;
+    if (!t.added && !t.changed && !kundeWechsel && !t.migrate) continue;
     db.run(
       `UPDATE consignments SET status = 'sold', sale_price = ?, buyer_id = ?, commission_amount = ?, payout_amount = ?, invoice_id = ?,
          updated_at = ? WHERE id = ?`,
@@ -986,6 +995,7 @@ export function correctMixedInvoiceInHouse(
     purchases: ergebnisEinkaeufe,
     consignorClaims: claims,
     lossClaims,
+    lossMigrated: teile.filter((t) => t.migrate).map((t) => t.id),
   };
   logAuditOrThrow({
     module: 'Invoice', entityType: 'invoices', entityId: invoiceId, action: 'UPDATE', field: 'mixed_invoice_correction',

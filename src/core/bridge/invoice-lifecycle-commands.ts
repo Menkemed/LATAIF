@@ -107,7 +107,7 @@ const isRev = (v: unknown): v is number => typeof v === 'number' && Number.isInt
 function parseConsignmentCorrection(raw: unknown): MixedInvoiceCorrection {
   if (!isPlain(raw)) throw new InvoicePayloadError('consignment must be an object');
   for (const k of Object.keys(raw)) {
-    if (!['items', 'consignmentRevisions', 'purchaseRevisions', 'purchaseTaxSchemes', 'consignorTaxSchemes', 'consignorOverpay', 'lossOverpay'].includes(k)) {
+    if (!['items', 'consignmentRevisions', 'purchaseRevisions', 'purchaseTaxSchemes', 'consignorTaxSchemes', 'consignorOverpay', 'lossOverpay', 'migrateConsignorLoss'].includes(k)) {
       throw new InvoicePayloadError(`unknown field in consignment: ${k}`);
     }
   }
@@ -156,6 +156,14 @@ function parseConsignmentCorrection(raw: unknown): MixedInvoiceCorrection {
   if (Object.keys(ov).length) out.consignorOverpay = ov;
   const lo = map<'credit' | 'refund'>(raw.lossOverpay, 'lossOverpay', (x) => x === 'credit' || x === 'refund', "'credit' or 'refund'");
   if (Object.keys(lo).length) out.lossOverpay = lo;
+  // v0.8.125 — Alt-Verlust in den Einkauf umstellen: eine Liste von Kommissionskennungen (eindeutig, nicht leer).
+  if (raw.migrateConsignorLoss !== undefined) {
+    const m = raw.migrateConsignorLoss;
+    if (!Array.isArray(m) || m.length > MAX_SALE_ITEMS || m.some((x) => typeof x !== 'string' || !x.trim()) || new Set(m).size !== m.length) {
+      throw new InvoicePayloadError('consignment.migrateConsignorLoss must be a list of distinct consignment ids');
+    }
+    if (m.length) out.migrateConsignorLoss = [...(m as string[])];
+  }
   return out;
 }
 

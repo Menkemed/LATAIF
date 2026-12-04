@@ -411,12 +411,12 @@ export function ConsignmentSaleDialog({ open, consignmentIds, onClose, onSold }:
                       ⚠ Sale <Bhd v={r.econ.loss}/> BHD below {r.c.commissionType === 'cost_split' ? "consignor's cost" : 'agreed price'}
                     </div>
                     <div style={{ marginBottom: 8, color: '#7A2A2A' }}>
-                      Consignor still receives <Bhd v={r.c.agreedPrice}/> BHD — the <Bhd v={r.econ.loss}/> BHD difference will be recorded as a <strong>Consignor Loss</strong> expense.
+                      Consignor still receives <Bhd v={r.c.agreedPrice}/> BHD — the consignor purchase carries the full payout; the <Bhd v={r.econ.loss}/> BHD difference is <strong>LATAIF's loss</strong> on this sale (negative margin, no separate expense).
                     </div>
                     <label className="flex items-center gap-2 cursor-pointer" style={{ fontSize: 12 }}>
                       <input type="checkbox" checked={acks[r.c.id] === true} data-consignment-sale-ack={r.c.id}
                         onChange={(e) => { const v = e.target.checked; setAcks((a) => ({ ...a, [r.c.id]: v })); }} />
-                      <span>I confirm — record this shortfall as Consignor Loss</span>
+                      <span>I confirm — sell below the consignor's floor</span>
                     </label>
                   </div>
                 )}

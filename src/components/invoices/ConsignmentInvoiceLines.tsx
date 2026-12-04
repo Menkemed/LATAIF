@@ -167,6 +167,8 @@ export interface CorrectionPlan {
   lossOverpays: Array<{ consignmentId: string; number: string; consignorName: string; paid: number; newLoss: number; overpay: number }>;
   /** Kommissionen mit schon (teil)bezahlter Verlust-Ausgabe (für die Nachfrage, wenn das Haus eine Wahl verlangt). */
   paidLosses: string[];
+  /** v0.8.125 — bleibende Alt-Verkäufe mit aktiver Verlust-Ausgabe (vor Lösung A), umstellbar in den Einkauf. */
+  legacyLosses: Array<{ consignmentId: string; number: string; expenseNumbers: string[]; amount: number; paid: number; changed: boolean }>;
 }
 
 const r3 = (n: number): number => Math.round(n * 1000) / 1000;
@@ -178,6 +180,7 @@ function paidOf(p: Purchase): number {
 /** Die Einlieferer-Seite der Korrektur — dieselbe Reihenfolge wie das Haus (entfernen, ändern, anhängen, neu). */
 export function useConsignmentCorrectionPlan(
   bound: readonly Consignment[], rows: readonly ConsignmentRow[], purchaseVat: Readonly<Record<string, 'ZERO' | 'VAT_10'>>,
+  migrateLoss: Readonly<Record<string, boolean>> = {},
 ): CorrectionPlan {
   const { purchases } = usePurchaseStore();
   const { customers } = useCustomerStore();
@@ -234,7 +237,8 @@ export function useConsignmentCorrectionPlan(
           continue;
         }
         const r = c ? rowById.get(c.id) : undefined;
-        total += r && r.changed ? r.purchaseAmount : l.lineTotal;
+        // v0.8.125 — eine geänderte oder umgestellte Zeile trägt die volle Auszahlung (Lösung A).
+        total += r && (r.changed || (c && migrateLoss[c.id])) ? r.purchaseAmount : l.lineTotal;
       }
       for (const cid of plan.appended) total += rowById.get(cid)?.purchaseAmount ?? 0;
       plan.newTotal = r3(total);
@@ -245,26 +249,36 @@ export function useConsignmentCorrectionPlan(
     // E5/E9 — die Verlust-Ausgaben jeder gebundenen Kommission: bezahlt, und was nach der Korrektur noch zusteht.
     const lossOverpays: CorrectionPlan['lossOverpays'] = [];
     const paidLosses: string[] = [];
+    const legacyLosses: CorrectionPlan['legacyLosses'] = [];
     for (const c of bound) {
       const ls = expenses.filter((e) => e.category === 'ConsignorLoss' && e.relatedEntityId === c.id && e.status !== 'CANCELLED');
+      const rr = rowById.get(c.id);
+      if (ls.length > 0 && rr) {
+        legacyLosses.push({
+          consignmentId: c.id, number: c.consignmentNumber, expenseNumbers: ls.map((e) => e.expenseNumber),
+          amount: r3(ls.reduce((x, e) => x + (Number(e.amount) || 0), 0)),
+          paid: r3(ls.reduce((x, e) => x + (Number(e.paidAmount) || 0), 0)), changed: rr.changed,
+        });
+      }
       const paid = r3(ls.reduce((x, e) => x + (Number(e.paidAmount) || 0), 0));
       if (paid <= 0.0005) continue;
       paidLosses.push(c.id);
       const r = rowById.get(c.id);
       const alt = r3(ls.reduce((x, e) => x + (Number(e.amount) || 0), 0));
-      const newLoss = !r ? 0 : r.changed ? r3(r.econ.loss) : alt;
+      // v0.8.125 (Lösung A) — eine geänderte oder umgestellte Zeile hat keine Verlust-Ausgabe mehr.
+      const newLoss = !r ? 0 : (r.changed || migrateLoss[c.id]) ? 0 : alt;
       if (paid > newLoss + 0.0005) {
         lossOverpays.push({ consignmentId: c.id, number: c.consignmentNumber, consignorName: name(c.consignorId), paid, newLoss, overpay: r3(paid - newLoss) });
       }
     }
     return {
-      lossOverpays, paidLosses,
+      lossOverpays, paidLosses, legacyLosses,
       purchases: [...plans.values()],
       newPurchases: [...neu.values()],
       removed: bound.filter((c) => !rowById.has(c.id)),
       purchaseRevisions: Object.fromEntries([...plans.values()].map((p) => [p.id, p.revision])),
     };
-  }, [bound, rows, purchases, customers, purchaseVat, expenses]);
+  }, [bound, rows, purchases, customers, purchaseVat, expenses, migrateLoss]);
 }
 
 /** Die Prüfung der Kommissionsartikel vor dem Speichern (das Haus prüft dasselbe noch einmal). */
@@ -280,7 +294,7 @@ export function consignmentRowsIssue(
     if (bleibt && r.con.status !== 'sold' && r.changed) return `${nr} is "${r.con.status}" — a returned item stays on its invoice as it is`;
     if (!(r.price > 0)) return `${nr}: enter a price above 0`;
     if (buyerId && r.con.consignorId === buyerId) return `${nr}: the customer is the consignor of this item — buyer and consignor must differ`;
-    if (r.needsAck && !r.draft.ack) return `${nr}: sold below the consignor's floor — confirm the Consignor Loss on the line`;
+    if (r.needsAck && !r.draft.ack) return `${nr}: sold below the consignor's floor — confirm the shortfall on the line`;
     if (r.vatShortfall !== null && !r.draft.vatAck) return `${nr}: with VAT 10 % the LATAIF result is negative — confirm it on the line`;
   }
   if (edit) {
@@ -308,6 +322,9 @@ export interface ConsignmentEditProps {
   /** E5/E9 — die Wahl je Kommission für eine überzahlte Verlust-Ausgabe. */
   lossOverpay: Record<string, ConsignorOverpayChoice>;
   onLossOverpay: (consignmentId: string, v: ConsignorOverpayChoice) => void;
+  /** v0.8.125 — Alt-Verlust-Ausgabe in den Einkauf umstellen (je Kommission; nur ADMIN, nur unbezahlt — das Haus prüft). */
+  migrateLoss: Record<string, boolean>;
+  onMigrateLoss: (consignmentId: string, v: boolean) => void;
   /** Eine entfernte Kommission bleibt doch auf der Rechnung (Preis und Steuerart wie gespeichert). */
   onKeep: (c: Consignment) => void;
   /** Das Haus hat eine Wahl verlangt, die die Schätzung nicht sah: für jeden bezahlten Einkauf fragen. */
@@ -525,10 +542,10 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
                   )}
                   {r.price > 0 && r.econ.belowFloor && r.needsAck && (
                     <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 6, background: 'rgba(220,38,38,0.06)', border: '1px solid rgba(220,38,38,0.3)', fontSize: 12, color: '#7A2A2A' }}>
-                      <b style={{ color: '#DC2626' }}><Bhd v={r.econ.loss}/> BHD below the consignor's floor</b> — the consignor still receives <Bhd v={r.econ.floor}/> BHD; the difference is booked as Consignor Loss (a separate expense).
+                      <b style={{ color: '#DC2626' }}><Bhd v={r.econ.loss}/> BHD below the consignor's floor</b> — the consignor still receives <Bhd v={r.econ.floor}/> BHD (the consignor purchase carries the full payout); the difference is LATAIF's loss on this sale (negative margin).
                       <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, cursor: 'pointer' }}>
                         <input type="checkbox" checked={r.draft.ack} data-mixed-con-ack={id} onChange={(e) => patch(id, { ack: e.target.checked })} />
-                        <span>I confirm — record this shortfall as Consignor Loss</span>
+                        <span>I confirm — sell below the consignor's floor</span>
                       </label>
                     </div>
                   )}
@@ -586,6 +603,30 @@ export function ConsignmentInvoiceLines({ drafts, rows, onDrafts, consignorVat, 
             <p style={{ fontSize: 11, color: '#6B7280', marginTop: 8 }}>
               VAT 10 % only if the consignor delivers taxably and issues a valid tax invoice. The resale tax of the items stays your choice per line.
             </p>
+          </div>
+        )}
+        {edit && edit.plan.legacyLosses.length > 0 && (
+          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }} data-mixed-legacy-losses>
+            {edit.plan.legacyLosses.map((l) => (
+              <div key={`legacy-${l.consignmentId}`} data-mixed-legacy-loss={l.consignmentId}
+                style={{ padding: '8px 10px', borderRadius: 6, background: 'rgba(198,163,109,0.10)', border: '1px solid rgba(198,163,109,0.45)', fontSize: 12, color: '#5B4A2B' }}>
+                <div>
+                  <span className="font-mono">{l.number}</span> · old consignor loss expense <span className="font-mono">{l.expenseNumbers.join(', ')}</span> (<Bhd v={l.amount}/> BHD) — recorded before v0.8.125.
+                  {l.changed
+                    ? <> This line changes: the consignor purchase takes the full payout and the loss expense is cancelled.</>
+                    : <> Since v0.8.125 the consignor purchase carries the full agreed payout and there is no separate loss expense.</>}
+                </div>
+                {!l.changed && (l.paid > 0.0005
+                  ? <div style={{ marginTop: 6, color: '#DC2626' }}>Already paid (<Bhd v={l.paid}/> BHD) — not moved automatically; please check it with the accountant.</div>
+                  : (
+                    <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={!!edit.migrateLoss[l.consignmentId]} data-mixed-legacy-loss-move={l.consignmentId}
+                        onChange={(e) => edit.onMigrateLoss(l.consignmentId, e.target.checked)} />
+                      <span>Move it into the consignor purchase (ADMIN) — purchase = full payout, loss expense cancelled, on the original dates</span>
+                    </label>
+                  ))}
+              </div>
+            ))}
           </div>
         )}
         {edit && (edit.plan.purchases.length > 0 || edit.plan.newPurchases.length > 0 || edit.plan.lossOverpays.length > 0) && (

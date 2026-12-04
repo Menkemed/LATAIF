@@ -5,7 +5,7 @@ Diese Datei ist die verbindliche Stelle. Die Entscheidungsunterlagen liegen unte
 
 ## 1. Was die Funktion ist
 
-Eine Kundenrechnung kann eigene Lagerware und Kommissionsware gleichzeitig tragen. Jede Kommissionszeile bleibt dabei ein vollständiger Kommissionsverkauf: Einkauf beim Einlieferer (eine Zeile je Stück, ein Einkauf je Einlieferer), Los, Wareneinsatz, Provision, Auszahlungsanspruch, gegebenenfalls Verlust-Ausgabe. Gebucht wird in **einer** Transaktion am Primary; PC2 und Handy schicken Fernbefehle, der Primary entscheidet.
+Eine Kundenrechnung kann eigene Lagerware und Kommissionsware gleichzeitig tragen. Jede Kommissionszeile bleibt dabei ein vollständiger Kommissionsverkauf: Einkauf beim Einlieferer (eine Zeile je Stück, ein Einkauf je Einlieferer), Los, Wareneinsatz, Provision, Auszahlungsanspruch (seit v0.8.125 ohne eigene Verlust-Ausgabe, siehe E9). Gebucht wird in **einer** Transaktion am Primary; PC2 und Handy schicken Fernbefehle, der Primary entscheidet.
 
 ## 2. Verbindliche Owner-Entscheidungen
 
@@ -19,7 +19,7 @@ Eine Kundenrechnung kann eigene Lagerware und Kommissionsware gleichzeitig trage
 | E6 | Neue Kommissionszeile beim Korrigieren: an den **unbezahlten** Einkauf des Einlieferers, sonst ein neuer Einkauf. |
 | E7 (Owner A) | Provision vom Preis inkl. VAT; die VAT trägt LATAIF. Macht VAT 10 % das LATAIF-Ergebnis negativ, wird jeder Verkauf erst nach ausdrücklicher Bestätigung gebucht (`VAT_SHORTFALL_UNCONFIRMED`) — gemischte Rechnung, „Record Sale", Handy, Primary und PC2 gleich. Die Margenrechnung bleibt unverändert. |
 | E8 | Eingereichte VAT-Quartale bleiben gesperrt; Korrekturen vor dem Eröffnungsstichtag werden abgewiesen. |
-| E9 (mit E5/E9 Owner) | Ein Verlust (Verkauf unter dem Boden) ist eine Ausgabe je Verkauf. Unbezahlt/teilbezahlt folgt die offene Schuld; eine echte Überzahlung braucht die Pflichtwahl Guthaben/Rückforderung (wie die Custom-Order-Kosten), auch beim Entfernen. |
+| E9 (ersetzt durch v0.8.125, Lösung A) | **Seit v0.8.125:** Bei fest vereinbartem Einlieferer-Betrag trägt der Einlieferer-Einkauf IMMER die vereinbarte Auszahlung, unabhängig vom Verkaufspreis (Agreed 350 / verkauft 250 → Einkauf 350). Es entsteht keine Verlust-Ausgabe; der Verlust ist der negative Rohertrag der Zeile (Wareneinsatz = Auszahlung). Bis v0.8.124: Einkauf = Verkaufspreis + ConsignorLoss-Ausgabe je Verkauf — solche Alt-Fälle bleiben, bis sie korrigiert werden: eine geänderte Alt-Zeile folgt der neuen Regel (Ausgabe → 0; schon bezahlt ⇒ Pflichtwahl Guthaben/Rückforderung wie die Custom-Order-Kosten, auch beim Entfernen), eine unveränderte nur per ausdrücklicher Umstellung `migrateConsignorLoss` (ADMIN, unbezahlt). Details: `docs/consignment-payout-a-0125.md`. |
 | E10 | Steuerart der Rechnungszeile frei wählbar (Margin, VAT 10 %, Zero). Einkaufs-VAT des Einlieferers je Einlieferer **Pflicht**, nie vorbelegt (ohne VAT / VAT 10 %); änderbar nur vor der ersten Auszahlung. |
 | E11 | Korrekturen buchen auf den Tag des Originals (Gegenbuchung je Originaltransaktion), das Änderungsdatum steht im Protokoll. |
 | E12 | Mengen: **Weg A** — eine Kommissionsgruppe aus Einzelstücken (D-P5-1); vereinbarter Preis und Minimum **je Stück** (D-P5-2); eine Rechnungszeile **je Stück** (D-P5-3). |

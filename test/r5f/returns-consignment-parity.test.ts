@@ -455,7 +455,9 @@ for (const [was, kbody, input] of SFAELLE) {
   ok(bildF.kommission.status === 'sold' && bildF.kommission.hatRechnung && Number(r?.special_mark ?? -1) === (input.specialMark ? 1 : 0),
     `SALE ${was}: verkauft, mit Rechnung im gewaehlten Kreis (special_mark ${String(r?.special_mark)})`);
   if (was.startsWith('unter')) {
-    ok(bildF.ausgaben.some((e) => e.category === 'ConsignorLoss' && Number(e.amount) === 200), `SALE Unterdeckung: Verlust-Ausgabe 200 (${S(bildF.ausgaben)})`);
+    // v0.8.125 (Lösung A) — keine Verlust-Ausgabe; der Einkauf trägt die volle vereinbarte Auszahlung (800 + 200 = 1.000).
+    ok(!bildF.ausgaben.some((e) => e.category === 'ConsignorLoss') && bildF.einkauf.some((e) => Number(e.total_amount) === 1000),
+      `SALE Unterdeckung: keine Verlust-Ausgabe, Einkauf 1.000 (${S(bildF.ausgaben)} ${S(bildF.einkauf)})`);
   }
 }
 {
@@ -565,7 +567,8 @@ async function bruch(was: string, weg: 'primary' | 'fern', aufbau: () => Promise
   };
   const punkte: Array<[string, Record<string, unknown>, SI, string]> = [
     ['nach dem Einkauf', CONSIGN, SFAELLE[1][2], 'BEFORE INSERT ON invoices'],
-    ['nach der Rechnung (Verlust-Ausgabe)', FIXED, SFAELLE[2][2], 'BEFORE INSERT ON expenses'],
+    // v0.8.125 (Lösung A) — keine Verlust-Ausgabe mehr; die Unterdeckung bricht jetzt nach der Rechnung beim Status ab.
+    ['unter dem Boden, nach der Rechnung', FIXED, SFAELLE[2][2], 'BEFORE UPDATE OF status ON consignments'],
     ['vor dem Status', CONSIGN, SFAELLE[0][2], 'BEFORE UPDATE OF status ON consignments'],
     ['bei der Buchung der Rechnung', CONSIGN, SFAELLE[0][2], "BEFORE INSERT ON ledger_entries WHEN NEW.source_module = 'INVOICE'"],
   ];

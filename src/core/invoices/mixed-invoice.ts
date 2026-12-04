@@ -115,17 +115,35 @@ export interface MixedInvoiceCorrection {
   consignorOverpay?: Record<string, ConsignorOverpayChoice>;
   /** E5/E9 (Owner) — je Kommission (consignmentId): ihre schon bezahlte Verlust-Ausgabe übersteigt den neuen Verlust → Guthaben oder Rückforderung. */
   lossOverpay?: Record<string, ConsignorOverpayChoice>;
+  /**
+   * v0.8.125 (Lösung A) — Alt-Verkäufe unter dem Boden (vor v0.8.125: Einkauf = Verkaufspreis + Verlust-Ausgabe) auf die neue
+   * Regel stellen: der Einkauf trägt die volle Auszahlung, die unbezahlte Verlust-Ausgabe wird storniert, der Wareneinsatz
+   * der Zeile folgt dem Einkauf — alles am Originaltag, in DERSELBEN Korrektur. Nur ADMIN, nur unbezahlte Verlust-Ausgaben.
+   */
+  migrateConsignorLoss?: string[];
 }
 
-/** Was der Einkauf beim Einlieferer für einen Verkauf trägt: bei Unterdeckung der Verkaufspreis (Rest = Verlust), sonst die Auszahlung. */
-export function consignorPurchaseAmount(econ: Pick<ConsignmentSaleResult, 'loss' | 'payout'>, salePrice: number): number {
-  return econ.loss > 0 ? salePrice : econ.payout;
+/**
+ * Was der Einkauf beim Einlieferer für einen Verkauf trägt: IMMER die vereinbarte Auszahlung (v0.8.125, Owner-Entscheidung
+ * Lösung A) — auch unter dem Boden. Die ganze Schuld steht am Einkauf, es entsteht keine eigene Verlust-Ausgabe mehr; der
+ * Verlust ist der negative Rohertrag der Rechnungszeile (Wareneinsatz = Auszahlung > Verkaufspreis). Vor v0.8.125: bei
+ * Unterdeckung der Verkaufspreis + Verlust-Ausgabe (Alt-Fälle, siehe `migrateConsignorLoss`).
+ */
+export function consignorPurchaseAmount(econ: Pick<ConsignmentSaleResult, 'loss' | 'payout'>, _salePrice?: number): number {
+  return econ.payout;
 }
+
+/** v0.8.125 — Umstellung genannt, aber die Kommission hat keine aktive Alt-Verlust-Ausgabe (oder ist kein gebundener Verkauf). */
+export const CONSIGNOR_LOSS_NOT_LEGACY = 'CONSIGNOR_LOSS_NOT_LEGACY';
+/** v0.8.125 — eine schon (teil)bezahlte Alt-Verlust-Ausgabe wird nicht umgestellt (Buchhalter). */
+export const CONSIGNOR_LOSS_MIGRATION_PAID = 'CONSIGNOR_LOSS_MIGRATION_PAID';
+/** v0.8.125 — die Umstellung macht nur ein ADMIN. */
+export const CONSIGNOR_LOSS_MIGRATION_ADMIN = 'CONSIGNOR_LOSS_MIGRATION_ADMIN';
 
 /**
  * VAT-CONSISTENCY (v0.8.99) — der Einstand, den der Einlieferer-Einkauf für dieses Stück aktiviert: GENAU das Los, das die
  * Rechnungszeile verbraucht (Wareneinsatz, NBR-Export, Auswertung) und damit die Basis der Margen-VAT.
- *   • ohne Einkaufs-VAT: der volle bezahlte Betrag (Auszahlung, bei Unterdeckung der Verkaufspreis) — die Bruttobasis (G4);
+ *   • ohne Einkaufs-VAT: der volle bezahlte Betrag (die Auszahlung — seit v0.8.125 auch unter dem Boden) — die Bruttobasis (G4);
  *   • mit VAT 10 %: ohne die als Vorsteuer abgezogene VAT (wie `createPurchase`/`purchaseLotUnitCost`). Eine Bruttobasis
  *     TROTZ Vorsteuerabzug wäre eine doppelte Begünstigung — dieser Fall bleibt netto (G4-Blocker, Buchhalter/NBR).
  * Nie der bei der Aufnahme geschätzte Artikel-Einkaufspreis.
@@ -152,6 +170,7 @@ export function mixedCorrectionBody(c: MixedInvoiceCorrection): Record<string, u
     ...(c.consignorTaxSchemes && Object.keys(c.consignorTaxSchemes).length ? { consignorTaxSchemes: { ...c.consignorTaxSchemes } } : {}),
     ...(c.consignorOverpay && Object.keys(c.consignorOverpay).length ? { consignorOverpay: { ...c.consignorOverpay } } : {}),
     ...(c.lossOverpay && Object.keys(c.lossOverpay).length ? { lossOverpay: { ...c.lossOverpay } } : {}),
+    ...(c.migrateConsignorLoss && c.migrateConsignorLoss.length ? { migrateConsignorLoss: [...c.migrateConsignorLoss] } : {}),
   };
 }
 

@@ -605,7 +605,7 @@ for (const wahl of ['credit', 'refund'] as const) {
     && abgleich4(w.db).length === 0, `§4 bezahlt + Preis höher: Einkauf 1.920, 80 offen, keine Wahl nötig (${r.code || 'ok'} ${abgleich4(w.db).join('; ')})`);
 }
 
-// ══ §5 E9 + E5/E9 Owner — Verlust-Ausgabe: unbezahlt direkt, teilbezahlt folgt die offene Schuld, Überzahlung mit Pflichtwahl (wie die Order-Kosten) ══
+// ══ §5 v0.8.125 (Owner-Entscheidung Lösung A) — unter dem Boden: der Einkauf trägt die volle Auszahlung, keine Verlust-Ausgabe ══
 {
   const { w, inv } = await gemischt();
   const sara = einkaufDer(w.db, w.k3);
@@ -616,101 +616,82 @@ for (const wahl of ['credit', 'refund'] as const) {
   ok(!ohne.ok && ohne.code === 'SALE_BELOW_FLOOR' && zaehler4(w.db) === vorher, `§5 unter den Boden ohne Bestätigung ⇒ Nein, nichts geändert (${ohne.code})`);
   const r = await korrPrimary(w, inv, { items: preis(900) });
   reload();
-  const verlust = () => all(w.db, "SELECT ROUND(amount,3), status, expense_date FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED' ORDER BY created_at, id");
-  ok(r.ok && verlust() === S([[100, 'PENDING', HEUTE]]).replace('PENDING', s(w.db, "SELECT status FROM expenses WHERE category = 'ConsignorLoss' LIMIT 1")),
-    `§5 Preis 1.050 → 900 (Boden 1.000): Verlust-Ausgabe 100 am Rechnungsdatum (${r.code || 'ok'} ${verlust()})`);
-  ok(S(w.db.exec('SELECT ROUND(line_total,3), tax_scheme, ROUND(vat_amount,3) FROM purchase_lines WHERE purchase_id = ?', [sara])[0]?.values?.[0]) === S([900, 'VAT_10', 81.818])
-    && n(w.db, 'SELECT ROUND(unit_cost,3) FROM stock_lots WHERE product_id = ?', [k3p]) === 818.182
-    && n(w.db, 'SELECT ROUND(purchase_price_snapshot,3) FROM invoice_lines WHERE invoice_id = ? AND product_id = ?', [inv, k3p]) === 818.182,
-    '§5 Einkauf = Verkaufspreis 900 (VAT 81,818), Los und Wareneinsatz 818,182');
+  ok(r.ok && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 0,
+    `§5 Preis 1.050 → 900 (Boden 1.000): keine Verlust-Ausgabe (${r.code || 'ok'})`);
+  ok(S(w.db.exec('SELECT ROUND(line_total,3), tax_scheme, ROUND(vat_amount,3) FROM purchase_lines WHERE purchase_id = ?', [sara])[0]?.values?.[0]) === S([1000, 'VAT_10', 90.909])
+    && n(w.db, 'SELECT ROUND(unit_cost,3) FROM stock_lots WHERE product_id = ?', [k3p]) === 909.091
+    && n(w.db, 'SELECT ROUND(purchase_price_snapshot,3) FROM invoice_lines WHERE invoice_id = ? AND product_id = ?', [inv, k3p]) === 909.091,
+    '§5 Einkauf = vereinbarte Auszahlung 1.000 (VAT 90,909), Los und Wareneinsatz 909,091');
   ok(S(w.db.exec('SELECT ROUND(payout_amount,3), ROUND(commission_amount,3) FROM consignments WHERE id = ?', [w.k3])[0]?.values?.[0]) === S([1000, -100]),
     '§5 Kommission: Auszahlung bleibt 1.000 (Agreed), Provision −100');
   ok(abgleich4(w.db).length === 0, `§5 Abgleich ohne Abweichung (${abgleich4(w.db).join('; ')})`);
   const r2 = await korrPrimary(w, inv, { items: preis(950) });
   reload();
-  ok(r2.ok && verlust().startsWith('[[50,') && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 1 && abgleich4(w.db).length === 0,
-    `§5 unbezahlt 950: dieselbe Ausgabe auf 50 angepasst, keine zweite (${r2.code || 'ok'} ${verlust()})`);
-  // ── E5/E9 Owner-Entscheidung: dieselbe Logik wie die Custom-Order-Kosten ──
+  ok(r2.ok && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 0
+    && n(w.db, 'SELECT ROUND(line_total,3) FROM purchase_lines WHERE purchase_id = ?', [sara]) === 1000 && abgleich4(w.db).length === 0,
+    `§5 Preis 950: Einkauf bleibt 1.000, keine Ausgabe (${r2.code || 'ok'})`);
+}
+
+// ══ §5a Alt-Fälle (vor v0.8.125: Einkauf = Verkaufspreis + Verlust-Ausgabe), echt angelegt mit der Verkaufsfolge von v0.8.124 ══
+// Eine GEÄNDERTE Alt-Zeile folgt der neuen Regel: Einkauf = Auszahlung, Verlust-Ausgabe → 0. Ist sie schon (teil)bezahlt, gilt die
+// E5/E9-Logik der Owner-Entscheidung (wie die Custom-Order-Kosten): Überzahlung nur mit Pflichtwahl Guthaben / Rückforderung.
+const legacy0124 = await import('../v0125/_legacy0124/consignmentStore.ts');
+async function altGemischt(): Promise<{ w: Welt; inv: string }> {
+  const w = await welt();
+  setTestDatabase(w.db as never); reload();
+  legacy0124.useConsignmentStore.getState().loadConsignments();
+  const items = standardItems(w).map((i) => (i.consignmentId === w.k3 ? { ...i, salePrice: 900, acknowledgeShortfall: true } : i));
+  const r = imHaus(() => legacy0124.useConsignmentStore.getState().recordSales({
+    items, buyerId: 'cust-2', saleDate: HEUTE,
+    mixed: { ownLines: [eigeneZeile(w.db, 'own-1', 'MARGIN', 2500), eigeneZeile(w.db, 'own-2', 'VAT_10', 600)] as never },
+  } as never));
+  reload();
+  return { w, inv: String((r as { invoiceId: string }).invoiceId) };
+}
+{
+  const { w, inv } = await altGemischt();
+  const sara = einkaufDer(w.db, w.k3);
+  const k3p = pidVon(w.db, w.k3);
+  const preis = (p: number) => (ist: Korr[]) => ist.map((i) => (i.consignmentId === w.k3 ? { ...i, salePrice: p, acknowledgeShortfall: true } : i));
   const eid = s(w.db, "SELECT id FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED'");
+  ok(all(w.db, "SELECT ROUND(amount,3), expense_date FROM expenses WHERE id = ?", [eid]) === S([[100, HEUTE]])
+    && S(w.db.exec('SELECT ROUND(line_total,3), tax_scheme, ROUND(vat_amount,3) FROM purchase_lines WHERE purchase_id = ?', [sara])[0]?.values?.[0]) === S([900, 'VAT_10', 81.818])
+    && n(w.db, 'SELECT ROUND(purchase_price_snapshot,3) FROM invoice_lines WHERE invoice_id = ? AND product_id = ?', [inv, k3p]) === 818.182 && abgleich4(w.db).length === 0,
+    '§5a Ausgang Alt-Fall: Einkauf = Verkaufspreis 900 (VAT 81,818), Wareneinsatz 818,182, Verlust-Ausgabe 100');
   setTestDatabase(w.db as never);
   imHaus(() => recordExpensePaymentInHouse(eid, 30, 'cash', ctxH));
   reload();
   const kredite = () => all(w.db, "SELECT ROUND(amount,3), status, ROUND(used_amount,3) FROM supplier_credits WHERE source_purchase_id IS NULL AND source_return_id IS NULL ORDER BY created_at, id");
   const ausgabe = () => all(w.db, 'SELECT ROUND(amount,3), ROUND(paid_amount,3), status FROM expenses WHERE id = ?', [eid]);
-  // Fall 2 — teilweise bezahlt (30 von 50), keine Überzahlung: Preis 960 ⇒ Verlust 40, offene Schuld 10, ohne Dialog.
-  const teil = await korrPrimary(w, inv, { items: preis(960) });
-  reload();
-  ok(teil.ok && ausgabe() === S([[40, 30, s(w.db, 'SELECT status FROM expenses WHERE id = ?', [eid])]]) && kredite() === '[]' && abgleich4(w.db).length === 0,
-    `§5 teilbezahlt 30, Verlust 50 → 40: offene Schuld folgt (10), kein Dialog, kein Guthaben (${teil.code || 'ok'} ${ausgabe()} ${abgleich4(w.db).join('; ')})`);
-  // Fall 3 — echte Überzahlung: Preis 990 ⇒ Verlust 10 < bezahlt 30. Ohne Wahl ⇒ Nein; mit Guthaben ⇒ 20 verrechenbar.
+  // Teilbezahlt (30 von 100), Preis 960: die Zeile ändert sich ⇒ neue Regel, die Ausgabe soll auf 0 ⇒ 30 überzahlt ⇒ Pflichtwahl.
   const v2 = zaehler4(w.db);
-  const ohneWahl = await korrPrimary(w, inv, { items: preis(990) });
+  const ohneWahl = await korrPrimary(w, inv, { items: preis(960) });
   ok(!ohneWahl.ok && ohneWahl.code === 'CONSIGNOR_OVERPAY_CHOICE_REQUIRED' && zaehler4(w.db) === v2,
-    `§5 Überzahlung (bezahlt 30, neuer Verlust 10) ohne Wahl ⇒ Nein, nichts geändert (${ohneWahl.code})`);
-  const gut = await korrPrimary(w, inv, { items: preis(990), lossOverpay: { [w.k3]: 'credit' } });
+    `§5a Alt-Zeile geändert, Verlust 30 schon bezahlt, ohne Wahl ⇒ Nein, nichts geändert (${ohneWahl.code})`);
+  const gut = await korrPrimary(w, inv, { items: preis(960), lossOverpay: { [w.k3]: 'credit' } });
   reload();
-  ok(gut.ok && ausgabe() === S([[10, 30, s(w.db, 'SELECT status FROM expenses WHERE id = ?', [eid])]]) && kredite() === S([[20, 'OPEN', 0]])
-    && n(w.db, 'SELECT ROUND(SUM(amount),3) FROM expense_payments WHERE expense_id = ?', [eid]) === 30,
-    `§5 mit „Guthaben": Verlust 10, Zahlung 30 bleibt, 20 als verrechenbares Lieferanten-Guthaben (${gut.code || 'ok'} ${ausgabe()} ${kredite()})`);
+  ok(gut.ok && kredite() === S([[30, 'OPEN', 0]]) && n(w.db, 'SELECT ROUND(SUM(amount),3) FROM expense_payments WHERE expense_id = ?', [eid]) === 30
+    && n(w.db, 'SELECT ROUND(line_total,3) FROM purchase_lines WHERE purchase_id = ?', [sara]) === 1000
+    && n(w.db, 'SELECT ROUND(purchase_price_snapshot,3) FROM invoice_lines WHERE invoice_id = ? AND product_id = ?', [inv, k3p]) === 909.091,
+    `§5a mit „Guthaben": Einkauf 1.000, Ausgabe auf 0 (Zahlung 30 bleibt), 30 als verrechenbares Lieferanten-Guthaben (${gut.code || 'ok'} ${ausgabe()} ${kredite()})`);
   const meta = s(w.db, "SELECT metadata_json FROM ledger_entries WHERE source_module = 'ORDER_COST_OVERPAY' AND reverses_entry_id IS NULL LIMIT 1");
   ok(new RegExp(`"consignmentId":"${w.k3}"`).test(meta) && /"expenseId"/.test(meta) && /consignor_loss_overpay/.test(meta)
     && n(w.db, "SELECT COUNT(*) FROM audit_log WHERE field_name = 'consignor_loss_overpay'") === 1,
-    `§5 dieselbe Buchung wie die Order-Kosten (ORDER_COST_OVERPAY, mit Kommission und Ausgabe), Protokoll (${meta.slice(0, 120)})`);
-  ok(abgleich4(w.db).length === 0, `§5 Abgleich nach der Überzahlung ohne Abweichung (${abgleich4(w.db).join('; ')})`);
-  // Fall 4 — die Kosten ganz weg (Preis 1.000 ⇒ Verlust 0): dieselbe Logik; die frühere Überzahlung wird angeglichen.
-  const weg = await korrPrimary(w, inv, { items: preis(1000), lossOverpay: { [w.k3]: 'refund' } });
-  reload();
-  ok(weg.ok && s(w.db, 'SELECT status FROM expenses WHERE id = ?', [eid]) === 'CANCELLED' && kredite() === S([[30, 'REFUND_DUE', 0]])
-    && n(w.db, 'SELECT ROUND(SUM(amount),3) FROM expense_payments WHERE expense_id = ?', [eid]) === 30 && abgleich4(w.db).length === 0,
-    `§5 Verlust 0: Ausgabe storniert, Zahlung bleibt, 30 als Rückforderung (das frühere Guthaben 20 angeglichen) (${weg.code || 'ok'} ${kredite()} ${abgleich4(w.db).join('; ')})`);
-  // Die Rückforderung: in der Einlieferer-Seite der Kommission, „Record Repayment" zahlt sie zurück.
-  const claim = s(w.db, "SELECT id FROM supplier_credits WHERE status = 'REFUND_DUE' AND source_purchase_id IS NULL AND source_return_id IS NULL");
-  reload();
-  const zeileK3 = useConsignmentStore.getState().consignments.find((c) => c.id === w.k3)?.consignorSide?.refunds.find((x) => x.creditId === claim);
-  ok(!!zeileK3 && zeileK3.mode === 'pending' && Math.abs(zeileK3.open - 30) < 0.001, `§5 die Rückforderung steht an der Kommission (offen 30) (${S(zeileK3)})`);
-  setTestDatabase(w.db as never);
-  const rp = await primary(() => imHaus(() => recordSupplierCreditRefundInHouse({ creditId: claim, amount: 30, method: 'cash' }, jetztH())));
-  ok(rp.ok && s(w.db, 'SELECT status FROM supplier_credits WHERE id = ?', [claim]) === 'REFUNDED' && abgleich4(w.db).length === 0,
-    `§5 „Record Repayment" ⇒ REFUNDED, Abgleich ok (${rp.code || 'ok'} ${abgleich4(w.db).join('; ')})`);
-  // Danach wieder ein Verlust (Preis 900): die alte Ausgabe bleibt storniert, ihre zurückgezahlte Rückforderung unberührt — der
-  // neue Verlust ist eine NEUE, unbezahlte Ausgabe (der Einlieferer hat nichts mehr offen, wir schulden ihm 100).
+    `§5a dieselbe Buchung wie die Order-Kosten (ORDER_COST_OVERPAY, mit Kommission und Ausgabe), Protokoll (${meta.slice(0, 120)})`);
+  ok(abgleich4(w.db).length === 0, `§5a Abgleich nach der Überzahlung ohne Abweichung (${abgleich4(w.db).join('; ')})`);
+  // Die Forderung an der Kommission; eine weitere Änderung legt keine neue Verlust-Ausgabe an.
   const neu = await korrPrimary(w, inv, { items: preis(900) });
   reload();
-  ok(neu.ok && s(w.db, 'SELECT status FROM expenses WHERE id = ?', [eid]) === 'CANCELLED' && s(w.db, 'SELECT status FROM supplier_credits WHERE id = ?', [claim]) === 'REFUNDED'
-    && all(w.db, "SELECT ROUND(amount,3), ROUND(paid_amount,3) FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED'") === S([[100, 0]]) && abgleich4(w.db).length === 0,
-    `§5 danach neuer Verlust 100 als neue Ausgabe; die alte (storniert) und ihre zurückgezahlte Rückforderung bleiben (${neu.code || 'ok'} ${abgleich4(w.db).join('; ')})`);
-}
-// Eine schon verrechnete Überzahlung wird nicht still angeglichen (dieselbe Sperre wie bei den Order-Kosten).
-{
-  const { w, inv } = await gemischt();
-  const preis = (p: number) => (ist: Korr[]) => ist.map((i) => (i.consignmentId === w.k3 ? { ...i, salePrice: p, acknowledgeShortfall: true } : i));
-  await korrPrimary(w, inv, { items: preis(900) });
-  reload();
-  const eid = s(w.db, "SELECT id FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED'");
-  setTestDatabase(w.db as never);
-  imHaus(() => recordExpensePaymentInHouse(eid, 100, 'cash', ctxH));
-  reload();
-  const g = await korrPrimary(w, inv, { items: preis(980), lossOverpay: { [w.k3]: 'credit' } });
-  reload();
-  const credit = s(w.db, "SELECT id FROM supplier_credits WHERE status = 'OPEN' AND source_purchase_id IS NULL AND source_return_id IS NULL");
-  // Saras Einkauf (unbezahlt, 980) wird teilweise mit diesem Guthaben beglichen — die Überzahlung ist damit verrechnet.
-  setTestDatabase(w.db as never);
-  const off = await primary(() => imHaus(() => applyOneCreditToPurchaseInHouse(credit, einkaufDer(w.db, w.k3), 30, ctxH)));
-  reload();
-  const v3 = zaehler4(w.db);
-  const zurueck = await korrPrimary(w, inv, { items: preis(1000), lossOverpay: { [w.k3]: 'credit' } });
-  ok(g.ok && off.ok && !zurueck.ok && zurueck.code === 'ORDER_COST_OVERPAY_USED' && zaehler4(w.db) === v3 && abgleich4(w.db).length === 0,
-    `§5 Überzahlung (80) schon zum Teil verrechnet (30) ⇒ der Verlust wird danach nicht mehr still geändert, nichts geändert (${g.code || 'ok'}/${off.code || 'ok'}/${zurueck.code})`);
+  ok(neu.ok && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED' AND amount > 0") === 0
+    && n(w.db, 'SELECT ROUND(line_total,3) FROM purchase_lines WHERE purchase_id = ?', [sara]) === 1000 && abgleich4(w.db).length === 0,
+    `§5a danach Preis 900: keine neue Verlust-Ausgabe, Einkauf bleibt 1.000 (${neu.code || 'ok'} ${abgleich4(w.db).join('; ')})`);
 }
 
-// ══ §5b E5/E9 — Zeile mit bezahltem Verlust entfernen (Primary und PC2 gleich), Rollback ══
+// ══ §5b E5/E9 — Alt-Zeile mit bezahltem Verlust entfernen (Primary und PC2 gleich), Rollback ══
 {
   const bilder5: string[] = [];
   for (const weg of ['primary', 'pc2'] as const) {
-    const { w, inv } = await gemischt();
-    const preis900 = (ist: Korr[]) => ist.map((i) => (i.consignmentId === w.k3 ? { ...i, salePrice: 900, acknowledgeShortfall: true } : i));
-    const r0 = await korrWeg(weg, w, inv, { items: preis900 });
-    reload();
+    const { w, inv } = await altGemischt();
     const eid = s(w.db, "SELECT id FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED'");
     setTestDatabase(w.db as never);
     imHaus(() => recordExpensePaymentInHouse(eid, 100, 'cash', ctxH));
@@ -718,7 +699,7 @@ for (const wahl of ['credit', 'refund'] as const) {
     const sara = einkaufDer(w.db, w.k3);
     const v = zaehler4(w.db);
     const ohne = await korrWeg(weg, w, inv, { items: (ist) => ist.filter((i) => i.consignmentId !== w.k3) });
-    ok(r0.ok && !ohne.ok && ohne.code === 'CONSIGNOR_OVERPAY_CHOICE_REQUIRED' && zaehler4(w.db) === v,
+    ok(!ohne.ok && ohne.code === 'CONSIGNOR_OVERPAY_CHOICE_REQUIRED' && zaehler4(w.db) === v,
       `§5b ${weg}: Zeile mit voll bezahltem Verlust (100) entfernen ohne Wahl ⇒ Nein, nichts geändert (${ohne.code})`);
     const r = await korrWeg(weg, w, inv, { items: (ist) => ist.filter((i) => i.consignmentId !== w.k3), lossOverpay: { [w.k3]: 'refund' } });
     reload();
@@ -734,9 +715,7 @@ for (const wahl of ['credit', 'refund'] as const) {
   }
   ok(bilder5.length === 2 && bilder5[0] === bilder5[1], `§5b Primary und PC2 buchen GLEICH (${bilder5[0]?.slice(0, 140)} …)`);
   // Rollback: ein Fehler beim Anlegen der Rückforderung ⇒ nichts geändert.
-  const { w, inv } = await gemischt();
-  const r0 = await korrPrimary(w, inv, { items: (ist) => ist.map((i) => (i.consignmentId === w.k3 ? { ...i, salePrice: 900, acknowledgeShortfall: true } : i)) });
-  reload();
+  const { w, inv } = await altGemischt();
   const eid = s(w.db, "SELECT id FROM expenses WHERE category = 'ConsignorLoss' AND status != 'CANCELLED'");
   setTestDatabase(w.db as never);
   imHaus(() => recordExpensePaymentInHouse(eid, 100, 'cash', ctxH));
@@ -749,7 +728,7 @@ for (const wahl of ['credit', 'refund'] as const) {
   const rr = await primary(() => korr.correctMixedInvoiceOnPrimary(eingabe));
   f.armed = false;
   setTestDatabase(w.db as never); reload();
-  ok(r0.ok && f.fired && !rr.ok && zaehler4(w.db) === vorher && abgleich4(w.db).length === 0,
+  ok(f.fired && !rr.ok && zaehler4(w.db) === vorher && abgleich4(w.db).length === 0,
     `§5b Fehler beim Anlegen des Guthabens ⇒ voller Rollback, nichts geändert (${rr.code.slice(0, 70)})`);
 }
 

@@ -543,8 +543,10 @@ async function makeConsignment(d: ReturnType<typeof deps>, nth: string, agreed =
   ok(s(db, 'SELECT status FROM consignments WHERE id = ?', [cid]) === 'sold', 'CONFIRM die Kommission ist verkauft');
   ok(Number(val<Record<string, unknown>>(yes).consignorLossAmount) > 0,
     'CONFIRM …und der Verlust ist als solcher gebucht');
-  ok(n(db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 1,
-    'CONFIRM genau EINE Verlust-Ausgabe');
+  // v0.8.125 (Lösung A) — keine Verlust-Ausgabe mehr: der Einkauf trägt die volle vereinbarte Auszahlung.
+  ok(n(db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 0
+    && n(db, 'SELECT ROUND(SUM(total_amount),3) FROM purchases WHERE source_consignment_id = ?', [cid]) === n(db, 'SELECT payout_amount FROM consignments WHERE id = ?', [cid]),
+    'CONFIRM keine Verlust-Ausgabe, der Einkauf = vereinbarte Auszahlung (v0.8.125)');
 }
 
 // ── 6) Die Reparatur: Zustandsmaschine, Zeilen, Rechnung ─────────────────

@@ -799,8 +799,11 @@ for (const weg of ['primary', 'pc2'] as const) {
   ok(!ohne.ok && ohne.code === 'SALE_BELOW_FLOOR' && zaehler(w.db) === vorher, `§8 unter dem Boden ohne Bestätigung ⇒ Nein (${ohne.code}), nichts gebucht`);
   const mit = await verkaufPC2(w, posten(teile.slice(0, 2), 390, { acknowledgeShortfall: true }));
   reload();
-  ok(mit.ok && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 2 && n(w.db, "SELECT ROUND(SUM(amount),3) FROM expenses WHERE category = 'ConsignorLoss'") === 20,
-    `§8 mit Bestätigung: je Stück eine Verlustbuchung (2 × 10) (${mit.code || 'ok'} ${n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'")})`);
+  // v0.8.125 (Lösung A) — keine Verlustbuchung als Ausgabe: der Einkauf trägt je Stück die volle Auszahlung (2 × 10 mehr als verkauft).
+  ok(mit.ok && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 0
+    && n(w.db, "SELECT ROUND(SUM(pl.line_total),3) FROM purchase_lines pl JOIN consignments c ON c.id = pl.source_consignment_id WHERE c.group_id = ? AND c.status = 'sold'", [gid])
+      === n(w.db, "SELECT ROUND(SUM(payout_amount),3) FROM consignments WHERE group_id = ? AND status = 'sold'", [gid]),
+    `§8 mit Bestätigung: keine Verlust-Ausgabe, Einkauf = Auszahlung je Stück (${mit.code || 'ok'} ${n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'")})`);
   ok(abgleich4(w.db).length === 0, `§8 …Abgleich ohne Abweichung (${abgleich4(w.db).join('; ')})`);
 }
 {

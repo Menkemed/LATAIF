@@ -20,14 +20,13 @@ import {
 } from '@/core/consignment/consignment-reversal-house';
 import { useSupplierStore } from './supplierStore';
 import { usePurchaseStore } from './purchaseStore';
-import { useExpenseStore } from './expenseStore';
 import { computeConsignmentSale } from '@/core/consignment/economics';
 // CONSIGNMENT-INTEGRITY F7 — nur dieser Verkauf darf Kommissionsware auf eine Rechnung setzen.
 import { withConsignmentSalePermit } from '@/core/consignment/consignment-sale-link';
 // CONSIGNMENT MULTI-SALE (D5) — die Rechnung samt Zahlungen über DENSELBEN Weg wie „Save Invoice" (Mehrfachzahlung,
 // Kartenmarke und -gebühr, Zahlungstag, Nummernkreis) — keine zweite Zahlungslogik.
 import { createInvoiceInHouse, type InvoiceCreateLine, type InvoiceCreatePayment } from '@/core/invoices/invoice-create-house';
-import { consignmentLineAmounts, consignmentVatShortfall, consignorLotCost } from '@/core/invoices/mixed-invoice';
+import { consignmentLineAmounts, consignmentVatShortfall, consignorLotCost, consignorPurchaseAmount } from '@/core/invoices/mixed-invoice';
 import { consignorSidesFor } from '@/core/consignment/consignor-side';
 import { payoutModelLock, buildPayoutPatch, PayoutPatchError, PAYOUT_EDITABLE_SQL, type PayoutInput } from '@/core/consignment/payout-edit';
 // CENTRAL-UI-PARITY — auf einem Rechner ohne Datenbank holt derselbe Aufruf den Stand vom Primary.
@@ -555,7 +554,7 @@ export const useConsignmentStore = create<ConsignmentStore>((set, get) => ({
       // kein versehentlicher Consignor-Loss gebucht wird (Variante B). Je Artikel.
       if (econ.belowFloor && !item.acknowledgeShortfall) {
         throw new Error(
-          `Sale ${item.salePrice} below consignor floor ${econ.floor} (${con.consignmentNumber}). Confirm shortfall (acknowledgeShortfall=true) — will be recorded as Consignor Loss expense.`
+          `Sale ${item.salePrice} below consignor floor ${econ.floor} (${con.consignmentNumber}). Confirm shortfall (acknowledgeShortfall=true) — the consignor still gets the agreed payout (purchase), the difference is LATAIF's loss on the sale.`
         );
       }
       if (item.taxScheme !== undefined && !(['MARGIN', 'VAT_10', 'ZERO'] as string[]).includes(String(item.taxScheme))) {
@@ -585,8 +584,6 @@ export const useConsignmentStore = create<ConsignmentStore>((set, get) => ({
     const lines: Parameters<typeof createInvoiceInHouse>[0]['lines'] = [];
     // 1. Je Artikel: Steuer der Rechnungszeile (ähnlich agentStore convertTransferToInvoice) und der Betrag des Einkaufs.
     const teile = plan.map(({ con, salePrice, econ, taxScheme, consignorTaxScheme, acknowledgeVatShortfall }) => {
-      const consignorPayout = econ.payout;
-      const consignorLoss = econ.loss;
       const prod = query(
         `SELECT id, tax_scheme, purchase_price, brand, name FROM products WHERE id = ?`,
         [con.productId]
@@ -611,9 +608,10 @@ export const useConsignmentStore = create<ConsignmentStore>((set, get) => ({
           );
         }
       }
-      // Bei Shortfall: Purchase = echter Marktwert (= Sale Price), Loss läuft separat als Expense.
-      // Bei normalem/excess Sale: Purchase = consignorPayout (was Frau Y wirklich kriegt).
-      const purchaseAmount = consignorLoss > 0 ? salePrice : consignorPayout;
+      // v0.8.125 (Owner-Entscheidung Lösung A) — der Einkauf trägt IMMER die vereinbarte Auszahlung, auch unter dem Boden
+      // (Agreed 350, verkauft 250 → Einkauf 350). Keine eigene Verlust-Ausgabe mehr: der Verlust ist der negative Rohertrag
+      // der Zeile (Wareneinsatz 350 gegen 250). Vorher: Einkauf = Verkaufspreis + ConsignorLoss-Ausgabe.
+      const purchaseAmount = consignorPurchaseAmount(econ, salePrice);
       return { con, salePrice, econ, scheme, rate, calc, persistedVat, purchasePrice, purchaseAmount, consignorTaxScheme };
     });
 
@@ -691,30 +689,14 @@ export const useConsignmentStore = create<ConsignmentStore>((set, get) => ({
       ...(params.payments && params.payments.length > 0 ? { payments: params.payments } : {}),
     }, currentBranchId()));
 
-    const items = seiten.map(({ con, salePrice, econ, consignorSupplierId, purchaseId }) => {
+    const items = seiten.map(({ con, salePrice, econ, purchaseId }) => {
       const consignorPayout = econ.payout;
       const ourCommission = econ.commission;
       const consignorLoss = econ.loss;
 
-      // 4. Bei Shortfall: Consignor-Loss-Expense (Variante B)
-      let expenseId: string | undefined;
-      if (consignorLoss > 0) {
-        const expense = useExpenseStore.getState().createExpense({
-          category: 'ConsignorLoss',
-          amount: consignorLoss,
-          supplierId: consignorSupplierId,
-          paymentMethod: 'cash',
-          description: `Consignor guarantee shortfall · ${con.consignmentNumber} · sold ${salePrice} BHD vs agreed ${con.agreedPrice} BHD`,
-          expenseDate: saleDate,
-          relatedModule: 'consignment',
-          relatedEntityId: con.id,
-          // WICHTIG: payNow=false → bleibt PENDING. Sonst zieht createExpense
-          // sofort Cash/Bank ab. Wir wollen aber AP zur Frau Y aufbauen, die
-          // dann via Banking gezahlt wird (zusammen mit Purchase-AP).
-          payNow: false,
-        });
-        expenseId = expense.id;
-      }
+      // 4. v0.8.125 (Lösung A) — keine Consignor-Loss-Ausgabe mehr: die volle Auszahlung steht am Einkauf (Schritt 2), der
+      // Verlust ist der negative Rohertrag der Zeile. `consignorLoss` bleibt als Kennzahl im Ergebnis (Anzeige/Auswertung).
+      const expenseId: string | undefined = undefined;
 
       // 5. Consignment-Status + Verlinkungen
       get().updateConsignment(con.id, {

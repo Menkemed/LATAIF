@@ -512,9 +512,10 @@ marker('CONSIGNMENT_MULTI_SALE_TWO_CONSIGNORS_PAYMENTS_PROVED');
   const r2 = await fern(() => life.runRecordSale(deps(db), identity(x, OP_S), finance.consignmentSalesBody(mitVat(input), revs)));
   ok(r1.ok && r2.ok && r2.replayed && n(db, 'SELECT COUNT(*) FROM invoices') === 1 && n(db, 'SELECT COUNT(*) FROM purchases') === 2,
     `S3 PC2 derselbe Auftrag zweimal → ein Verkauf, Wiederholung = Replay (${r1.code || 'ok'}/${r2.code || 'ok'} replay=${r2.replayed})`);
-  ok(n(db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss' AND related_entity_id = ?", [b]) === 1
-    && n(db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 1,
-  'S3 Verlust-Ausgabe NUR für den bestätigten Artikel unter dem Boden');
+  // v0.8.125 (Lösung A) — keine Verlust-Ausgabe; die Einkaufszeile des Artikels unter dem Boden trägt die volle Auszahlung.
+  ok(n(db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss'") === 0
+    && n(db, 'SELECT ROUND(line_total,3) FROM purchase_lines WHERE source_consignment_id = ?', [b]) === n(db, 'SELECT payout_amount FROM consignments WHERE id = ?', [b]),
+  'S3 unter dem Boden: keine Verlust-Ausgabe, Einkaufszeile = vereinbarte Auszahlung (v0.8.125)');
   // Ein zweiter, neuer Auftrag über dieselben Kommissionen (zweiter Klick, andere Kennung) → schon verkauft.
   const r3 = await verkauf('fern', db, input);
   ok(!r3.ok && ['CONSIGNMENT_NOT_ACTIVE', 'RECORD_CHANGED'].includes(r3.code) && n(db, 'SELECT COUNT(*) FROM invoices') === 1,
