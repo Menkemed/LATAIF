@@ -1,6 +1,6 @@
 # Consignment Payout vereinfacht — Lösung A (v0.8.125)
 
-Stand 04.12.2026, Branch `feature/product-search-unified` auf v0.8.124 (`93c1e743`). Owner-Entscheidung: **Lösung A**. Noch nicht released, nicht installiert.
+Stand 05.12.2026, Branch `feature/product-search-unified` auf v0.8.124 (`93c1e743`), Version **0.8.125**. Owner-Entscheidung: **Lösung A**, Owner-Freigabe zur Release-Vorbereitung 05.12. Noch nicht veröffentlicht, nicht installiert.
 Diese Datei ist die verbindliche Stelle für die Regel. Der Vertrag der gemischten Rechnung (`docs/mixed-invoice-contract.md`, E9) verweist hierher.
 
 ## 1. Die Regel
@@ -26,7 +26,8 @@ Die eine Stelle im Code: `consignorPurchaseAmount()` in `src/core/invoices/mixed
 
 - **Margin:** Die Margen-VAT ist f(Preis, Einstand); eine negative Marge ergibt 0. Bei einer Unterdeckung war sie vorher 0 (Einstand = Preis) und ist jetzt 0 (Einstand > Preis), also unverändert. Mit Gewinn bleibt sie unverändert: (Preis − Auszahlung) / 11.
 - **VAT 10 % auf dem Verkauf:** Sie hängt nur am Verkaufspreis (700 → 63,636), mit und ohne Verlust unverändert.
-- **Einkaufs-VAT 10 % des Einlieferers** (er stellt eine Steuerrechnung): **Das ist die echte Änderung.** Die Vorsteuer wird jetzt aus der vollen Auszahlung gerechnet (1.000 → 90,909) statt aus dem Verkaufspreis (700 → 63,636). Los und Wareneinsatz sind netto 909,091. Das ist fachlich richtig, wenn die Steuerrechnung über die volle Auszahlung lautet. Bitte mit dem Buchhalter bestätigen.
+- **Einkaufs-VAT 10 % des Einlieferers** (er stellt eine Steuerrechnung): **Das ist die echte Änderung.** Die Vorsteuer wird jetzt aus der vollen Auszahlung gerechnet (1.000 → 90,909) statt aus dem Verkaufspreis (700 → 63,636). Los und Wareneinsatz sind netto 909,091. Das entspricht der Steuerrechnung des Einlieferers über die volle Auszahlung.
+- **Owner-Entscheidung 05.12.2026:** 99,9 % der Einkäufe laufen ohne 10 % Einkaufs-VAT. Die Vorsteueränderung blockiert das Release nicht. Keine weiteren Änderungen der VAT-Logik. Die bestehende VAT-Art von Artikeln und Zeilen bleibt erhalten.
 - **NBR-Export:** Er meldet die gespeicherte Zeilen-VAT. Für Margin ist es dieselbe Zahl, die die Engine aus Preis und Einstand rechnet (`test/vat/margin-vat-consistency.test.ts`, Unterdeckung jetzt Einstand 1.000, VAT 0).
 
 ## 3. Betroffene Abläufe
@@ -47,7 +48,7 @@ Alt-Fall bedeutet: Einkauf = Verkaufspreis plus ConsignorLoss-Ausgabe über die 
 - **Unverändert:** Er bleibt, wie er ist. Es gibt keine automatische Massenkorrektur, auch nicht beim Start.
 - **Geänderte Alt-Zeile** (Preis oder Steuerart in der Rechnungskorrektur): Sie folgt der neuen Regel. Der Einkauf wird zur Auszahlung, die Ausgabe geht auf 0. Ist die Ausgabe schon (teil)bezahlt, gilt die Pflichtwahl Guthaben oder Rückforderung (E5/E9, wie die Custom-Order-Kosten).
 - **Ausdrückliche Umstellung** über „Edit Invoice": Auf der Kommissionskarte erscheint der Hinweis „old consignor loss expense …". Der Haken „Move it into the consignor purchase (ADMIN)" schickt `migrateConsignorLoss: [consignmentId]` mit derselben Korrektur (`correctMixedInvoiceOnPrimary` bzw. `invoices.update`). Dabei gilt:
-  - nur ADMIN (`CONSIGNOR_LOSS_MIGRATION_ADMIN`);
+  - nur ADMIN (`CONSIGNOR_LOSS_MIGRATION_ADMIN`), in jeder Schreibweise über `isAdminRole()`, also auch die Alt-Rolle `owner` des Eigentümers (Befund der E2E 05.12., siehe §5);
   - nur eine bleibende Zeile mit aktiver Alt-Ausgabe (`CONSIGNOR_LOSS_NOT_LEGACY`), nur eine unbezahlte Ausgabe (`CONSIGNOR_LOSS_MIGRATION_PAID`, dann der Buchhalter);
   - eine Transaktion: Gegenbuchung und Neubuchung am Originaltag (`mirrorOriginalDates`), Eröffnungsstichtag und eingereichte VAT-Quartale geprüft (`assertCorrectionDates`);
   - Fassungsschutz für Rechnung, Kommission und Einkauf;
@@ -82,13 +83,14 @@ Voraussetzungen: ADMIN, EXP-56 weiter unbezahlt, Q4/2026 nicht eingereicht.
 
 ## 5. Tests
 
-- Neu: `test/v0125/consignment-payout-a.test.ts` (89/0). Darin:
+- Neu: `test/v0125/consignment-payout-a.test.ts` (93/0). Darin:
   - §1 Gewinn, Nullmarge und Verlust, jeweils Primary und PC2;
   - §2 VAT (Margin, VAT 10 %, Einkaufs-VAT, NBR/Engine);
   - §3 gemischte Rechnung mit zwei Artikeln eines Einlieferers, Teil- und Vollzahlung;
   - §4 Rechnungsänderung (Preis, Nachlass, Entfernen; Primary und PC2);
   - §5 Cancel Sale und Rückgabe;
   - §6 Umstellung des Alt-Falls wie CON-6 (Primary und PC2, ADMIN-Sperre, Originaltage, Protokoll, zweites Mal ⇒ Nein);
+  - §6b Alt-Rolle `owner` darf umstellen, `manager` nicht (Primary und PC2);
   - §7 bezahlte Alt-Ausgabe, VAT-Quartalssperre, geänderte Alt-Zeile, strenger Fernrumpf;
   - §8 Quelltext.
 - Alt-Fälle werden echt mit der Verkaufsfolge von v0.8.124 angelegt (`test/v0125/_legacy0124/`, unverändert aus `93c1e743`, nur die Importpfade angepasst).
@@ -100,10 +102,30 @@ Voraussetzungen: ADMIN, EXP-56 weiter unbezahlt, Q4/2026 nicht eingereicht.
   - `test/r5f/returns-consignment-parity.test.ts` (der Abbruchpunkt der Unterdeckung liegt jetzt beim Kommissionsstatus statt bei der Ausgabe)
   - `test/vat/margin-vat-consistency.test.ts`
 - Nachbarlauf (alle Tests mit Bezug zu Kommission, gemischter Rechnung, NBR oder VAT-Engine; kein vollständiger Sweep): **116/117 grün**, TS-Gate `tsconfig.app.json` grün. Der eine Fehler ist der vorbestehende unten.
-- Vorbestehend, nicht durch v0.8.125: `test/invoice-edit/invoice-paid.test.ts` bricht mit `PAYMENT_METHOD_REASON_REQUIRED` ab. Das passiert auch auf unverändertem HEAD `93c1e743` (Grund seit v0.8.123 Pflicht). Dazu kommen die drei bekannten aus `docs/invoice-agent-overview-0124.md` §7.
+- Vorbestehend, nicht durch v0.8.125: `test/invoice-edit/invoice-paid.test.ts` brach mit `PAYMENT_METHOD_REASON_REQUIRED` ab, auch auf unverändertem HEAD `93c1e743`. Geklärt: Der Test war veraltet (siehe unten), jetzt 21/0. Offen bleiben die drei bekannten aus `docs/invoice-agent-overview-0124.md` §7.
+
+### E2E in der echten App (05.12.2026)
+
+`test/e2e/consignment-payout-a.e2e.mjs`, Primary + PC2, echte Maus und Tastatur: **45/0** (nach der Rollenkorrektur, Testexes vom Stand mit Korrektur). Die vier Alt-Fälle sind echte Zeilen der Verkaufsfolge v0.8.124 (`test/e2e/fixtures/consignor-loss-legacy-0124.json`, erzeugt von `test/v0125/gen-legacy-e2e-fixture.ts`).
+- Szenen:
+  - N: neue Verkäufe über PC2 (Gewinn 500, Null 350, Verlust 250 mit und ohne Bestätigung, gemischt);
+  - A: Primary, SINV wie 58, voll bezahlt;
+  - B: PC2 als ein Fernauftrag mit `migrateConsignorLoss`;
+  - C: Q3 eingereicht ⇒ Nein;
+  - D: vor dem Stichtag ⇒ Nein;
+  - P: Teil-, Rest- und volle Auszahlung;
+  - E: Hauptbuch, Lager, AP, AR, Isolation.
+- **Befund im ersten Lauf (behoben):** Am PC2 lehnte die Umstellung den Eigentümer ab. Der Eigentümer trägt die Alt-Rolle `owner` (= ADMIN laut `canonicalRole`), die Prüfung verglich aber wörtlich mit `'ADMIN'`. Korrektur: `isAdminRole()` wie bei „Correct final invoice date". MANAGER und SALES bleiben gesperrt. Pin: `test/v0125` §6b.
+
+### Vorbestehender Testfehler `invoice-paid` (geklärt 05.12.)
+
+`test/invoice-edit/invoice-paid.test.ts` rief `updatePayment(…, { method: 'bank_transfer' })` **ohne Grund** auf.
+- Seit v0.8.123 braucht ein Wechsel des Zahlungswegs einen Grund (`PAYMENT_METHOD_REASON_REQUIRED`, Vertrag `docs/payment-method-change-contract.md`). Der Test war veraltet.
+- Kein legitimer Zahlungsvorgang wird blockiert: Die Oberfläche wechselt den Weg nur über „Change payment method" mit Pflichtgrund.
+- Betrag, Datum und Notiz laufen weiter über `updatePayment`.
+- Der Test schickt jetzt einen Grund mit (21/0). Keine Prüfung wurde abgeschwächt.
 
 ## 6. Offen
 
-- **Buchhalter:** Einkaufs-VAT 10 % auf der vollen Auszahlung (§2) bestätigen.
-- **E2E/Preview** der Maske (Hinweis und Haken der Umstellung) steht noch aus. Abnahme laut Freigabe-Regel per Preview mit echter Maus und Tastatur.
-- Release-Build, Veröffentlichung, Installation und die Durchführung von CON-6 nur auf Ansage.
+- **Buchhalter (nicht release-blockierend, Owner 05.12.):** Einkaufs-VAT 10 % auf der vollen Auszahlung (§2).
+- Veröffentlichung, Installation und die Durchführung von CON-6 nur auf Ansage.

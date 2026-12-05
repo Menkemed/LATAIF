@@ -55,6 +55,7 @@ import { GoldRejected } from '@/core/gold/gold-settle';
 import { InvoiceActionRejected } from '@/core/invoices/invoice-cancel';
 import { issuedAtIso } from '@/core/invoices/issued-at';
 import { assertMixedInvoiceActor } from '@/core/invoices/mixed-invoice-permission';
+import { isAdminRole } from '@/core/auth/role-permissions';
 import type { OverpayChoice } from '@/core/invoices/invoice-refund';
 import {
   CONSIGNMENT_LINE_LOCKED, CONSIGNMENT_PURCHASE_UNCLEAR, CONSIGNOR_LOSS_MIGRATION_ADMIN, CONSIGNOR_LOSS_MIGRATION_PAID, CONSIGNOR_LOSS_NOT_LEGACY,
@@ -392,7 +393,8 @@ export function correctMixedInvoiceInHouse(
   // Buchhalter). Eine GEÄNDERTE Zeile folgt der neuen Regel ohnehin (Einkauf = Auszahlung, Verlust-Ausgabe → 0).
   {
     const umstellen = Array.isArray(corr.migrateConsignorLoss) ? corr.migrateConsignorLoss : [];
-    if (umstellen.length > 0 && actor.role !== 'ADMIN') {
+    // ADMIN in jeder Schreibweise (auch die Alt-Rolle „owner" des Eigentümers) — dieselbe Ableitung wie „Correct final invoice date".
+    if (umstellen.length > 0 && !isAdminRole(actor.role)) {
       nein(CONSIGNOR_LOSS_MIGRATION_ADMIN, 'moving an old consignor loss into the consignor purchase is done by an ADMIN');
     }
     for (const cid of new Set(umstellen.map((x) => s(x)))) {

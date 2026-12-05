@@ -297,7 +297,7 @@ const effekte = (db: Db, inv: string): string => all(db,
   const a = st(db, inv);
   ok(m === '' && a.status === 'FINAL' && a.nr.startsWith('INV-') && a.ev === 1 && a.prod === 'sold' && a.task === 'completed' && a.lpa !== '',
     `2 Preissenkung macht die Rechnung voll bezahlt: invoice.paid 1× (vorher 0×), Produkt sold, Erinnerung erledigt (${a.prod}/${a.task})`);
-  imHaus(() => useInvoiceStore.getState().updatePayment(p, inv, { method: 'bank_transfer' }));
+  imHaus(() => useInvoiceStore.getState().updatePayment(p, inv, { method: 'bank_transfer', reason: 'Kunde hat per Überweisung bezahlt' } as never));   // v0.8.123: Wegwechsel nur mit Grund
   reload();
   const b = st(db, inv);
   ok(b.status === 'FINAL' && b.ev === 1 && b.nr === a.nr && b.pay === 200,

@@ -571,6 +571,21 @@ for (const [preis, gewinnErwartet] of [[1500, 500], [1000, 0], [700, -300]] as c
   }
   ok(bilder[0] === bilder[1], '§6 Primary und PC2 stellen gleich um');
 }
+// §6b E2E-Befund 05.12.: der Eigentümer trägt die Alt-Rolle „owner" (= ADMIN). Er darf umstellen — am Primary und am PC2; „manager" nicht.
+for (const weg of ['primary', 'pc2'] as const) {
+  const w = await welt();
+  const inv = altVerkauf(w, [it(w.k3, 700, 'ZERO')]);
+  const pid = einkaufDer(w.db, w.k3);
+  sitzung('manager');
+  const mgr = weg === 'primary' ? await korrPrimary(w, inv, { migrate: [w.k3] }) : await korrPC2(w, inv, { migrate: [w.k3] }, 'manager');
+  ok(!mgr.ok && /CONSIGNOR_LOSS_MIGRATION_ADMIN|ROLE|PERMISSION|FORBIDDEN/.test(mgr.code) && n(w.db, 'SELECT total_amount FROM purchases WHERE id = ?', [pid]) === 700,
+    `§6b ${weg} Rolle „manager" ⇒ Nein, nichts geändert (${mgr.code})`);
+  sitzung('owner');
+  const own = weg === 'primary' ? await korrPrimary(w, inv, { migrate: [w.k3], reason: 'Eigentümer' }) : await korrPC2(w, inv, { migrate: [w.k3], reason: 'Eigentümer' }, 'owner');
+  sitzung('ADMIN');
+  ok(own.ok && n(w.db, 'SELECT total_amount FROM purchases WHERE id = ?', [pid]) === 1000 && n(w.db, "SELECT COUNT(*) FROM expenses WHERE category = 'ConsignorLoss' AND status = 'CANCELLED'") === 1,
+    `§6b ${weg} Rolle „owner" (Eigentümer) ⇒ umgestellt: Einkauf 1.000, Ausgabe storniert (${own.code || 'ok'})`);
+}
 
 // ══ §7 Alt-Fall: bezahlte Ausgabe, Periodensperre, geänderte Alt-Zeile, Fernrumpf ═══════════════════════════════
 {
