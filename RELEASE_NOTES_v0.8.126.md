@@ -12,9 +12,9 @@ This release improves how item details are shown. **Installing the update delete
 
 ## Hover cards always stay inside the window
 
-All item hover cards now use **one positioning rule**:
+All item hover cards and the repair list hover card now use **one positioning rule**:
 
-- The card never sticks out of the window, at the top, the bottom or the side.
+- The card never sticks out of the window, at the top, the bottom or the side. Shown near the bottom of the window, it moves up.
 - Nothing is cut off. A card that is taller than the window (very long description, small window) is limited to the window height and **scrolls inside**; the **mouse wheel** scrolls the card while it is shown.
 - The usual placement (next to the list or the mouse pointer) is kept. The card still disappears when the mouse leaves the item.
 
