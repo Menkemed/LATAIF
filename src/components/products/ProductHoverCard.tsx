@@ -7,6 +7,7 @@
 import { useMemo } from 'react';
 import { Bhd } from '@/components/ui/Bhd';
 import { getProductSpecs } from '@/core/utils/product-format';
+import { extraDescription } from '@/core/invoices/line-print-product';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import { useMediaScope } from '@/hooks/useMediaScope';
 import type { Product, Category } from '@/core/models/types';
@@ -38,6 +39,8 @@ export function ProductHoverCard({ product, categories }: ProductHoverCardProps)
   const cost = hoverCardCost(product.purchasePrice, laedt ? null : lose.fifo);
   const cat = categories.find(c => c.id === product.categoryId);
   const titleLine = productDisplayName(product) || '(unnamed)';
+  // Die Specs lassen die Description aus (product-format) — hier voll, außer sie steht schon im Titel (wie auf der Rechnung).
+  const description = extraDescription(product.attributes, titleLine);
 
   return (
     <div
@@ -94,6 +97,16 @@ export function ProductHoverCard({ product, categories }: ProductHoverCardProps)
             }}>
               {product.condition}
             </span>
+          </div>
+        )}
+
+        {/* Description */}
+        {description && (
+          <div data-hover-description style={{
+            fontSize: 11, lineHeight: 1.4, color: '#374151', marginBottom: 8,
+            whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+          }}>
+            {description}
           </div>
         )}
 

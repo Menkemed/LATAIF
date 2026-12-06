@@ -2,6 +2,25 @@ import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, X, ChevronDown } from 'lucide-react';
 
+/** Die Vorschau bleibt ganz im Fenster: ragt sie unten (oder bei openUp oben) hinaus, rückt sie nach oben/unten —
+ *  gekürzt wird nichts (z. B. eine lange Artikel-Description). Folgt auch späteren Größenänderungen (Einstand lädt nach). */
+function fitPreviewInWindow(el: HTMLDivElement | null): (() => void) | undefined {
+  if (!el) return undefined;
+  const fit = () => {
+    const h = el.offsetHeight;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > window.innerHeight - 8 || r.top < 8) {
+      el.style.bottom = 'auto';
+      el.style.top = `${Math.max(8, Math.min(r.top, window.innerHeight - h - 8))}px`;
+    }
+  };
+  fit();
+  if (typeof ResizeObserver === 'undefined') return undefined;
+  const ro = new ResizeObserver(fit);
+  ro.observe(el);
+  return () => ro.disconnect();
+}
+
 export interface SearchSelectOption {
   id: string;
   label: string;
@@ -226,6 +245,8 @@ export function SearchSelect({ label, placeholder = 'Search...', options, value,
             : Math.max(8, dropdownLeft - PREVIEW_W - 8);
           return (
             <div
+              key={hoveredId}
+              ref={fitPreviewInWindow}
               style={{
                 position: 'fixed',
                 top: pos.openUp ? undefined : pos.top,
@@ -413,6 +434,8 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
             : Math.max(8, dropdownLeft - PREVIEW_W - 8);
           return (
             <div
+              key={hoveredId}
+              ref={fitPreviewInWindow}
               style={{
                 position: 'fixed',
                 top: pos.openUp ? undefined : pos.top,

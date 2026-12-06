@@ -25,6 +25,7 @@ import { OVERPAY_CHOICE_REQUIRED, REFUND_PAYOUT_METHODS, type OverpayChoice, typ
 import { formatLotLabel, type StockLot } from '@/core/lots/lot-queries';
 import { Bhd } from '@/components/ui/Bhd';
 import { getProductSpecs } from '@/core/utils/product-format';
+import { extraDescription } from '@/core/invoices/line-print-product';
 import { checkEditReason, EDIT_REASON_REQUIRED_MESSAGE } from '@/core/invoices/edit-reason';
 import { keptLineLotShortMessage } from '@/core/invoices/edit-lines';
 import { useSharedRead } from '@/core/data/shared-read';
@@ -1035,6 +1036,7 @@ export function InvoiceCreate() {
                 }
                 const cat = c.product ? categories.find(cc => cc.id === c.product?.categoryId) : undefined;
                 const lineSpecs = c.product ? getProductSpecs(c.product, categories) : [];
+                const lineDescription = c.product ? extraDescription(c.product.attributes, productDisplayName(c.product)) : '';
                 const expanded = !!expandedLines[idx];
                 return (
                 <div key={idx} style={{ borderBottom: '1px solid #E5E9EE' }}>
@@ -1044,8 +1046,8 @@ export function InvoiceCreate() {
                     gap: 10, padding: '10px 12px', alignItems: 'center',
                   }}>
                     {/* Chevron VOR dem Produkt — nur klickbar wenn Produkt gewaehlt und Specs vorhanden */}
-                    {c.product && lineSpecs.length > 0 ? (
-                      <button onClick={() => setExpandedLines(prev => ({ ...prev, [idx]: !prev[idx] }))}
+                    {c.product && (lineSpecs.length > 0 || lineDescription) ? (
+                      <button data-invoice-line-toggle={idx} onClick={() => setExpandedLines(prev => ({ ...prev, [idx]: !prev[idx] }))}
                         title={expanded ? 'Details ausblenden' : 'Produkt-Details anzeigen'}
                         className="cursor-pointer"
                         style={{
@@ -1216,7 +1218,7 @@ export function InvoiceCreate() {
                           iconSize={32}
                         />
                       </div>
-                      <div>
+                      <div data-invoice-create-line-details={idx} style={{ minWidth: 0 }}>
                         <div style={{ marginBottom: 8 }}>
                           <span style={{ fontSize: 11, color: '#9CA3AF', letterSpacing: '0.04em', textTransform: 'uppercase' }}>Produkt-Specs</span>
                         </div>
@@ -1231,6 +1233,12 @@ export function InvoiceCreate() {
                             </div>
                           ))}
                         </div>
+                        {lineDescription && (
+                          <div data-invoice-create-line-description style={{ marginTop: 10 }}>
+                            <div style={{ fontSize: 9, color: '#9CA3AF', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 2 }}>Description</div>
+                            <div style={{ fontSize: 12, color: '#0F0F10', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{lineDescription}</div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
