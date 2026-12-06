@@ -10,8 +10,6 @@ import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
 import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
-import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
-import { useMediaScope } from '@/hooks/useMediaScope';
 import { NumberTypeDialog } from '@/components/ui/NumberTypeDialog';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { QuickCustomerModal } from '@/components/customers/QuickCustomerModal';
@@ -24,8 +22,7 @@ import { calcInvoiceLine, toInvoiceLine, unitNetKeepingGross } from '@/core/invo
 import { OVERPAY_CHOICE_REQUIRED, REFUND_PAYOUT_METHODS, type OverpayChoice, type RefundPayoutMethod } from '@/core/invoices/invoice-refund';
 import { formatLotLabel, type StockLot } from '@/core/lots/lot-queries';
 import { Bhd } from '@/components/ui/Bhd';
-import { getProductSpecs } from '@/core/utils/product-format';
-import { extraDescription } from '@/core/invoices/line-print-product';
+import { LineProductDetails, lineHasDetails } from '@/components/products/LineProductDetails';
 import { checkEditReason, EDIT_REASON_REQUIRED_MESSAGE } from '@/core/invoices/edit-reason';
 import { keptLineLotShortMessage } from '@/core/invoices/edit-lines';
 import { useSharedRead } from '@/core/data/shared-read';
@@ -161,7 +158,6 @@ export function InvoiceCreate() {
   const { invoices, loadInvoices, getInvoicePayments } = useInvoiceStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { products, loadProducts, categories, loadCategories } = useProductStore();
-  const { tenantId: mediaTenantId, branchId: mediaBranchId } = useMediaScope();
   // v0.6.9 — Soft-Reservation: Map product_id → { qty, orderNumbers[] } fuer den Picker-Hinweis.
   const { orders, loadOrders, getAllProductReservations } = useOrderStore();
   const { employees, loadEmployees } = useEmployeeStore();
@@ -1035,8 +1031,6 @@ export function InvoiceCreate() {
                   );
                 }
                 const cat = c.product ? categories.find(cc => cc.id === c.product?.categoryId) : undefined;
-                const lineSpecs = c.product ? getProductSpecs(c.product, categories) : [];
-                const lineDescription = c.product ? extraDescription(c.product.attributes, productDisplayName(c.product)) : '';
                 const expanded = !!expandedLines[idx];
                 return (
                 <div key={idx} style={{ borderBottom: '1px solid #E5E9EE' }}>
@@ -1046,7 +1040,7 @@ export function InvoiceCreate() {
                     gap: 10, padding: '10px 12px', alignItems: 'center',
                   }}>
                     {/* Chevron VOR dem Produkt — nur klickbar wenn Produkt gewaehlt und Specs vorhanden */}
-                    {c.product && (lineSpecs.length > 0 || lineDescription) ? (
+                    {c.product && lineHasDetails(c.product, categories) ? (
                       <button data-invoice-line-toggle={idx} onClick={() => setExpandedLines(prev => ({ ...prev, [idx]: !prev[idx] }))}
                         title={expanded ? 'Details ausblenden' : 'Produkt-Details anzeigen'}
                         className="cursor-pointer"
@@ -1195,53 +1189,7 @@ export function InvoiceCreate() {
                       </button>
                   </div>
                   {/* Expanded Product-Detail-Panel — Specs-Grid + Image */}
-                  {expanded && c.product && (
-                    <div style={{
-                      padding: '14px 16px 16px',
-                      background: '#FAFBFC',
-                      borderTop: '1px solid #E5E9EE',
-                      display: 'grid',
-                      gridTemplateColumns: '100px 1fr',
-                      gap: 18,
-                      alignItems: 'start',
-                    }}>
-                      <div style={{
-                        width: 100, height: 100, borderRadius: 10,
-                        background: '#FFFFFF', border: '1px solid #E5E9EE',
-                        overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      }}>
-                        <CollectionProductThumb
-                          product={c.product}
-                          tenantId={mediaTenantId}
-                          branchId={mediaBranchId}
-                          imgStyle={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          iconSize={32}
-                        />
-                      </div>
-                      <div data-invoice-create-line-details={idx} style={{ minWidth: 0 }}>
-                        <div style={{ marginBottom: 8 }}>
-                          <span style={{ fontSize: 11, color: '#9CA3AF', letterSpacing: '0.04em', textTransform: 'uppercase' }}>Produkt-Specs</span>
-                        </div>
-                        <div style={{
-                          display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                          columnGap: 18, rowGap: 8,
-                        }}>
-                          {lineSpecs.map((s, i) => (
-                            <div key={i} style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 9, color: '#9CA3AF', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 2 }}>{s.label}</div>
-                              <div style={{ fontSize: 12, color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.value}</div>
-                            </div>
-                          ))}
-                        </div>
-                        {lineDescription && (
-                          <div data-invoice-create-line-description style={{ marginTop: 10 }}>
-                            <div style={{ fontSize: 9, color: '#9CA3AF', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 2 }}>Description</div>
-                            <div style={{ fontSize: 12, color: '#0F0F10', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{lineDescription}</div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                  {expanded && c.product && <LineProductDetails product={c.product} categories={categories} index={idx} />}
                 </div>
                 );
               })}

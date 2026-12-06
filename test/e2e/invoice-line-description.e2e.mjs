@@ -82,7 +82,7 @@ async function attachOnly(cdpPort, budget = 60000) {
 }
 async function attach(cdpPort, exe, env) { spawnTracked(exe, [], { env, stdio: 'ignore', detached: true }).unref(); return attachOnly(cdpPort, 120000); }
 const exists = (c, sel) => c.ev(`return !!document.querySelector(${S(sel)});`);
-const setVal = (c, sel, v) => c.ev(`const e=document.querySelector(${S(sel)}); if(!e) return 'NO'; const p=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(p,'value').set.call(e, ${S(v)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return 'OK';`);
+const setVal = (c, sel, v) => c.ev(`const e=document.querySelector(${S(sel)}); if(!e) return 'NO'; const p=e.tagName==='SELECT'?HTMLSelectElement.prototype:(e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype); Object.getOwnPropertyDescriptor(p,'value').set.call(e, ${S(v)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return 'OK';`);
 const click = (c, sel) => c.ev(`document.querySelector(${S(sel)})?.click(); return 1;`);
 const clickText = (c, t) => c.ev(`[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${S(t)})?.click(); return 1;`);
 async function waitFor(c, sel, t = 45000) {
@@ -177,11 +177,11 @@ async function waehleArtikel(c, id) {
   if (k !== 'OK') return k;
   return (await warte(c, `!document.querySelector('[data-ss-option]')`, 5000)) ? 'OK' : 'LISTE-OFFEN';
 }
-const details = (c) => c.ev(`const p=document.querySelector('[data-invoice-create-line-details="0"]'); if(!p) return null;
-  const d=p.querySelector('[data-invoice-create-line-description]'); const t=d ? d.lastElementChild : null; const panel=p.parentElement;
+const details = (c) => c.ev(`const p=document.querySelector('[data-line-details="0"]'); if(!p) return null;
+  const d=p.querySelector('[data-line-description]'); const t=d ? d.lastElementChild : null; const panel=p.parentElement;
   return { desc: t ? t.textContent : null, voll: t ? (t.scrollWidth <= t.clientWidth + 1 && t.scrollHeight <= t.clientHeight + 1) : null,
     panelUeber: panel.scrollWidth > panel.clientWidth + 1, seitenUeber: document.documentElement.scrollWidth > innerWidth + 1,
-    anzahl: document.querySelectorAll('[data-invoice-create-line-description]').length, text: p.innerText };`);
+    anzahl: document.querySelectorAll('[data-line-description]').length, text: p.innerText };`);
 
 async function pruefeApp(c, wo) {
   await c.send('Page.enable');
@@ -219,28 +219,51 @@ async function pruefeApp(c, wo) {
 
   // DET — lange Description im Details-Bereich
   ok(await waehleArtikel(c, 'hv-lang') === 'OK', `${wo} DET LANG per Mausklick gewählt`);
-  ok(!(await exists(c, '[data-invoice-create-line-details="0"]')), `${wo} DET zu Beginn zugeklappt`);
-  ok(await maus(c, '[data-invoice-line-toggle="0"]') === 'OK' && await warte(c, `document.querySelector('[data-invoice-create-line-details="0"]')`, 3000), `${wo} DET Details ein (Mausklick)`);
+  ok(!(await exists(c, '[data-line-details="0"]')), `${wo} DET zu Beginn zugeklappt`);
+  ok(await maus(c, '[data-invoice-line-toggle="0"]') === 'OK' && await warte(c, `document.querySelector('[data-line-details="0"]')`, 3000), `${wo} DET Details ein (Mausklick)`);
   const dl = await details(c);
   await foto(c, `${wo}-details-lang`);
   ok(dl && norm(dl.desc) === norm(LANG) && dl.anzahl === 1, `${wo} DET LANG ganz, genau einmal (${dl ? (dl.desc || '').length + ' Zeichen' : 'kein Bereich'})`);
   ok(dl && dl.voll && !dl.panelUeber && !dl.seitenUeber, `${wo} DET LANG kein Abschneiden, kein Überlauf (${S(dl && { v: dl.voll, p: dl.panelUeber, s: dl.seitenUeber })})`);
-  ok(await maus(c, '[data-invoice-line-toggle="0"]') === 'OK' && await warte(c, `!document.querySelector('[data-invoice-create-line-details="0"]')`, 3000), `${wo} DET Details aus (Mausklick) — Bereich weg`);
+  ok(await maus(c, '[data-invoice-line-toggle="0"]') === 'OK' && await warte(c, `!document.querySelector('[data-line-details="0"]')`, 3000), `${wo} DET Details aus (Mausklick) — Bereich weg`);
   // NORM / LEER / DOPP / NUR im Details-Bereich
   for (const [id, erwartet, name] of [['hv-norm', NORM, 'NORM'], ['hv-leer', null, 'LEER'], ['hv-dopp', null, 'DOPP'], ['hv-nur', 'Only a description, no specs.', 'NUR']]) {
     const w = await waehleArtikel(c, id);
     const knopf = await exists(c, '[data-invoice-line-toggle="0"]');
     if (!knopf) { ok(false, `${wo} DET ${name} kein Details-Knopf (${w})`); continue; }
-    if (await exists(c, '[data-invoice-create-line-details="0"]')) await maus(c, '[data-invoice-line-toggle="0"]');
+    if (await exists(c, '[data-line-details="0"]')) await maus(c, '[data-invoice-line-toggle="0"]');
     await maus(c, '[data-invoice-line-toggle="0"]');
-    await warte(c, `document.querySelector('[data-invoice-create-line-details="0"]')`, 3000);
+    await warte(c, `document.querySelector('[data-line-details="0"]')`, 3000);
     const d = await details(c);
     if (name === 'NUR') await foto(c, `${wo}-details-nur`);
     ok(w === 'OK' && d && (erwartet === null ? d.desc === null && d.anzahl === 0 : norm(d.desc) === erwartet && d.anzahl === 1 && d.voll),
       `${wo} DET ${name} ${erwartet === null ? 'keine Description im Bereich' : 'Description im Bereich'} (${w}, ${S(d && d.desc)})`);
     if (name === 'DOPP') ok(d && vorkommen(d.text, 'Tank Must Dopp') === 0, `${wo} DET DOPP Name steht nicht zusätzlich als Description`);
     await maus(c, '[data-invoice-line-toggle="0"]');
-    await warte(c, `!document.querySelector('[data-invoice-create-line-details="0"]')`, 3000);
+    await warte(c, `!document.querySelector('[data-line-details="0"]')`, 3000);
+  }
+  // EINKAUF + ORDER — derselbe Details-Bereich (gemeinsame Komponente): Specs vollständig + Description
+  for (const [route, maske] of [['/purchases/new', 'EINKAUF'], ['/orders/new', 'ORDER']]) {
+    await geh(c, route);
+    ok(await warte(c, `document.querySelector('[data-line-source="0"]')`, 20000), `${wo} ${maske} Maske offen`);
+    await setVal(c, '[data-line-source="0"]', 'existing');
+    await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    ok(await warte(c, `document.querySelector(${S(TRIGGER)})`, 8000), `${wo} ${maske} Quelle Existing, Artikelauswahl da`);
+    for (const [id, erwartet, name] of [['hv-lang', norm(LANG), 'LANG'], ['hv-nur', 'Only a description, no specs.', 'NUR'], ['hv-leer', null, 'LEER']]) {
+      const w = await waehleArtikel(c, id);
+      if (!(await warte(c, `document.querySelector('[data-line-toggle="0"]')`, 3000))) { ok(false, `${wo} ${maske} ${name} kein Details-Knopf (${w})`); continue; }
+      if (await exists(c, '[data-line-details="0"]')) { await maus(c, '[data-line-toggle="0"]'); await warte(c, `!document.querySelector('[data-line-details="0"]')`, 3000); }
+      const ein = await maus(c, '[data-line-toggle="0"]') === 'OK' && await warte(c, `document.querySelector('[data-line-details="0"]')`, 3000);
+      const d = await details(c);
+      const specs = await c.ev(`return [...document.querySelectorAll('[data-line-details="0"] [data-line-spec]')].map(e => { const v=e.lastElementChild; return { l: e.getAttribute('data-line-spec'), voll: v.scrollWidth <= v.clientWidth + 1 && v.scrollHeight <= v.clientHeight + 1 }; });`);
+      if (name === 'LANG') await foto(c, `${wo}-${maske.toLowerCase()}-details-lang`);
+      ok(w === 'OK' && ein && d && (erwartet === null ? d.desc === null && d.anzahl === 0 : norm(d.desc) === erwartet && d.anzahl === 1 && d.voll),
+        `${wo} ${maske} ${name} ${erwartet === null ? 'keine Description' : 'Description ganz im Bereich'} (${w}, ${d ? (d.desc || '').length + ' Zeichen' : 'kein Bereich'})`);
+      ok(d && !d.panelUeber && !d.seitenUeber && specs.every(x => x.voll), `${wo} ${maske} ${name} Specs vollständig, kein Überlauf (${specs.length} Specs)`);
+      if (name === 'LANG') ok(specs.some(x => x.l === 'Condition' || x.l === 'Reference' || x.l === 'SKU') || specs.length > 0, `${wo} ${maske} LANG Specs sichtbar (${S(specs.map(x => x.l))})`);
+      ok(await maus(c, '[data-line-toggle="0"]') === 'OK' && await warte(c, `!document.querySelector('[data-line-details="0"]')`, 3000), `${wo} ${maske} ${name} Details aus`);
+    }
   }
   await c.send('Emulation.clearDeviceMetricsOverride');
 }

@@ -12,8 +12,6 @@ import { SearchSelect } from '@/components/ui/SearchSelect';
 import { productPickerSearchText } from '@/core/products/product-search';
 import { workshopOptions, hasSelectableWorkshop, NO_WORKSHOP_HINT, type WorkshopCandidate } from '@/core/repairs/repair-workshop-choice';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
-import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
-import { useMediaScope } from '@/hooks/useMediaScope';
 import { QuickCustomerModal } from '@/components/customers/QuickCustomerModal';
 import { useOrderStore } from '@/stores/orderStore';
 import { useCustomerStore } from '@/stores/customerStore';
@@ -22,7 +20,7 @@ import { useSupplierStore } from '@/stores/supplierStore';
 import { getSpotPrices, bhdPerGramFine, marketValuePerGram } from '@/core/market/spot-prices';
 import { goldPurity } from '@/core/gold/purity';
 import { vatEngine } from '@/core/tax/vat-engine';
-import { getProductSpecs } from '@/core/utils/product-format';
+import { LineProductDetails, lineHasDetails } from '@/components/products/LineProductDetails';
 import type { OrderStatus, OrderType, Product } from '@/core/models/types';
 import { Bhd } from '@/components/ui/Bhd';
 import { MaterialsCard, type MaterialLine } from '@/components/work-orders/MaterialsCard';
@@ -88,7 +86,6 @@ export function OrderCreate() {
   const { orders: existingOrders, loadOrders, getAllProductReservations } = useOrderStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { products, loadProducts, categories, loadCategories } = useProductStore();
-  const { tenantId: mediaTenantId, branchId: mediaBranchId } = useMediaScope();
   const { suppliers, loadSuppliers } = useSupplierStore();
   // CENTRAL-UI-PARITY R5E — „Save Order" hat zwei Anschluesse: am Primary die Hausfolge in EINER
   // Klammer, auf dem zweiten Rechner `orders.create` mit genau den Eingaben dieser Maske.
@@ -853,7 +850,6 @@ export function OrderCreate() {
               {lines.map((l, idx) => {
                 const c = computed[idx];
                 const lineProduct = l.mode === 'existing' && l.productId ? products.find(p => p.id === l.productId) : undefined;
-                const lineSpecs = lineProduct ? getProductSpecs(lineProduct, categories) : [];
                 const expanded = !!expandedLines[idx];
                 return (
                   <div key={idx} style={{ borderBottom: '1px solid #E5E9EE' }}>
@@ -863,8 +859,8 @@ export function OrderCreate() {
                     gap: 10, padding: '10px 12px', alignItems: 'center',
                   }}>
                     {/* Chevron — Produkt-Specs ein-/ausklappen (nur Existing-Product mit Specs) */}
-                    {lineProduct && lineSpecs.length > 0 ? (
-                      <button onClick={() => setExpandedLines(prev => ({ ...prev, [idx]: !prev[idx] }))}
+                    {lineProduct && lineHasDetails(lineProduct, categories) ? (
+                      <button data-line-toggle={idx} onClick={() => setExpandedLines(prev => ({ ...prev, [idx]: !prev[idx] }))}
                         title={expanded ? 'Details ausblenden' : 'Produkt-Details anzeigen'}
                         className="cursor-pointer"
                         style={{
@@ -879,7 +875,7 @@ export function OrderCreate() {
                       </button>
                     ) : <span />}
                     <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <select value={l.mode}
+                      <select value={l.mode} data-line-source={idx}
                         onChange={e => {
                           const m = e.target.value as 'existing' | 'new';
                           updateLine(idx, { mode: m, productId: undefined, newProduct: undefined, description: '' });
@@ -993,47 +989,7 @@ export function OrderCreate() {
                     </button>
                   </div>
                   {/* Expanded Product-Detail-Panel — Specs-Grid + Bild */}
-                  {expanded && lineProduct && (
-                    <div style={{
-                      padding: '14px 16px 16px',
-                      background: '#FAFBFC',
-                      borderTop: '1px solid #E5E9EE',
-                      display: 'grid',
-                      gridTemplateColumns: '100px 1fr',
-                      gap: 18,
-                      alignItems: 'start',
-                    }}>
-                      <div style={{
-                        width: 100, height: 100, borderRadius: 10,
-                        background: '#FFFFFF', border: '1px solid #E5E9EE',
-                        overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      }}>
-                        <CollectionProductThumb
-                          product={lineProduct}
-                          tenantId={mediaTenantId}
-                          branchId={mediaBranchId}
-                          imgStyle={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          iconSize={32}
-                        />
-                      </div>
-                      <div>
-                        <div style={{ marginBottom: 8 }}>
-                          <span style={{ fontSize: 11, color: '#9CA3AF', letterSpacing: '0.04em', textTransform: 'uppercase' }}>Produkt-Specs</span>
-                        </div>
-                        <div style={{
-                          display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                          columnGap: 18, rowGap: 8,
-                        }}>
-                          {lineSpecs.map((s, i) => (
-                            <div key={i} style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 9, color: '#9CA3AF', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 2 }}>{s.label}</div>
-                              <div style={{ fontSize: 12, color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.value}</div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  {expanded && lineProduct && <LineProductDetails product={lineProduct} categories={categories} index={idx} />}
                   </div>
                 );
               })}
