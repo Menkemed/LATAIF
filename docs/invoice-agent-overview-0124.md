@@ -188,5 +188,23 @@ Drei Testfehler bestehen schon vor v0.8.124. Belegt ist das durch einen Lauf auf
 2. **`test/stock-correction/initial-qty-correction.test.ts` E3:** „der Fernbefehl ist freigegeben (am Ende der Liste) …". Der Pin auf die Position in der Freigabeliste ist veraltet.
 3. **`test/m6b3a/manifest-drift.test.ts`:** „every trackChange with a non-literal table is a counted wrapper". Ursache ist `src/core/payments/payment-method-change.ts` (seit v0.8.123): Es meldet die Kopfzeile über `trackChange(table, …)` mit der Tabelle aus dem Adapter. Zu klären ist, ob die Datei als gezählter Hüllaufruf aufgenommen wird oder die Aufrufe literal werden.
 
+**ERLEDIGT 06.12.2026** (lokal, nach `52bc8340`, nicht released). Kein Funktions- oder Sicherheitsfehler:
+
+1. **N1, Ursache:** Die inhaltliche Prüfung war schon konsistent. Rot war nur der Positions-Pin `slice(-28, -22)` / `slice(-20, -17)`, den später angefügte Fernbefehle verschoben haben.
+   - Korrektur: Blockprüfung statt Position. Jeder der sechs Namen steht genau einmal und zusammenhängend in der Rust-Liste, die drei Buchungen genauso in der Freigabe.
+   - Die Prüfungen auf Freigabe, Recht, Anmeldung, Katalog und Rust bleiben.
+   - Ergebnis: 77/0.
+2. **E3, Ursache:** Der Pin `.at(-17)` war um eine Stelle verschoben.
+   - Korrektur: Der Befehl muss genau einmal freigegeben sein, mit derselben Nachbarschaft wie in Rust (nach `customers.settle`, vor `opening_accounts.create`).
+   - Unverändert geprüft: nur Owner (ADMIN ja, MANAGER nein), angemeldet, Rust-Konstante.
+   - Ergebnis: 26/0.
+3. **manifest-drift, Ursache:** `touchHeader(table, …)` meldete die Kopfzeile über eine frei wählbare Tabelle.
+   - Korrektur: geschlossener Typ `HeaderTable` mit den 8 tatsächlich berührten Kopftabellen: purchases, expenses, invoices, repairs, orders, agent_transfers, precious_metals, debts.
+   - Je Fall ein wörtliches `trackChange('<tabelle>', id, 'update')`, mit `never`-Prüfung für vollständige Abdeckung. Damit sieht die Drift-Prüfung jede Tabelle einzeln.
+   - Keine Ausnahme für die Datei, keine Prüfung gelockert. Gegenprobe: eine nicht deklarierte Tabelle wird gemeldet (`only-in-src`).
+   - Ergebnis: 1812/1812.
+
+Nachbartests: payment-method-change 387/0, supplier-return-cancel 82/0, r6d final-gate 123/0, r6e credit-note-reversal 161/0, v0125 93/0. TS-Gate 0, `git diff --check` sauber.
+
 Der vierte Fehler des Nachbarlaufs (75/79), `test/r6e/credit-note-reversal.test.ts`, war neu. Er kam von der Löschsperre: Die Gutschriften-Zählung ließ stornierte Gutschriften nicht aus. Das ist in `73bf044e` behoben, der Test steht auf 161/0.
 

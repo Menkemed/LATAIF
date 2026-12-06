@@ -763,7 +763,16 @@ function obState(db: Db): string {
     if (!known.includes(op)) fehler.push(`${op}: nicht angemeldet`);
     if (!rustNames.includes(op)) fehler.push(`${op}: Rust kennt es nicht`);
   }
-  ok(fehler.length === 0 && rustNames.slice(-28, -22).join(',') === [...MUT, ...READ].join(',') && registry.ALLOWED_MUTATIONS.slice(-20, -17).join(',') === MUT.join(','),
+  // Inhaltlich statt fester Position (später angefügte Fernbefehle verschoben den alten Pin `slice(-28, -22)`): jeder Name genau
+  // einmal, und die Gruppe steht zusammenhängend in derselben Reihenfolge — in Rust die sechs, in der Freigabe die drei Buchungen.
+  const block = (list: readonly string[], want: string[]): boolean => {
+    if (want.some((w) => list.filter((x) => x === w).length !== 1)) return false;
+    const i = list.indexOf(want[0]);
+    return list.slice(i, i + want.length).join(',') === want.join(',');
+  };
+  if (!block(rustNames, [...MUT, ...READ])) fehler.push('Rust: die sechs Namen nicht genau einmal und zusammenhängend');
+  if (!block(registry.ALLOWED_MUTATIONS, MUT)) fehler.push('Freigabe: die drei Buchungen nicht genau einmal und zusammenhängend');
+  ok(fehler.length === 0,
     `N1 drei Buchungen und drei Auskünfte überall gleich (Freigabe, Recht, Anmeldung, Katalog, Rust) (${fehler.join('; ') || 'konsistent'})`);
   const manifest = JSON.parse(src('src/core/sync/sync-business-schema.json')) as { tables: Record<string, { allowed_operations: string[]; allowed_fields: string[] }> };
   const t = manifest.tables.opening_balance_items;

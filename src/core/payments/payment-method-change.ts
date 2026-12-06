@@ -138,7 +138,7 @@ interface Loaded {
   documentId: string;
   documentNumber: string;
   /** Die Kopfzeile, die nach der Änderung berührt wird (Fassung/Abgleich) — null: keine. */
-  docTable: string | null;
+  docTable: HeaderTable | null;
   /** Wo die Fassung steht (Tabelle, Spalte, Zeile) — null: keine Fassungsspalte (dann zählt der gesehene Weg). */
   rev: { table: string; col: 'revision' | 'version'; id: string } | null;
   amount: number;
@@ -211,10 +211,24 @@ function moneyNoCard(raw: string, what: string): MoneyMethod {
 
 const rev = (table: string, id: string, col: 'revision' | 'version' = 'revision') => ({ table, col, id });
 
-/** Kopf berühren: `updated_at` + Abgleich (die Fassung steigt per Trigger). */
-function touchHeader(table: string, id: string, now: string): void {
+/** Die Kopftabellen, die eine Zahlwegänderung berührt — geschlossen: eine neue braucht hier einen eigenen Fall. */
+type HeaderTable = 'purchases' | 'expenses' | 'invoices' | 'repairs' | 'orders' | 'agent_transfers' | 'precious_metals' | 'debts';
+
+/** Kopf berühren: `updated_at` + Abgleich (die Fassung steigt per Trigger). Jede Tabelle steht wörtlich im Abgleich, damit die
+ *  Sync-Prüfung (Manifest-Drift) jeden Schreiber einzeln sieht und eine nicht freigegebene Tabelle auffällt. */
+function touchHeader(table: HeaderTable, id: string, now: string): void {
   getDatabase().run(`UPDATE ${table} SET updated_at = ? WHERE id = ?`, [now, id]);
-  trackChange(table, id, 'update', {});
+  switch (table) {
+    case 'purchases': trackChange('purchases', id, 'update', {}); return;
+    case 'expenses': trackChange('expenses', id, 'update', {}); return;
+    case 'invoices': trackChange('invoices', id, 'update', {}); return;
+    case 'repairs': trackChange('repairs', id, 'update', {}); return;
+    case 'orders': trackChange('orders', id, 'update', {}); return;
+    case 'agent_transfers': trackChange('agent_transfers', id, 'update', {}); return;
+    case 'precious_metals': trackChange('precious_metals', id, 'update', {}); return;
+    case 'debts': trackChange('debts', id, 'update', {}); return;
+    default: { const unbekannt: never = table; throw new Error(`touchHeader: unknown header table ${String(unbekannt)}`); }
+  }
 }
 
 const PURCHASE: Adapter = {
@@ -383,7 +397,7 @@ const ORDER: Adapter = {
 
 /** Gemeinsamer Teil einer Zahlung ohne Kartengebühr. */
 function plain(p: {
-  documentId: string; documentNumber: string; docTable: string | null; rev: Loaded['rev']; amount: unknown; raw: string;
+  documentId: string; documentNumber: string; docTable: HeaderTable | null; rev: Loaded['rev']; amount: unknown; raw: string;
   method: MoneyMethod; paidAt: unknown; createdAt: unknown; sourceModule: SourceModule; sourceId: string; kind: PaymentKind;
   audit: Loaded['audit']; pick?: Loaded['pick'];
 }): Loaded {
