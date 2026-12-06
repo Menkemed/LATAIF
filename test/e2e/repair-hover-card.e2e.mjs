@@ -190,6 +190,20 @@ try {
   await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 });
   ok(await warte(c, `document.querySelectorAll('[data-repair-hover-card]').length === 0`, 3000), 'AUS Maus weg: keine Karte mehr');
 
+  // UNTEN — kleines Fenster, Maus über der Zeile: die Karte rückt nach oben, bleibt ganz im Fenster, ist sie höher, scrollt sie innen.
+  await c.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 420, deviceScaleFactor: 1, mobile: false });
+  await sleep(400);
+  ok(await ueberZeile(c, A.id) === 'OK' && await warte(c, `document.querySelector('[data-repair-hover-card="${A.id}"]')`, 5000), 'UNTEN kleines Fenster: Karte erscheint');
+  await sleep(400);
+  const ku = await c.ev(`const k=document.querySelector('[data-repair-hover-card="${A.id}"]'); let e=k; while(e && getComputedStyle(e).position!=='fixed') e=e.parentElement;
+    const r=e.getBoundingClientRect(); return { rect:[Math.round(r.left),Math.round(r.top),Math.round(r.right),Math.round(r.bottom)], h: innerHeight, w: innerWidth,
+    drin: r.top >= 7.5 && r.bottom <= innerHeight - 7.5 && r.left >= 7.5 && r.right <= innerWidth - 7.5, scroll: e.scrollHeight > e.clientHeight + 1 ? getComputedStyle(e).overflowY : 'passt' };`);
+  await foto(c, 'hover-unten-klein');
+  ok(ku.drin && (ku.scroll === 'passt' || ku.scroll === 'auto'), `UNTEN Karte ganz im Fenster, nichts abgeschnitten (${S(ku)})`);
+  await c.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
+  await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 });
+  await sleep(300);
+
   // Noch einmal A: das Bild kommt sofort aus dem Cache.
   ok(await ueberZeile(c, A.id) === 'OK' && await warte(c, `(() => { const i = document.querySelector('[data-repair-hover-card="${A.id}"] [data-repair-hover-img]'); return i && i.complete && i.naturalWidth === 800; })()`, 3000),
     'A zweites Überfahren: Hauptbild wieder da');

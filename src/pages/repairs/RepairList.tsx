@@ -15,6 +15,7 @@ import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { RepairHoverCard } from '@/components/repairs/RepairHoverCard';
 import { hoverCardPosition } from '@/core/repairs/repair-hover';
+import { useFloatingFit } from '@/components/ui/floating-fit';
 import { QuickCustomerModal } from '@/components/customers/QuickCustomerModal';
 import { useRepairStore } from '@/stores/repairStore';
 import { useCustomerStore } from '@/stores/customerStore';
@@ -130,6 +131,7 @@ export function RepairList() {
   // REPAIR-HOVER — große Karte am Mauszeiger (Muster der Collections-Inventur); erscheint nach kurzem Verweilen,
   // erst dann wird das Bild geladen.
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
+  const hoverRef = useFloatingFit<HTMLDivElement>();
   const hoverTimer = useRef<number | null>(null);
   const hoverPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   useEffect(() => () => { if (hoverTimer.current) window.clearTimeout(hoverTimer.current); }, []);
@@ -777,9 +779,10 @@ export function RepairList() {
       {hover && (() => {
         const r = filtered.find((x) => x.id === hover.id);
         if (!r) return null;
-        const pos = hoverCardPosition(hover.x, hover.y, window.innerWidth, window.innerHeight);
+        // Lage am Zeiger mit der gemessenen Höhe (sonst 440); ganz im Fenster hält sie die gemeinsame Regel (floating-fit).
+        const pos = hoverCardPosition(hover.x, hover.y, window.innerWidth, window.innerHeight, 300, hoverRef.current?.offsetHeight || 440);
         return createPortal(
-          <div style={{ position: 'fixed', left: pos.left, top: pos.top, zIndex: 1000, pointerEvents: 'none' }}>
+          <div ref={hoverRef} style={{ position: 'fixed', left: pos.left, top: pos.top, zIndex: 1000, pointerEvents: 'none' }}>
             <RepairHoverCard repair={r} product={r.productId ? products.find((p) => p.id === r.productId) : undefined} />
           </div>,
           document.body,
