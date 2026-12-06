@@ -44,6 +44,7 @@ import { saveAgentUpdate } from '@/core/masterdata/masterdata-save';
 import { productDisplayName } from '@/core/products/display-name';
 import { useListState } from '@/hooks/useListNav';
 import { customerFullName } from '@/core/customers/customer-name';
+import { useFloatingFit } from '@/components/ui/floating-fit';
 
 
 /** Owner 14.11.2026 — ein gewähltes Stück der Mehrfachauswahl: eigener Preis, auf Wunsch eigenes Modell / eigener Anteil. */
@@ -113,6 +114,7 @@ export function AgentList() {
   // Transfer-Picker: Suche + Hover-Preview
   const [transferSearch, setTransferSearch] = useState('');
   const [transferHovered, setTransferHovered] = useState<{ id: string; rect: DOMRect } | null>(null);
+  const transferPreviewRef = useFloatingFit<HTMLDivElement>();
   const transferListRef = useRef<HTMLDivElement>(null);
 
   // Reset Picker-State wenn das Modal aufgemacht / geschlossen wird, damit alte
@@ -630,10 +632,10 @@ export function AgentList() {
             const left = placeRight
               ? r.right + 8
               : Math.max(8, r.left - PREVIEW_W - 8);
-            const maxTop = window.innerHeight - 360;
-            const top = Math.max(16, Math.min(maxTop, r.top));
+            // Oben an der Zeile; ganz im Fenster hält sie die gemeinsame Regel (floating-fit), lange Karten scrollen innen.
+            const top = Math.max(8, r.top);
             return (
-              <div style={{
+              <div ref={transferPreviewRef} data-agent-transfer-hover-card style={{
                 position: 'fixed',
                 top, left, width: PREVIEW_W,
                 zIndex: 100001,

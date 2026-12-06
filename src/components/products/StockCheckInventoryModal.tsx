@@ -38,6 +38,7 @@ import {
 import { useSharedWrite, fehlertext } from '@/core/data/shared-write';
 import type { Product, Category } from '@/core/models/types';
 import { productDisplayLines } from '@/core/products/display-name';
+import { hoverCardPosition, useFloatingFit } from '@/components/ui/floating-fit';
 
 interface DraftEntry { status: StockCheckStatus; notes: string }
 
@@ -83,6 +84,7 @@ export function StockCheckInventoryModal({ open, onClose, products, categories }
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
+  const hoverRef = useFloatingFit<HTMLDivElement>();
   /** One request id per product per save ATTEMPT (Primary) — a retry of the same decision reuses it,
    *  so a double click or a re-save after a partial failure cannot produce a second history row. On
    *  PC2 the Primary derives them from the command id, which a retry keeps. */
@@ -488,10 +490,10 @@ export function StockCheckInventoryModal({ open, onClose, products, categories }
           in a lower stacking context, so any z-index it carries is meaningless against the portal and
           it appears behind the blur. Portalling it to the same parent is what actually puts it on top. */}
       {open && hovered && !confirmDiscard && createPortal(
-        <div style={{
+        <div ref={hoverRef} data-inventory-hover-card style={{
           position: 'fixed',
-          left: Math.min(hover!.x + 18, window.innerWidth - 340),
-          top: Math.min(hover!.y + 12, window.innerHeight - 320),
+          // Gemeinsame Regel (floating-fit): neben dem Zeiger, ganz im Fenster, lange Karten scrollen innen.
+          ...hoverCardPosition(hover!.x, hover!.y, hoverRef.current?.offsetWidth || 320, hoverRef.current?.offsetHeight || 320, window.innerWidth, window.innerHeight),
           zIndex: 10050,
           pointerEvents: 'none',
         }}>

@@ -1,25 +1,8 @@
 import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, X, ChevronDown } from 'lucide-react';
-
-/** Die Vorschau bleibt ganz im Fenster: ragt sie unten (oder bei openUp oben) hinaus, rückt sie nach oben/unten —
- *  gekürzt wird nichts (z. B. eine lange Artikel-Description). Folgt auch späteren Größenänderungen (Einstand lädt nach). */
-function fitPreviewInWindow(el: HTMLDivElement | null): (() => void) | undefined {
-  if (!el) return undefined;
-  const fit = () => {
-    const h = el.offsetHeight;
-    const r = el.getBoundingClientRect();
-    if (r.bottom > window.innerHeight - 8 || r.top < 8) {
-      el.style.bottom = 'auto';
-      el.style.top = `${Math.max(8, Math.min(r.top, window.innerHeight - h - 8))}px`;
-    }
-  };
-  fit();
-  if (typeof ResizeObserver === 'undefined') return undefined;
-  const ro = new ResizeObserver(fit);
-  ro.observe(el);
-  return () => ro.disconnect();
-}
+// Die Vorschau bleibt ganz im Fenster, nichts wird gekürzt — dieselbe Regel wie jede andere Hover-Karte.
+import { useFloatingFit } from '@/components/ui/floating-fit';
 
 export interface SearchSelectOption {
   id: string;
@@ -92,6 +75,7 @@ export function SearchSelect({ label, placeholder = 'Search...', options, value,
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const previewRef = useFloatingFit<HTMLDivElement>();
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -246,7 +230,7 @@ export function SearchSelect({ label, placeholder = 'Search...', options, value,
           return (
             <div
               key={hoveredId}
-              ref={fitPreviewInWindow}
+              ref={previewRef}
               style={{
                 position: 'fixed',
                 top: pos.openUp ? undefined : pos.top,
@@ -288,6 +272,7 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const previewRef = useFloatingFit<HTMLDivElement>();
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -435,7 +420,7 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
           return (
             <div
               key={hoveredId}
-              ref={fitPreviewInWindow}
+              ref={previewRef}
               style={{
                 position: 'fixed',
                 top: pos.openUp ? undefined : pos.top,
