@@ -8,6 +8,7 @@ import { StatusDot } from '@/components/ui/StatusDot';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect, SearchMultiSelect } from '@/components/ui/SearchSelect';
+import { LineProductDetails, LineDetailsToggle, lineHasDetails } from '@/components/products/LineProductDetails';
 import { productPickerSearchText } from '@/core/products/product-search';
 import { QuickCustomerModal } from '@/components/customers/QuickCustomerModal';
 import { useOfferStore } from '@/stores/offerStore';
@@ -41,12 +42,13 @@ export function OfferList() {
   const [createFehler, setCreateFehler] = useState('');
   const [rowFehler, setRowFehler] = useState('');
   const { customers, loadCustomers } = useCustomerStore();
-  const { products, loadProducts } = useProductStore();
+  const { products, loadProducts, categories, loadCategories } = useProductStore();
   // v0.6.9 — Soft-Reservation: Offer kann ein Stueck binden, das schon in einer
   // offenen Order zugesagt ist. Hinweis im Produkt-Picker.
   const { orders, loadOrders, getAllProductReservations } = useOrderStore();
   const [searchParams, setSearchParams] = useSearchParams();
   const [showNew, setShowNew] = useState(false);
+  const [expandedNew, setExpandedNew] = useState<Record<string, boolean>>({});
   const [filterStatus, setFilterStatus] = useListState('filterStatus', '');
   const [searchQuery, setSearchQuery] = useListState('searchQuery', '');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
@@ -56,7 +58,7 @@ export function OfferList() {
   const [validUntil, setValidUntil] = useState('');
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
 
-  useEffect(() => { loadOffers(); loadCustomers(); loadProducts(); loadOrders(); }, [loadOffers, loadCustomers, loadProducts, loadOrders]);
+  useEffect(() => { loadOffers(); loadCustomers(); loadProducts(); loadOrders(); loadCategories(); }, [loadOffers, loadCustomers, loadProducts, loadOrders, loadCategories]);
   // CENTRAL-UI-PARITY R4A — die FIFO-Kosten kommen aus der gemeinsamen Kernauskunft:
   // ein Durchgang fuer alle Artikel statt einer Abfrage je Zeile.
   const bestand = useSharedRead('inventory.lot_aggregates.get', {}, lotAggregatesFor, { paare: [], fifo: [] }, []);
@@ -297,7 +299,7 @@ export function OfferList() {
             <div>
               <span className="text-overline" style={{ marginBottom: 8 }}>PRICING</span>
               <div style={{ marginTop: 8, background: '#F2F7FA', borderRadius: 8, border: '1px solid #E5E9EE', padding: '8px 14px' }}>
-                {selectedProductIds.map(id => {
+                {selectedProductIds.map((id, idx) => {
                   const p = products.find(pr => pr.id === id);
                   if (!p) return null;
                   const price = linePrices[id] ?? p.plannedSalePrice ?? p.purchasePrice;
@@ -305,9 +307,15 @@ export function OfferList() {
                   const upperLimit = p.plannedSalePrice;
                   const outOfRange = (p.minSalePrice && price < p.minSalePrice) || (upperLimit && price > upperLimit);
                   return (
-                    <div key={id} className="flex items-center justify-between gap-3" style={{ padding: '8px 0', borderBottom: '1px solid #E5E9EE' }}>
+                    <div key={id} style={{ borderBottom: '1px solid #E5E9EE' }}>
+                    <div className="flex items-center justify-between gap-3" style={{ padding: '8px 0' }}>
                       <div className="flex-1" style={{ minWidth: 0 }}>
-                        <span style={{ fontSize: 13, color: '#0F0F10' }}>{productDisplayName(p)}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          {lineHasDetails(p, categories) && (
+                            <LineDetailsToggle index={idx} expanded={!!expandedNew[id]} onToggle={() => setExpandedNew(prev => ({ ...prev, [id]: !prev[id] }))} />
+                          )}
+                          <span style={{ fontSize: 13, color: '#0F0F10', minWidth: 0 }}>{productDisplayName(p)}</span>
+                        </div>
                         {p.minSalePrice && p.minSalePrice > 0 && (
                           <span style={{ fontSize: 10, color: '#6B7280', display: 'block' }}>
                             Min: <Bhd v={p.minSalePrice}/> BHD{upperLimit ? ` · List: ${fmt(upperLimit)} BHD` : ''}
@@ -332,6 +340,8 @@ export function OfferList() {
                         />
                         <span style={{ fontSize: 11, color: '#6B7280' }}>BHD</span>
                       </div>
+                    </div>
+                    {expandedNew[id] && <LineProductDetails product={p} categories={categories} index={idx} />}
                     </div>
                   );
                 })}

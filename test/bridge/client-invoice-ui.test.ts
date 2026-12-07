@@ -191,8 +191,9 @@ const LEGACY_MODULES = [
   await import('../../src/core/bridge/financial-commands.ts');
   const known = registry.knownCommands();
   const reads = known.filter((o) => o.endsWith('.list') || o.endsWith('.get'));
-  ok(known.length === 49 && reads.length === 20 && known.includes('bridge.probe'),
-    `REGISTRY 1 Probe + 20 Reads + 25 Mutationen (Owner 19.11.2026: + invoices.correct_final_date) (${known.join(', ')})`);
+  ok(known.length === 50 /* v0.8.123: +payments.change_method (über financial-commands) */ && reads.length === 20
+    && known.includes('bridge.probe') && known.includes('payments.change_method') && known.includes('invoices.correct_final_date'),
+    `REGISTRY 1 Probe + 20 Reads + 29 Mutationen (Owner 19.11.2026: + invoices.correct_final_date; v0.8.123: + payments.change_method) (${known.join(', ')})`);
   ok(registry.ALLOWED_MUTATIONS.includes('invoices.create'),
     `REGISTRY der Name des Formulars steht darauf (${registry.ALLOWED_MUTATIONS.join(', ')})`);
   // R7B PP-7 — die Pruefung „das alte Formular ruft keine fremde Mutation" ist mit ihm entfernt.

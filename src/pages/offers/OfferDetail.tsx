@@ -14,7 +14,8 @@ import { useOfferStore } from '@/stores/offerStore';
 import { useCustomerStore } from '@/stores/customerStore';
 import { useProductStore } from '@/stores/productStore';
 import { downloadPdf } from '@/core/pdf/pdf-generator';
-import { formatProductMultiLine, getProductSpecs } from '@/core/utils/product-format';
+import { formatProductMultiLine } from '@/core/utils/product-format';
+import { LineProductDetails, LineDetailsToggle, lineHasDetails } from '@/components/products/LineProductDetails';
 import { usePermission } from '@/hooks/usePermission';
 import { HistoryDrawer } from '@/components/shared/HistoryPanel';
 import { ConfirmTaxSchemeModal } from '@/components/shared/ConfirmTaxSchemeModal';
@@ -61,6 +62,7 @@ export function OfferDetail() {
   const [showHistory, setShowHistory] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showAddLine, setShowAddLine] = useState(false);
+  const [expandedLines, setExpandedLines] = useState<Record<string, boolean>>({});
   const [customerSearch, setCustomerSearch] = useState('');
   const [showFollowUp, setShowFollowUp] = useState(false);
   const perm = usePermission();
@@ -350,30 +352,18 @@ export function OfferDetail() {
                 (product.plannedSalePrice && line.unitPrice > product.plannedSalePrice)
               );
               return (
-                <div key={line.key} data-offer-line={line.productId} style={{ display: 'grid', gridTemplateColumns: lineCols, gap: 12, padding: '12px 0', borderBottom: '1px solid rgba(229,225,214,0.6)', alignItems: 'center' }}>
+                <div key={line.key}>
+                <div data-offer-line={line.productId} style={{ display: 'grid', gridTemplateColumns: lineCols, gap: 12, padding: '12px 0', borderBottom: '1px solid rgba(229,225,214,0.6)', alignItems: 'center' }}>
                   <div>
-                    <span style={{ fontSize: 13, color: '#0F0F10', display: 'block' }}>
-                      {product ? productDisplayName(product) : 'Unknown Product'}
-                    </span>
-                    {(() => {
-                      // Plan §Print — Specs als 2-Spalten-Grid (kompakt + ästhetisch, auch im Print-View).
-                      const specs = getProductSpecs(product, categories);
-                      if (specs.length === 0) return null;
-                      return (
-                        <div style={{
-                          display: 'grid', gridTemplateColumns: '1fr 1fr',
-                          columnGap: 16, rowGap: 1,
-                          marginTop: 4, fontSize: 10, color: '#444',
-                        }}>
-                          {specs.map((s, i) => (
-                            <div key={i} style={{ display: 'flex', gap: 4, lineHeight: 1.35 }}>
-                              <span style={{ color: '#9CA3AF' }}>{s.label}:</span>
-                              <span style={{ color: '#374151', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.value}</span>
-                            </div>
-                          ))}
-                        </div>
-                      );
-                    })()}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      {product && lineHasDetails(product, categories) && (
+                        <LineDetailsToggle index={line.idx} expanded={!!expandedLines[line.key]}
+                          onToggle={() => setExpandedLines(prev => ({ ...prev, [line.key]: !prev[line.key] }))} />
+                      )}
+                      <span style={{ fontSize: 13, color: '#0F0F10', display: 'block', minWidth: 0 }}>
+                        {product ? productDisplayName(product) : 'Unknown Product'}
+                      </span>
+                    </div>
                     {outOfRange && (
                       <span style={{ fontSize: 10, color: '#AA6E6E', display: 'block', marginTop: 2 }}>
                         Price outside range (<Bhd v={product.minSalePrice || 0}/> — <Bhd v={product.plannedSalePrice || 0}/>)
@@ -403,6 +393,8 @@ export function OfferDetail() {
                       <X size={14} />
                     </button>
                   )}
+                </div>
+                {expandedLines[line.key] && product && <LineProductDetails product={product} categories={categories} index={line.idx} />}
                 </div>
               );
             })}

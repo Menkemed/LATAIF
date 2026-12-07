@@ -7,6 +7,7 @@ import { useMediaScope } from '@/hooks/useMediaScope';
 import { getProductSpecs } from '@/core/utils/product-format';
 import { extraDescription } from '@/core/invoices/line-print-product';
 import { productDisplayName } from '@/core/products/display-name';
+import { ChevronDown } from 'lucide-react';
 import type { Category, Product } from '@/core/models/types';
 
 /** Die Description, die der Details-Bereich zeigt ('' = keine). */
@@ -77,5 +78,24 @@ export function LineProductDetails({ product, categories, index }: Props) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Der Knopf „Details ein/aus" für Masken ohne eigenen Zeilenknopf (Offer). */
+export function LineDetailsToggle({ index, expanded, onToggle }: { index: number; expanded: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" data-line-toggle={index} onClick={onToggle}
+      title={expanded ? 'Details ausblenden' : 'Produkt-Details anzeigen'}
+      className="cursor-pointer"
+      style={{
+        width: 24, height: 24, borderRadius: 6, flexShrink: 0,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: expanded ? 'rgba(126,91,239,0.1)' : 'transparent',
+        border: '1px solid ' + (expanded ? 'rgba(126,91,239,0.3)' : '#D5D9DE'),
+        color: expanded ? '#7E5BEF' : '#6B7280',
+        padding: 0,
+      }}>
+      <ChevronDown size={13} style={{ transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.15s' }} />
+    </button>
   );
 }

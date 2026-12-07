@@ -134,6 +134,11 @@ function seed() {
       db.prepare(`INSERT INTO stock_lots (id, branch_id, product_id, unit_cost, qty_total, qty_remaining, status, acquired_at, created_at)
         VALUES (?,?,?, 100, 1, 1, 'ACTIVE', ?, ?)`).run('lot-' + a.id, branchId, a.id, now, now);
     }
+    db.prepare(`INSERT INTO customers (id, branch_id, first_name, last_name, phone, created_at, updated_at) VALUES ('hv-kunde', ?, 'Hover', 'Kunde', '+973 0000', ?, ?)`).run(branchId, now, now);
+    db.prepare(`INSERT INTO offers (id, branch_id, offer_number, customer_id, status, subtotal, total, created_at, updated_at)
+      VALUES ('hv-offer', ?, 'OFF-2026-09001', 'hv-kunde', 'draft', 450, 450, ?, ?)`).run(branchId, now, now);
+    ['hv-lang', 'hv-nur', 'hv-leer'].forEach((pid, i) => db.prepare(`INSERT INTO offer_lines (id, offer_id, product_id, unit_price, tax_scheme, line_total, position)
+      VALUES (?, 'hv-offer', ?, 150, 'VAT_10', 150, ?)`).run('hv-ol-' + i, pid, i + 1));
     return cat;
   } finally { db.close(); }
 }
@@ -182,6 +187,26 @@ const details = (c) => c.ev(`const p=document.querySelector('[data-line-details=
   return { desc: t ? t.textContent : null, voll: t ? (t.scrollWidth <= t.clientWidth + 1 && t.scrollHeight <= t.clientHeight + 1) : null,
     panelUeber: panel.scrollWidth > panel.clientWidth + 1, seitenUeber: document.documentElement.scrollWidth > innerWidth + 1,
     anzahl: document.querySelectorAll('[data-line-description]').length, text: p.innerText };`);
+
+const detailsAt = (c, i) => c.ev(`const p=document.querySelector('[data-line-details="${i}"]'); if(!p) return null;
+  const d=p.querySelector('[data-line-description]'); const t=d ? d.lastElementChild : null; const panel=p.parentElement;
+  const specs=[...p.querySelectorAll('[data-line-spec]')].map(e => { const v=e.lastElementChild; return v.scrollWidth <= v.clientWidth + 1 && v.scrollHeight <= v.clientHeight + 1; });
+  return { desc: t ? t.textContent : null, voll: t ? (t.scrollWidth <= t.clientWidth + 1 && t.scrollHeight <= t.clientHeight + 1) : null,
+    panelUeber: panel.scrollWidth > panel.clientWidth + 1, seitenUeber: document.documentElement.scrollWidth > innerWidth + 1,
+    anzahl: p.querySelectorAll('[data-line-description]').length, specs: specs.length, specsVoll: specs.every(Boolean), text: p.innerText };`);
+const OFFER_FAELLE = [['hv-lang', norm(LANG), 'LANG'], ['hv-nur', 'Only a description, no specs.', 'NUR'], ['hv-leer', null, 'LEER']];
+async function offerZeile(c, wo, maske, i, erwartet, name) {
+  if (!(await warte(c, `document.querySelector('[data-line-toggle="${i}"]')`, 5000))) { ok(false, `${wo} ${maske} ${name} kein Details-Knopf`); return; }
+  ok(!(await exists(c, `[data-line-details="${i}"]`)), `${wo} ${maske} ${name} zu Beginn zugeklappt`);
+  const ein = await maus(c, `[data-line-toggle="${i}"]`) === 'OK' && await warte(c, `document.querySelector('[data-line-details="${i}"]')`, 3000);
+  const d = await detailsAt(c, i);
+  if (name === 'LANG') await foto(c, `${wo}-${maske.toLowerCase()}-details-lang`);
+  ok(ein && d && (erwartet === null ? d.desc === null && d.anzahl === 0 : norm(d.desc) === erwartet && d.anzahl === 1 && d.voll),
+    `${wo} ${maske} ${name} ${erwartet === null ? 'keine Description' : 'Description ganz, genau einmal'} (${d ? (d.desc || '').length + ' Zeichen' : 'kein Bereich'})`);
+  ok(d && !d.panelUeber && !d.seitenUeber && d.specsVoll, `${wo} ${maske} ${name} Specs vollständig, kein Überlauf (${d && d.specs} Specs)`);
+  if (name === 'LANG') ok(d && d.specs > 0, `${wo} ${maske} LANG Specs sichtbar`);
+  ok(await maus(c, `[data-line-toggle="${i}"]`) === 'OK' && await warte(c, `!document.querySelector('[data-line-details="${i}"]')`, 3000), `${wo} ${maske} ${name} Details aus`);
+}
 
 async function pruefeApp(c, wo) {
   await c.send('Page.enable');
@@ -265,6 +290,20 @@ async function pruefeApp(c, wo) {
       ok(await maus(c, '[data-line-toggle="0"]') === 'OK' && await warte(c, `!document.querySelector('[data-line-details="0"]')`, 3000), `${wo} ${maske} ${name} Details aus`);
     }
   }
+  // OFFER — Angebotsansicht (Testangebot mit LANG/NUR/LEER)
+  await geh(c, '/offers/hv-offer');
+  ok(await warte(c, `document.querySelectorAll('[data-offer-line]').length === 3`, 20000), `${wo} OFFER Angebot mit 3 Zeilen offen`);
+  for (let i = 0; i < OFFER_FAELLE.length; i++) await offerZeile(c, wo, 'OFFER', i, OFFER_FAELLE[i][1], OFFER_FAELLE[i][2]);
+  // OFFER-NEU — Dialog „New Offer", Artikel per Mausklick gewählt
+  await geh(c, '/offers');
+  ok(await warte(c, `document.querySelector('[data-offer-new]')`, 20000) && await maus(c, '[data-offer-new]') === 'OK', `${wo} OFFER-NEU Dialog per Mausklick geöffnet`);
+  const MS = '[data-ssm-trigger="Search products by brand, name, SKU..."]';
+  ok(await warte(c, `document.querySelector(${S(MS)})`, 8000) && await maus(c, MS) === 'OK' && await warte(c, `document.querySelector('[data-ss-option="hv-lang"]')`, 8000), `${wo} OFFER-NEU Artikelliste offen`);
+  for (const [id] of OFFER_FAELLE) { await maus(c, `[data-ss-option="${id}"]`); await sleep(150); }
+  const kopf = await c.ev(`const e=[...document.querySelectorAll('*')].find(x => x.children.length === 0 && x.textContent.trim() === 'New Offer' && !x.closest('button')); if(!e) return null; const r=e.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };`);
+  if (kopf) { await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: kopf.x, y: kopf.y, button: 'left', clickCount: 1 }); await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: kopf.x, y: kopf.y, button: 'left', clickCount: 1 }); }
+  ok(await warte(c, `document.querySelectorAll('[data-offer-new-price]').length === 3`, 5000), `${wo} OFFER-NEU 3 Artikel gewählt`);
+  for (let i = 0; i < OFFER_FAELLE.length; i++) await offerZeile(c, wo, 'OFFER-NEU', i, OFFER_FAELLE[i][1], OFFER_FAELLE[i][2]);
   await c.send('Emulation.clearDeviceMetricsOverride');
 }
 
