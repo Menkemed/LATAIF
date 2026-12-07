@@ -63,6 +63,41 @@ export function cardThumbsFor(rows: Rows, tenantId: string, branchId: string): R
   return out;
 }
 
+/**
+ * v0.8.128 — nur der Speicherschlüssel des Hauptbilds (inhaltsadressiert) für die genannten Artikel: dieselben
+ * Lebendigkeitsfilter und dieselbe Ordnung wie `cardThumbsFor` (das erste Bild dort ist das Bild hier = `mainKey`),
+ * aber ohne Vorschau-Suche und nur für die Mitglieder der Modellkarten — die Modellkarte am Primary braucht nur das.
+ * Nur lesend.
+ */
+export function mainImageKeysFor(rows: Rows, tenantId: string, branchId: string, productIds: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!tenantId || !branchId || productIds.length === 0) return out;
+  const ids = [...new Set(productIds)];
+  for (let i = 0; i < ids.length; i += 500) {
+    const part = ids.slice(i, i + 500);
+    const list = rows(
+      `SELECT l.entity_id AS pid, g.storage_key AS mk
+         FROM media_links l
+         JOIN products p ON p.id = l.entity_id AND p.branch_id = ?
+         JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id
+         JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id
+         JOIN media_blob_generations g ON g.tenant_id = b.tenant_id AND g.blob_id = b.blob_id
+                                      AND g.generation_no = b.current_generation_no
+        WHERE l.tenant_id = ? AND l.entity_type = 'product' AND l.entity_id IN (${part.map(() => '?').join(',')})
+          AND l.deleted_at IS NULL AND o.deleted_at IS NULL AND g.deleted_at IS NULL
+          AND o.ingest_status = 'ready' AND b.blob_status = 'present' AND g.gen_status = 'available'
+        ORDER BY l.entity_id ASC, l.is_primary DESC, l.sort_order ASC, l.link_id ASC`,
+      [branchId, tenantId, ...part],
+    );
+    for (const r of list) {
+      const pid = r.pid == null ? '' : String(r.pid);
+      const mk = r.mk == null ? '' : String(r.mk);
+      if (pid && mk && !out[pid]) out[pid] = mk; // das erste (Haupt-)Bild gewinnt
+    }
+  }
+  return out;
+}
+
 /** Fingerabdruck der Karte auf PC2: Kennung + beide Schlüssel (inhaltsadressiert → jede neue Fassung ändert ihn). */
 export function cardThumbFingerprint(ref: CardThumbRef): string {
   return `t1:${ref.mediaId},${ref.thumbKey ?? ''},${ref.mainKey}`;

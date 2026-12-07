@@ -387,7 +387,9 @@ export function WatchList() {
   }, [filtered, products, productModels, collectionView, selectMode, printMode]);
 
   // v0.8.128 — Modellkarte mit Mini-Bildern: je verschiedenem Foto eines (gleiche Fotos = eines).
-  const imageKeyOf = useProductImageKeys(products, mediaTenantId, sessionBranchId, gridEntries.some((e) => e.kind === 'model'));
+  // Nur die Mitglieder der sichtbaren Modellkarten (neues Array nach jeder Änderung der Liste → Abfrage neu).
+  const modelMembersShown = useMemo(() => gridEntries.flatMap((e) => (e.kind === 'model' ? e.summary.members : [])), [gridEntries]);
+  const imageKeyOf = useProductImageKeys(modelMembersShown, mediaTenantId, sessionBranchId);
 
   function openNew(cat?: Category) {
     setSelectedCat(cat || categories[0] || null);

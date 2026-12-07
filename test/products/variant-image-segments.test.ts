@@ -67,6 +67,9 @@ const ids = (r: Array<{ product: { id: string } }>) => r.map((x) => x.product.id
   ok(wl.includes('segments={variantImageSegments(sm, imageKeyOf)}') && wl.includes('onOpenVariant={(id) => navigate(`/collection/${id}`)}'), 'Liste: Mini-Bilder + Öffnen je Stück');
   ok(!wl.includes('lataif.modelSplit') && !/SplitImage|MosaicImage|segmentEdges/.test(mc), 'keine Designumschaltung/Altvarianten mehr');
   ok(mc.includes('onOpenVariant(seg.product.id)') && mc.includes('onOpenVariant(cur.product.id)') && mc.includes('onMouseEnter={() => setShown(i)}'), 'Hover zeigt, Klick öffnet genau das Stück');
+  const hk = readFileSync(resolvePath(repo, 'src/hooks/useProductImageKeys.ts'), 'utf8');
+  ok(hk.includes('mainImageKeysFor(') && !hk.includes('cardThumbsFor(') && wl.includes('useProductImageKeys(modelMembersShown,'),
+    'Primary fragt nur die Modell-Mitglieder ab, ohne Vorschau-Suche (vorher ganze Filiale, ~80 ms WASM je Listenänderung)');
   ok(mc.includes('width: 44, height: 44') && mc.includes("overflowX: 'auto'") && mc.includes('height: 180'), 'Mini-Bilder 44 px, waagrecht scrollbar, Bildbereich 180 px unverändert');
 }
 
