@@ -8,6 +8,7 @@
 //   LOSE    zwei Einkäufe je 1 Stück: zwei Zeilen bekommen zwei verschiedene Lose; dritte Zeile: weg.
 //   EDIT    gespeicherte Zeile zählt nicht doppelt; neue Zeilen nur aus dem Rest.
 //   ORDER   ein Artikel nur in einer Zeile.
+//   OFFER   derselbe Artikel zwei Kunden angeboten (v0.8.128): nach dem ersten Angebot weiter wählbar.
 //   VAT     Standard: wie bisher · Margin: + Margin VAT (internal) · gemischt: = Total VAT (internal) ·
 //           ZERO und negative Marge: keine Zusatzzeile · VAT-Art-Wechsel und Menge: sofort.
 //
@@ -133,6 +134,7 @@ function seed() {
         VALUES (?,?,?, ?, ?, ?, 'ACTIVE', ?, ?)`).run('lot-' + a.id + '-' + (i + 1), branchId, a.id, a.cost, n, n, new Date(Date.now() - (10 - i) * 86400000).toISOString(), now));
     }
     db.prepare(`INSERT INTO customers (id, branch_id, first_name, last_name, phone, created_at, updated_at) VALUES ('pa-kunde', ?, 'Pick', 'Kunde', '+973 0001', ?, ?)`).run(branchId, now, now);
+    db.prepare(`INSERT INTO customers (id, branch_id, first_name, last_name, phone, created_at, updated_at) VALUES ('pa-kunde2', ?, 'Zweit', 'Kundin', '+973 0002', ?, ?)`).run(branchId, now, now);
     return cat;
   } finally { db.close(); }
 }
@@ -305,6 +307,35 @@ async function pruefeApp(c, wo, x) {
   ok(await knopf(c, 'Add Item') === 'OK' && await zeilen(c) === 2, `${wo} ORDER Add Item`);
   o = await optionen(c, 1);
   ok(!o.fehler && !(id('drei') in o) && (id('eins') in o), `${wo} ORDER Artikel der anderen Zeile nicht wählbar (${o.fehler || eigene(o)})`);
+  // ── OFFER (v0.8.128): derselbe Artikel zwei Kunden anbieten — nach dem ersten Angebot bleibt er in der Auswahl.
+  const MS = '[data-ssm-trigger="Search products by brand, name, SKU..."]';
+  const KS = '[data-ss-trigger="Search clients by name, company, phone..."]';
+  async function neuesAngebot(kunde) {
+    await geh(c, '/offers');
+    const r = [];
+    r.push(await warte(c, `document.querySelector('[data-offer-new]')`, 20000) ? await maus(c, '[data-offer-new]') : 'KEIN-KNOPF');
+    r.push(await warte(c, `document.querySelector(${S(KS)})`, 8000) ? await maus(c, KS) : 'KEINE-KUNDENWAHL');
+    r.push(await warte(c, `document.querySelector('[data-ss-option="${kunde}"]')`, 8000) ? await maus(c, `[data-ss-option="${kunde}"]`) : 'KUNDE-FEHLT');
+    await sleep(300);
+    r.push(await maus(c, MS));
+    const da = await warte(c, `document.querySelector('[data-ss-option="${id('null')}"]')`, 8000);
+    r.push(da ? await maus(c, `[data-ss-option="${id('null')}"]`) : 'ARTIKEL-FEHLT');
+    // Liste schließen: Mausklick auf den Dialogtitel (wie invoice-line-description), nicht Escape (schlösse den Dialog).
+    const kopf = await c.ev(`const e=[...document.querySelectorAll('*')].find(x => x.children.length === 0 && x.textContent.trim() === 'New Offer' && !x.closest('button')); if(!e) return null; const r=e.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };`);
+    if (kopf) { await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: kopf.x, y: kopf.y, button: 'left', clickCount: 1 }); await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: kopf.x, y: kopf.y, button: 'left', clickCount: 1 }); }
+    await sleep(300);
+    r.push(await warte(c, `document.querySelectorAll('[data-offer-new-price]').length === 1`, 5000) ? 'OK' : 'KEINE-ZEILE');
+    r.push(await maus(c, '[data-offer-create-save]'));
+    r.push(await warte(c, `!document.querySelector('[data-offer-create-save]')`, 15000) ? 'OK' : 'DIALOG-OFFEN');
+    return r.every((x) => x === 'OK') ? 'OK' : r.join(',');
+  }
+  const erstes = await neuesAngebot('pa-kunde');
+  ok(erstes === 'OK', `${wo} OFFER erstes Angebot (Kunde 1) gespeichert (${erstes})`);
+  const zweites = await neuesAngebot('pa-kunde2');
+  ok(zweites === 'OK', `${wo} OFFER derselbe Artikel im zweiten Angebot wählbar und gespeichert (Kunde 2) (${zweites})`);
+  await geh(c, '/offers');
+  ok(await warte(c, `[...document.querySelectorAll('[data-offer-row-send]')].length >= 2`, 15000), `${wo} OFFER beide Angebote in der Liste`);
+  await foto(c, `${wo}-offer-zwei`);
   await c.send('Emulation.clearDeviceMetricsOverride');
 }
 

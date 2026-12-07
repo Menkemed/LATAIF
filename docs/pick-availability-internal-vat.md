@@ -32,6 +32,26 @@ Rein, ohne Datenbank: `usedByProduct`, `remainingFor`, `pickableFor`, `inOtherLi
   benutzte Artikel aus (`OfferDetail.availableProducts`) — ein Artikel kann dort nicht doppelt gewählt werden; keine
   Änderung, keine zusätzliche Sperre (Offer reserviert nichts).
 
+## 3. Offer — derselbe Artikel in mehreren Angeboten (v0.8.128)
+
+- **Anbietbar** (`offer-rules.isOfferableStock`): `in_stock` oder `offered`. Verkauft, reserviert, beim Agenten,
+  in Reparatur, Kommission usw. bleiben ausgeschlossen. Ein offenes Angebot blockiert den Artikel nicht mehr für
+  weitere Angebote (New Offer und „Add product" am Angebot).
+- **Kein Bestand:** „offered" ist nur eine Kennzeichnung. Lose, Menge und die Bestandsprüfung der Rechnung sind
+  unverändert; ein „offered" Artikel bleibt auf Rechnungen verkaufbar.
+- **Freigabe** (`src/core/offers/offered-status.ts`): zurück auf `in_stock` erst, wenn KEIN anderes offenes Angebot
+  (draft/sent/viewed/accepted ohne gültige Rechnung) den Artikel führt — gleich für Ablehnen, Ablaufen
+  (`daily-sweep`), Zeile im Entwurf entfernen und Löschen (Primary-only). Vorher setzte jedes dieser Ereignisse den
+  Artikel zurück, auch wenn ein anderes Angebot noch offen war; Ablaufen und Löschen ließen ihn dagegen für immer
+  „offered".
+- **Umwandeln:** unverändert über `createDirectInvoice`. Nach dem Verkauf aus einem Angebot scheitert das Umwandeln
+  eines weiteren Angebots für dasselbe Stück an der bestehenden Bestandsprüfung (`STOCK_UNAVAILABLE`), keine
+  Rechnung, kein Doppelverkauf. Ablehnen danach ändert den verkauften Artikel nicht.
+- **Doppelter Artikel in EINEM Angebot:** schon im gemeinsamen Kern abgelehnt (`offer-rules.linesOf` →
+  `OFFER_DUPLICATE_PRODUCT`) für Anlegen und Bearbeiten, Primary, PC2 und Fernbefehle gleich, vor jedem Schreiben
+  (keine Teiländerung, keine Nummer verbraucht). Ein früherer Bericht vom 07.12. sagte fälschlich, der Kern prüfe das
+  nicht.
+
 ## Prüfungen
 
 - `node test/stock/pick-availability.test.ts` — 16/0
@@ -41,3 +61,7 @@ Rein, ohne Datenbank: `usedByProduct`, `remainingFor`, `pickableFor`, `inOtherLi
   VAT-Art-Wechsel, Menge)
 - E2E `test/e2e/invoice-line-description.e2e.mjs` — 157/0 (selber Build)
 - TS-Gate `tsc -p tsconfig.app.json` grün
+- Offer (v0.8.128): `node test/r6e/offer-parity.test.ts` — 185/0, neu §8 (mehrere Angebote, PC2-Anlegen und
+  -Umwandeln, Duplikat Primary/PC2/Bearbeiten ohne Teiländerung, Ablehnen/Entfernen/Ablaufen/Löschen bei weiterem
+  offenem Angebot, kein Doppelverkauf nach Umwandlung); E2E `invoice-pick-availability` 109/0 mit Szene OFFER
+  (derselbe Artikel zwei Kunden, Primary + PC2). Löschen ist per Unit-Test am echten Store geprüft, nicht im E2E.
