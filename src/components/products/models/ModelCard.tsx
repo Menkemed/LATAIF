@@ -1,11 +1,12 @@
 // ARTIKELVARIANTEN — eine Karte je Modell in der Collection: gemeinsames Bild, verfügbare Größen mit Stückzahl,
 // verkaufte Größen durchgestrichen (sichtbar, nicht im Bestand), Preisspanne der verfügbaren Stücke.
+import { useEffect, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Bhd } from '@/components/ui/Bhd';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import type { Category } from '@/core/models/types';
-import type { ModelSummary } from '@/core/products/product-models-view';
+import type { ModelSummary, VariantImageSegment } from '@/core/products/product-models-view';
 
 interface Props {
   summary: ModelSummary;
@@ -13,9 +14,12 @@ interface Props {
   tenantId: string | undefined;
   branchId: string | undefined;
   onOpen: () => void;
+  /** v0.8.128 — je verschiedenem Foto ein Mini-Bild (weniger als zwei = ein Bild wie bisher); Klick öffnet genau dieses Stück. */
+  segments?: VariantImageSegment[];
+  onOpenVariant?: (productId: string) => void;
 }
 
-export function ModelCard({ summary, category, tenantId, branchId, onOpen }: Props) {
+export function ModelCard({ summary, category, tenantId, branchId, onOpen, segments = [], onOpenVariant }: Props) {
   const s = summary;
   const consignment = s.members.some((m) => m.sourceType === 'CONSIGNMENT');
   return (
@@ -26,7 +30,9 @@ export function ModelCard({ summary, category, tenantId, branchId, onOpen }: Pro
       <Card hoverable noPadding onClick={onOpen} style={{ position: 'relative' }}>
         <div className="flex items-center justify-center relative"
           style={{ height: 180, background: '#F2F7FA', borderBottom: '1px solid #E5E9EE', overflow: 'hidden' }}>
-          <CollectionProductThumb product={s.representative} tenantId={tenantId} branchId={branchId} iconSize={36} />
+          {segments.length >= 2
+            ? <VariantGallery segments={segments} tenantId={tenantId} branchId={branchId} onOpenVariant={onOpenVariant ?? (() => onOpen())} />
+            : <CollectionProductThumb product={s.representative} tenantId={tenantId} branchId={branchId} iconSize={36} />}
           <span className="absolute flex items-center gap-1" style={{ top: 12, left: 12, gap: 6, display: 'flex', flexWrap: 'wrap' }}>
             {category && (
               <span style={{ fontSize: 10, padding: '2px 10px', borderRadius: 999, background: category.color + '15', color: category.color, border: `1px solid ${category.color}30` }}>{category.name}</span>
@@ -68,6 +74,65 @@ export function ModelCard({ summary, category, tenantId, branchId, onOpen }: Pro
           </div>
         </div>
       </Card>
+    </div>
+  );
+}
+
+const CONTAIN = { width: '100%', height: '100%', objectFit: 'contain' as const };
+const LABEL_CHIP = { fontSize: 10, padding: '1px 7px', borderRadius: 6, background: '#FFFFFF', color: '#0F0F10', border: '1px solid #D5D9DE',
+  whiteSpace: 'nowrap' as const, maxWidth: '90%', overflow: 'hidden', textOverflow: 'ellipsis' };
+
+/**
+ * v0.8.128 — großes Bild + Mini-Bilder (im bisherigen Bildbereich, Kartengröße unverändert): groß das gezeigte Stück
+ * (ganz, `contain`), darunter mittig seine Bezeichnung, darunter je verschiedenem Foto ein Mini-Bild (44 px), bei vielen
+ * waagrecht scrollbar. Maus auf ein Mini-Bild zeigt es groß; Klick auf Mini- oder großes Bild öffnet GENAU dieses Stück.
+ */
+function VariantGallery({ segments, tenantId, branchId, onOpenVariant }: {
+  segments: VariantImageSegment[]; tenantId: string | undefined; branchId: string | undefined; onOpenVariant: (productId: string) => void;
+}) {
+  const [shown, setShown] = useState(0);
+  const cur = segments[Math.min(shown, segments.length - 1)];
+  // Viele Varianten: die Leiste scrollt waagrecht (ohne sichtbare Scrollleiste, die dem Bild Platz nähme); das Mausrad
+  // über der Leiste schiebt sie seitwärts statt die Seite — nur, solange sie wirklich überläuft.
+  const strip = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const max = el.scrollWidth - el.clientWidth;
+      const next = Math.max(0, Math.min(max, el.scrollLeft + e.deltaY));
+      if (next === el.scrollLeft) return;
+      e.preventDefault();
+      el.scrollLeft = next;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+  return (
+    <div data-model-gallery data-model-gallery-count={segments.length}
+      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: '#FFFFFF' }}>
+      <div data-model-gallery-main={cur.product.id} role="button" onClick={(ev) => { ev.stopPropagation(); onOpenVariant(cur.product.id); }}
+        style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: '4px 8px 0' }}>
+        <CollectionProductThumb key={cur.product.id} product={cur.product} tenantId={tenantId} branchId={branchId} iconSize={36} imgStyle={CONTAIN} />
+      </div>
+      <div style={{ height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        {cur.label && <span data-model-gallery-label className="font-mono" style={LABEL_CHIP}>{cur.label}</span>}
+      </div>
+      <div ref={strip} data-model-gallery-strip className="model-gallery-strip" onClick={(ev) => ev.stopPropagation()}
+        style={{ display: 'flex', gap: 6, padding: '4px 10px 6px', overflowX: 'auto', overflowY: 'hidden', flexShrink: 0 }}>
+        {segments.map((seg, i) => (
+          <div key={seg.product.id} data-model-segment={seg.product.id} role="button" title={seg.label || undefined}
+            onMouseEnter={() => setShown(i)}
+            onClick={(ev) => { ev.stopPropagation(); setShown(i); onOpenVariant(seg.product.id); }}
+            style={{ width: 44, height: 44, flexShrink: 0, boxSizing: 'border-box', borderRadius: 7, overflow: 'hidden', cursor: 'pointer', background: '#FFFFFF',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 2,
+              border: i === shown ? '2px solid #0F0F10' : '1px solid #D5D9DE', marginLeft: i === 0 ? 'auto' : undefined, marginRight: i === segments.length - 1 ? 'auto' : undefined }}>
+            <CollectionProductThumb product={seg.product} tenantId={tenantId} branchId={branchId} iconSize={16} imgStyle={CONTAIN} />
+          </div>
+        ))}
+      </div>
+      <style>{`.model-gallery-strip{scrollbar-width:none}.model-gallery-strip::-webkit-scrollbar{display:none}`}</style>
     </div>
   );
 }

@@ -119,3 +119,22 @@ export function summarizeModel(key: string, members: readonly Product[]): ModelS
     representative: available[0] ?? members[0],
   };
 }
+
+/**
+ * v0.8.128 — Mini-Bilder der Modellkarte: je VERSCHIEDENEM Foto der verfügbaren Stücke eines (gleiches Foto = eines, das
+ * erste Stück in Größenfolge öffnet). Weniger als zwei verschiedene Fotos → leer (die Karte bleibt wie bisher).
+ * Stücke ohne Foto zählen nicht. `imageKeyOf` liefert die Fotokennung (Inhalts-Hash des Hauptbilds bzw. Altbild) oder ''.
+ * Bezeichnung: die Description des Stücks (z. B. „Pink stone"), sonst Größe · Karat.
+ */
+export interface VariantImageSegment { product: Product; label: string }
+export function variantImageSegments(summary: Pick<ModelSummary, 'available'>, imageKeyOf: (p: Product) => string): VariantImageSegment[] {
+  const seen = new Set<string>();
+  const all: VariantImageSegment[] = [];
+  for (const p of summary.available) {
+    const k = imageKeyOf(p);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    all.push({ product: p, label: descriptionOf(p) ? shortText(descriptionOf(p), 22) : variantKeyOf(p) });
+  }
+  return all.length < 2 ? [] : all;
+}

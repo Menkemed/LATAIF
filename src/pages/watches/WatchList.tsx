@@ -28,7 +28,8 @@ import { buildCollectionWorkbookBuffer } from '@/core/media/collection-workbook'
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import { ModelCard } from '@/components/products/models/ModelCard';
 import { GroupItemsModal } from '@/components/products/models/GroupItemsModal';
-import { modelMembers, summarizeModel } from '@/core/products/product-models-view';
+import { modelMembers, summarizeModel, variantImageSegments } from '@/core/products/product-models-view';
+import { useProductImageKeys } from '@/hooks/useProductImageKeys';
 import { modelCompatibilityReason, modelDisplayName, type VariantIntent } from '@/core/products/product-models';
 import { variantSeed, sameKarat, karatSearchTerms } from '@/core/products/variant-seed';
 import { candidateOfProduct } from '@/core/products/product-models-view';
@@ -384,6 +385,9 @@ export function WatchList() {
     }
     return out;
   }, [filtered, products, productModels, collectionView, selectMode, printMode]);
+
+  // v0.8.128 — Modellkarte mit Mini-Bildern: je verschiedenem Foto eines (gleiche Fotos = eines).
+  const imageKeyOf = useProductImageKeys(products, mediaTenantId, sessionBranchId, gridEntries.some((e) => e.kind === 'model'));
 
   function openNew(cat?: Category) {
     setSelectedCat(cat || categories[0] || null);
@@ -819,7 +823,9 @@ export function WatchList() {
               return (
                 <ModelCard key={`model:${sm.key}:${sm.members.map((m) => m.updatedAt).join('|')}`} summary={sm}
                   category={getCat(sm.representative.categoryId)} tenantId={mediaTenantId} branchId={sessionBranchId}
-                  onOpen={() => navigate(`/collection/${sm.representative.id}`)} />
+                  onOpen={() => navigate(`/collection/${sm.representative.id}`)}
+                  segments={variantImageSegments(sm, imageKeyOf)}
+                  onOpenVariant={(id) => navigate(`/collection/${id}`)} />
               );
             }
             const p = entry.p;
