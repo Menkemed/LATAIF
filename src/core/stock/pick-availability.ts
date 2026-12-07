@@ -44,6 +44,15 @@ export function pickableFor(stock: number, productId: string, lines: readonly Pi
 }
 
 /**
+ * Ohne Bestandsgrenze (Order): führt schon eine ANDERE Zeile den Artikel? Der eigene Artikel der Zeile zählt nicht.
+ * Mehr Stücke trägt dort die Menge der einen Zeile.
+ */
+export function inOtherLine(productId: string, lines: readonly PickLine[], idx: number): boolean {
+  if (lines[idx]?.productId === productId) return false;
+  return lines.some((l, i) => i !== idx && l.productId === productId);
+}
+
+/**
  * Los je Zeile, der Reihe nach: eine ausdrückliche Wahl bleibt; sonst das erste Los (FIFO-Reihenfolge der
  * Liste), das nach dem Verbrauch der Zeilen davor noch die Menge der Zeile hat — ein ausgeschöpftes Los wird
  * nicht noch einmal automatisch genommen. Reicht keines ganz, das erste mit Rest, sonst das erste überhaupt

@@ -1,7 +1,7 @@
 // Artikelauswahl — die gemeinsame Rechengrundlage (`pick-availability`): Rest je Artikel, Sichtbarkeit je Zeile,
 // Losverteilung ohne Griff auf ein ausgeschöpftes Los, Rest je Los. Rein, keine Datenbank.
 // Run: node test/stock/pick-availability.test.ts
-import { assignLots, lotRestFor, pickableFor, remainingFor, usedByProduct, type PickLine } from '../../src/core/stock/pick-availability.ts';
+import { assignLots, inOtherLine, lotRestFor, pickableFor, remainingFor, usedByProduct, type PickLine } from '../../src/core/stock/pick-availability.ts';
 
 let pass = 0;
 const fail: string[] = [];
@@ -30,10 +30,11 @@ const ok = (c: unknown, m: string) => { if (c) pass++; else fail.push(m); };
   const L: PickLine[] = [{ productId: 'A', qty: 0, lotId: 'l1' }, { productId: '', qty: 1 }];
   ok(remainingFor(2, 'A', L, 1) === 2 && usedByProduct(L, 1).get('A') === 0, 'Edit: gebuchte Stücke zählen nicht doppelt');
 }
-// Order-Regel (Bestand 0): ein Artikel nur in einer Zeile.
+// Order-Regel (ohne Bestandsgrenze): ein Artikel nur in einer Zeile, alle anderen bleiben wählbar.
 {
   const L: PickLine[] = [{ productId: 'A', qty: 5 }, { productId: '', qty: 1 }];
-  ok(!pickableFor(0, 'A', L, 1) && pickableFor(0, 'A', L, 0), 'Order: Artikel nur in einer Zeile');
+  ok(inOtherLine('A', L, 1) && !inOtherLine('A', L, 0), 'Order: Artikel nur in einer Zeile, eigene Zeile behält ihn');
+  ok(!inOtherLine('B', L, 1), 'Order: ein Artikel ohne Zeile bleibt wählbar (auch ohne Bestand)');
 }
 // Lose: zwei Einkäufe mit je 1 Stück → zwei Zeilen bekommen zwei verschiedene Lose (kein ausgeschöpftes Los).
 {

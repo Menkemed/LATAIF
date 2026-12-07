@@ -29,7 +29,7 @@ import { NewProductModal } from '@/components/products/NewProductModal';
 import { v4 as genId } from 'uuid';
 import { useSharedRead } from '@/core/data/shared-read';
 import { lotAggregatesFor } from '@/core/data/domain-reads';
-import { pickableFor, usedByProduct, type PickLine } from '@/core/stock/pick-availability';
+import { inOtherLine, usedByProduct, type PickLine } from '@/core/stock/pick-availability';
 import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
 import { WriteError } from '@/components/shared/WriteError';
 import { stageRecordDataUrls, StagingUploadError } from '@/core/bridge/client-staging-upload';
@@ -203,7 +203,7 @@ export function OrderCreate() {
   const pickLines: PickLine[] = useMemo(
     () => lines.map(l => ({ productId: l.mode === 'existing' ? (l.productId || '') : '', qty: l.quantity })), [lines]);
   function productOptionsForLine(idx: number) {
-    return usedByProduct(pickLines, idx).size === 0 ? productOptions : productOptions.filter(o => pickableFor(0, o.id, pickLines, idx));
+    return usedByProduct(pickLines, idx).size === 0 ? productOptions : productOptions.filter(o => !inOtherLine(o.id, pickLines, idx));
   }
 
   // Pro Zeile auflösen: Scheme + VAT + Net + Gross (genau wie Invoice).
