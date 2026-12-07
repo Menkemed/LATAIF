@@ -461,6 +461,8 @@ export function InvoiceCreate() {
   const subtotal = computed.reduce((s, c) => s + c.net, 0) + conRows.reduce((s, r) => s + r.net, 0);
   const totalVat = computed.reduce((s, c) => s + c.vat, 0) + conRows.reduce((s, r) => s + r.vat, 0);
   const total = subtotal + totalVat;
+  // Nur Anzeige (Abschnitt 3): Summe der internen Margin-VAT; ändert weder Total noch Buchung.
+  const marginVatSum = computed.reduce((s, c) => s + (c.scheme === 'MARGIN' ? (c.internalVat || 0) : 0), 0);
   // v0.8.87 — beim Anlegen: die Summe der Zahlungszeilen; beim Ändern: der bezahlte Betrag wie bisher.
   const createPaid = payRows.reduce((sum, r) => sum + Math.max(0, payAmountOf(r)), 0);
   const paidNow = isEditMode ? paidAmount : createPaid;
@@ -1250,6 +1252,19 @@ export function InvoiceCreate() {
                 <div className="font-display" style={{ fontSize: 22, color: '#AA956E' }}>
                   <Bhd v={totalVat}/> <span style={{ fontSize: 12, color: '#6B7280' }}>BHD</span>
                 </div>
+                {/* Nur Anzeige: VAT auf die Marge der MARGIN-Zeilen (intern, nicht auf der Rechnung des Kunden). Keine Buchung. */}
+                {marginVatSum > 0.0005 && (
+                  <div data-invoice-margin-vat title="Internal VAT on the margin of the Margin lines — not shown to the customer, nothing is booked here"
+                    className="font-mono" style={{ marginTop: 6, fontSize: 12, color: '#FF8730' }}>
+                    + Margin VAT (internal) <Bhd v={marginVatSum}/> BHD
+                  </div>
+                )}
+                {marginVatSum > 0.0005 && totalVat > 0.0005 && (
+                  <div data-invoice-vat-combined title="VAT of the invoice plus the internal margin VAT — display only"
+                    className="font-mono" style={{ marginTop: 2, fontSize: 12, fontWeight: 600, color: '#0F0F10' }}>
+                    = Total VAT (internal) <Bhd v={totalVat + marginVatSum}/> BHD
+                  </div>
+                )}
               </div>
               <div>
                 <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>TOTAL</span>
@@ -1596,6 +1611,18 @@ export function InvoiceCreate() {
               <div>
                 <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.6)', marginBottom: 4 }}>VAT</div>
                 <div className="font-mono" style={{ fontSize: 16, color: '#FFD27D' }}><Bhd v={totalVat}/> BHD</div>
+                {marginVatSum > 0.0005 && (
+                  <div data-invoice-summary-margin-vat title="Internal VAT on the margin of the Margin lines — not shown to the customer, nothing is booked here"
+                    className="font-mono" style={{ marginTop: 4, fontSize: 11, color: '#FFB27A' }}>
+                    + Margin VAT (int.) <Bhd v={marginVatSum}/> BHD
+                  </div>
+                )}
+                {marginVatSum > 0.0005 && totalVat > 0.0005 && (
+                  <div data-invoice-summary-vat-combined title="VAT of the invoice plus the internal margin VAT — display only"
+                    className="font-mono" style={{ marginTop: 2, fontSize: 11, fontWeight: 600, color: '#FFFFFF' }}>
+                    = Total VAT (internal) <Bhd v={totalVat + marginVatSum}/> BHD
+                  </div>
+                )}
               </div>
               <div>
                 <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.6)', marginBottom: 4 }}>TOTAL</div>
