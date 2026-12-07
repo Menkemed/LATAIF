@@ -21,6 +21,7 @@ import { useEmployeeStore } from '@/stores/employeeStore';
 import { calcInvoiceLine, toInvoiceLine, unitNetKeepingGross } from '@/core/invoices/line-derivation';
 import { OVERPAY_CHOICE_REQUIRED, REFUND_PAYOUT_METHODS, type OverpayChoice, type RefundPayoutMethod } from '@/core/invoices/invoice-refund';
 import { formatLotLabel, type StockLot } from '@/core/lots/lot-queries';
+import { assignLots, lotRestFor, pickableFor, usedByProduct, type PickLine } from '@/core/stock/pick-availability';
 import { Bhd } from '@/components/ui/Bhd';
 import { LineProductDetails, lineHasDetails } from '@/components/products/LineProductDetails';
 import { checkEditReason, EDIT_REASON_REQUIRED_MESSAGE } from '@/core/invoices/edit-reason';
@@ -128,12 +129,18 @@ const calcLine = calcInvoiceLine;
 const unitNetFromGross = (gross: number, qty: number, scheme: 'VAT_10' | 'ZERO' | 'MARGIN', vatRate: number): number =>
   unitNetKeepingGross(gross, qty, scheme, vatRate);
 
+/** Bestand eines Artikels: Lot-Total, ohne Lose die Artikelmenge (wie bisher in der Auswahl). */
+const stockOf = (p: Product, agg: ReadonlyMap<string, { totalQty?: number }>): number => agg.get(p.id)?.totalQty ?? (p.quantity || 1);
+
 /** Die Option eines Artikels in der Produktauswahl (Lot-Bestand, Soft-Reservierung). */
 function productOptionOf(
   p: Product, agg: ReadonlyMap<string, { totalQty?: number }>,
-  reservations: ReadonlyMap<string, { qty: number; orderNumbers: string[] }>, suffix = '',
+  reservations: ReadonlyMap<string, { qty: number; orderNumbers: string[] }>, suffix = '', onOtherLines = 0,
 ) {
-  const stock = agg.get(p.id)?.totalQty ?? (p.quantity || 1);
+  const total = stockOf(p, agg);
+  // Artikelauswahl: Stücke, die andere Zeilen dieser Rechnung schon belegen, sind nicht mehr frei.
+  const stock = Math.max(0, total - onOtherLines);
+  const belegt = onOtherLines > 0 ? ` (${onOtherLines} on this invoice)` : '';
   // v0.6.9 — Soft-Reservation: zeige im Picker an, wenn dieses Stueck in einer
   // offenen Order versprochen ist. Nicht blockierend — der User entscheidet.
   const res = reservations.get(p.id);
@@ -143,7 +150,7 @@ function productOptionOf(
   return {
     id: p.id,
     label: productDisplayName(p),
-    subtitle: `${fmt(p.plannedSalePrice ?? p.purchasePrice ?? 0)} BHD · stock ${stock}${resHint}${suffix}`,
+    subtitle: `${fmt(p.plannedSalePrice ?? p.purchasePrice ?? 0)} BHD · stock ${stock}${belegt}${resHint}${suffix}`,
     meta: p.sku,
     searchText: productPickerSearchText(p),
   };
@@ -354,6 +361,22 @@ export function InvoiceCreate() {
     [],
   );
   const loseJeArtikel = useMemo(() => new Map(loseAntwort.byProduct), [loseAntwort]);
+  const productById = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
+  // Artikelauswahl — was jede Zeile NEU aus dem Bestand braucht. Beim Ändern hält eine gespeicherte Zeile ihre
+  // Stücke schon (der Losbestand zeigt sie nicht mehr als frei); nur ein Mehr zählt. Bulk-Zeilen zählen hier nicht.
+  const pickLines: PickLine[] = useMemo(() => lines.map(l => {
+    if (l.bulk) return { productId: '', qty: 0 };
+    const k = keptOf(l);
+    return k
+      ? { productId: l.productId, qty: Math.max(0, l.quantity - k.qty), lotId: k.lotId }
+      : { productId: l.productId, qty: l.quantity, lotId: l.lotId };
+  }), [lines]);
+  // Das Los je Zeile, der Reihe nach: ein schon von früheren Zeilen ausgeschöpftes Los wird nicht noch einmal
+  // automatisch gewählt (vorher nahm jede Zeile das erste Los — zwei Zeilen desselben Artikels kollidierten).
+  const assignedLots = useMemo(
+    () => assignLots(pickLines, pid => loseJeArtikel.get(pid)?.lots ?? []),
+    [pickLines, loseJeArtikel],
+  );
 
   const productOptions = useMemo(() => {
     // Plan §Sales §Partial-Payment-Reservation: 'reserved' / 'consignment_reserved'
@@ -381,10 +404,20 @@ export function InvoiceCreate() {
    * sie ihren Artikel behielt. Jetzt steht er in der Auswahl GENAU dieser Zeile („on this invoice"); keine andere Zeile
    * kann ihn wählen, und die Regel, was verkaufbar ist, bleibt unverändert.
    */
-  function productOptionsForLine(l: DraftLine) {
-    if (!l.productId || productOptions.some(o => o.id === l.productId)) return productOptions;
-    const p = products.find(x => x.id === l.productId);
-    return p ? [productOptionOf(p, lotAgg, productReservations, ' · on this invoice'), ...productOptions] : productOptions;
+  function productOptionsForLine(l: DraftLine, idx: number) {
+    // Artikelauswahl (gemeinsame Rechengrundlage `pick-availability`): ein Artikel, dessen Stücke die ANDEREN Zeilen
+    // schon ganz belegen, fehlt hier; bei mehreren Stück steht nur der Rest. Der eigene Artikel der Zeile bleibt.
+    const belegt = usedByProduct(pickLines, idx);
+    const opts = belegt.size === 0 ? productOptions : productOptions.flatMap(o => {
+      const n = belegt.get(o.id) || 0;
+      if (n === 0) return [o];
+      const p = productById.get(o.id);
+      if (!p || !pickableFor(stockOf(p, lotAgg), o.id, pickLines, idx)) return [];
+      return [productOptionOf(p, lotAgg, productReservations, '', n)];
+    });
+    if (!l.productId || opts.some(o => o.id === l.productId)) return opts;
+    const p = productById.get(l.productId);
+    return p ? [productOptionOf(p, lotAgg, productReservations, ' · on this invoice'), ...opts] : opts;
   }
 
   // Pro Zeile: aufgelöstes Scheme + Berechnung (Memo via direkter map)
@@ -407,7 +440,7 @@ export function InvoiceCreate() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bulkPreviewKey]);
-  const computed = lines.map(l => {
+  const computed = lines.map((l, lineIdx) => {
     if (l.bulk) {
       const b = l.bulk;
       const lot = bulkLots.find((x) => x.lotId === b.lotId);
@@ -439,7 +472,7 @@ export function InvoiceCreate() {
     const kept = keptOf(l);
     const selectedLot = kept
       ? (lots.find(lot => lot.id === kept.lotId) || null)
-      : (lots.find(lot => lot.id === l.lotId) || lots[0] || null);
+      : (lots.find(lot => lot.id === (l.lotId || assignedLots[lineIdx])) || lots[0] || null);
     const costBasis = kept ? kept.cost : (selectedLot ? selectedLot.unitCost : (product.purchasePrice || 0));
     const lotIdOut = kept ? (kept.lotId ?? undefined) : selectedLot?.id;
     const keptRest = selectedLot ? selectedLot.qtyRemaining : 0;
@@ -1060,7 +1093,7 @@ export function InvoiceCreate() {
                     <div style={{ minWidth: 0 }}>
                       <SearchSelect
                         placeholder="Pick product..."
-                        options={productOptionsForLine(l)}
+                        options={productOptionsForLine(l, idx)}
                         matchAllWords
                         value={l.productId}
                         onChange={pid => pickProductForLine(idx, pid)}
@@ -1107,11 +1140,18 @@ export function InvoiceCreate() {
                             width: '100%', color: '#4B5563',
                           }}
                         >
-                          {c.lots.map(lot => (
-                            <option key={lot.id} value={lot.id}>
-                              {formatLotLabel(lot, lot.purchaseNumber || undefined)}
-                            </option>
-                          ))}
+                          {(() => {
+                            // Rest je Los nach den ANDEREN Zeilen dieser Rechnung — ein ausgeschöpftes Los ist sichtbar.
+                            const frei = lotRestFor(c.lots, assignedLots, pickLines, idx);
+                            return c.lots.map(lot => {
+                              const f = frei.get(lot.id) ?? lot.qtyRemaining;
+                              return (
+                                <option key={lot.id} value={lot.id}>
+                                  {formatLotLabel(lot, lot.purchaseNumber || undefined)}{f < lot.qtyRemaining ? ` · ${f} free` : ''}
+                                </option>
+                              );
+                            });
+                          })()}
                         </select>
                       )}
                       {!c.kept && c.lots.length === 1 && c.selectedLot && (
