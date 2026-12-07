@@ -64,8 +64,8 @@ ok(/matchesDeepAllWords\(p, q, \[categories\.find\(\(c\) => c\.id === p\.categor
 
 // 11 — Alle Artikel-Auswahlfelder
 const picker: Array<[string, RegExp]> = [
-  ['src/pages/invoices/InvoiceCreate.tsx', /options=\{productOptionsForLine\(l\)\}\s+matchAllWords/],
-  ['src/pages/orders/OrderCreate.tsx', /options=\{productOptions\}\s+matchAllWords/],
+  ['src/pages/invoices/InvoiceCreate.tsx', /options=\{productOptionsForLine\(l, idx\)\}\s+matchAllWords/],
+  ['src/pages/orders/OrderCreate.tsx', /options=\{productOptionsForLine\(idx\)\}\s+matchAllWords/],
   ['src/pages/purchases/PurchaseCreate.tsx', /options=\{productOptions\}\s+matchAllWords/],
   ['src/pages/purchases/PurchaseEdit.tsx', /options=\{addProductOptions\} matchAllWords/],
   ['src/pages/repairs/RepairList.tsx', /options=\{ownProductOptions\}\s+matchAllWords/],

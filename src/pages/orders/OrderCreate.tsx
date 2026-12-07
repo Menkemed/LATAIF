@@ -29,6 +29,7 @@ import { NewProductModal } from '@/components/products/NewProductModal';
 import { v4 as genId } from 'uuid';
 import { useSharedRead } from '@/core/data/shared-read';
 import { lotAggregatesFor } from '@/core/data/domain-reads';
+import { pickableFor, usedByProduct, type PickLine } from '@/core/stock/pick-availability';
 import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
 import { WriteError } from '@/components/shared/WriteError';
 import { stageRecordDataUrls, StagingUploadError } from '@/core/bridge/client-staging-upload';
@@ -195,6 +196,15 @@ export function OrderCreate() {
   // CENTRAL-UI-PARITY R4A — Losezahlen aus der gemeinsamen Kernauskunft.
   const bestand = useSharedRead('inventory.lot_aggregates.get', {}, lotAggregatesFor, { paare: [], fifo: [] }, []);
   const lotAgg = useMemo(() => new Map(bestand.paare), [bestand]);
+
+  // Artikelauswahl (gemeinsame Rechengrundlage `pick-availability`, Order-Regel): eine Order ist nicht an den Lagerbestand
+  // gebunden (auch Nachbestellung), mehr Stücke trägt die Menge der Zeile. Ein Artikel, den schon eine ANDERE Zeile
+  // führt, fehlt deshalb in der Auswahl; der eigene Artikel einer Zeile bleibt.
+  const pickLines: PickLine[] = useMemo(
+    () => lines.map(l => ({ productId: l.mode === 'existing' ? (l.productId || '') : '', qty: l.quantity })), [lines]);
+  function productOptionsForLine(idx: number) {
+    return usedByProduct(pickLines, idx).size === 0 ? productOptions : productOptions.filter(o => pickableFor(0, o.id, pickLines, idx));
+  }
 
   // Pro Zeile auflösen: Scheme + VAT + Net + Gross (genau wie Invoice).
   const computed = lines.map(l => {
@@ -888,7 +898,7 @@ export function OrderCreate() {
                       {l.mode === 'existing' ? (
                         <SearchSelect
                           placeholder="Pick product..."
-                          options={productOptions}
+                          options={productOptionsForLine(idx)}
                           matchAllWords
                           value={l.productId || ''}
                           onChange={pid => pickProductForLine(idx, pid)}
