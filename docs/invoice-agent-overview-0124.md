@@ -209,7 +209,7 @@ Nachbartests: payment-method-change 387/0, supplier-return-cancel 82/0, r6d fina
 Der vierte Fehler des Nachbarlaufs (75/79), `test/r6e/credit-note-reversal.test.ts`, war neu. Er kam von der Löschsperre: Die Gutschriften-Zählung ließ stornierte Gutschriften nicht aus. Das ist in `73bf044e` behoben, der Test steht auf 161/0.
 
 
-### Nachtrag 07.12.2026 (Kandidat v0.8.127)
+### Nachtrag 07.12.2026 (v0.8.127: 208b8d93 + d833ef13, Version d. Build-Commit, Release Notes RELEASE_NOTES_v0.8.127.md)
 
 4. **client-invoice-ui, REGISTRY-Pin:** Der Test erwartete 49 bekannte Befehle, tatsächlich sind es 50.
    - Ursache: v0.8.123 brachte `payments.change_method` (über financial-commands). Alle anderen Registry-Pins (c3g, c4, commercial-revision, customer-remote-write, financial-actions) wurden damals um 1 erhöht, dieser nicht.
