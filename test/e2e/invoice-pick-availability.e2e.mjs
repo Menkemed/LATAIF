@@ -336,6 +336,46 @@ async function pruefeApp(c, wo, x) {
   await geh(c, '/offers');
   ok(await warte(c, `[...document.querySelectorAll('[data-offer-row-send]')].length >= 2`, 15000), `${wo} OFFER beide Angebote in der Liste`);
   await foto(c, `${wo}-offer-zwei`);
+
+  // ── OFFER-LISTE Layout: Knöpfe der Status-Spalte nie über dem Datum — breit und schmal.
+  const layout = () => c.ev(`return [...document.querySelectorAll('[data-offer-row-status]')].map(s => {
+    const id = s.getAttribute('data-offer-row-status'); const d = document.querySelector('[data-offer-row-date="' + id + '"]');
+    const rechts = Math.max(...[...s.children].map(k => k.getBoundingClientRect().right));
+    const dr = d.getBoundingClientRect();
+    return { ueber: rechts > dr.left + 0.5, datumVoll: d.scrollWidth <= d.clientWidth + 1 };
+  });`);
+  for (const breite of [1400, 1000]) {
+    await c.send('Emulation.setDeviceMetricsOverride', { width: breite, height: 900, deviceScaleFactor: 1, mobile: false });
+    await sleep(600);
+    const l = await layout();
+    const seite = await c.ev('return document.documentElement.scrollWidth <= innerWidth + 1;');
+    ok(l.length >= 2 && l.every((z) => !z.ueber && z.datumVoll) && seite, `${wo} OFFER-LISTE ${breite}px: Knöpfe überlappen das Datum nicht, Datum ganz (${S(l)})`);
+    await foto(c, `${wo}-offer-liste-${breite}`);
+  }
+  await c.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  // ── OFFER LÖSCHEN über die Oberfläche (nur Primary; PC2: Knopf gesperrt — Löschen ist Primary-only).
+  const zeilenMit = () => c.ev(`return [...document.querySelectorAll('[data-offer-row-delete]')].map(b => ({ id: b.getAttribute('data-offer-row-delete'), text: b.parentElement.parentElement.innerText, gesperrt: b.disabled }));`);
+  const z = (await zeilenMit()).filter((r) => /Pick Kunde|Zweit Kundin/.test(r.text));
+  const eins = z.find((r) => /Zweit Kundin/.test(r.text)), zwei = z.find((r) => /Pick Kunde/.test(r.text));
+  if (wo === 'PRIMARY') {
+    // Der durable Stand auf der Platte (das Speichern ist asynchron): bis zu 10 s auf den erwarteten Wert warten,
+    // dann den gelesenen melden. Zusätzlich der Stand im Speicher der App (sofort gültig).
+    const platte = async (pid) => { await spuelen(c).catch(() => null); const d = new DatabaseSync(BIZ_DB, { readOnly: true }); try { return d.prepare('SELECT stock_status AS s FROM products WHERE id = ?').get(pid)?.s; } finally { d.close(); } };
+    const stand = async (pid, erwartet) => { const end = Date.now() + 10000; let s = await platte(pid); while (s !== erwartet && Date.now() < end) { await sleep(500); s = await platte(pid); } return s; };
+    ok(await stand(id('null'), 'offered') === 'offered', `${wo} OFFER Artikel nach zwei Angeboten offered`);
+    ok(!!eins && await maus(c, `[data-offer-row-delete="${eins.id}"]`) === 'OK' && await warte(c, `!document.querySelector('[data-offer-row-delete="${eins.id}"]')`, 10000),
+      `${wo} OFFER erstes Angebot per Mausklick gelöscht`);
+    const nachEins = await stand(id('null'), 'offered');
+    ok(nachEins === 'offered', `${wo} OFFER weiteres offenes Angebot: Artikel bleibt offered (${nachEins})`);
+    ok(!!zwei && await maus(c, `[data-offer-row-delete="${zwei.id}"]`) === 'OK' && await warte(c, `!document.querySelector('[data-offer-row-delete="${zwei.id}"]')`, 10000),
+      `${wo} OFFER letztes Angebot per Mausklick gelöscht`);
+    const nachZwei = await stand(id('null'), 'in_stock');
+    ok(nachZwei === 'in_stock', `${wo} OFFER letztes Angebot gelöscht: Artikel wieder in_stock (${nachZwei})`);
+    // Verkauft/gebunden bleibt unberührt: geprüft in test/r6e/offer-parity.test.ts §8 (Löschen nach Verkauf).
+  } else {
+    ok(!!eins && eins.gesperrt && !!zwei && zwei.gesperrt, `${wo} OFFER Löschen auf PC2 gesperrt (Primary-only, unverändert)`);
+  }
   await c.send('Emulation.clearDeviceMetricsOverride');
 }
 

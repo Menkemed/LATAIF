@@ -828,6 +828,8 @@ console.log('§8 mehrere Angebote je Artikel');
     `§8 zweites Angebot nach Verkauf: kein Doppelverkauf (${zweit.ok ? 'ok' : zweit.code})`);
   await toStatus(db, F.id, 'rejected').catch(() => null);
   ok(statusOf(db, 'p1') === nachB, `§8 Ablehnen nach Verkauf ändert den Artikel nicht (${statusOf(db, 'p1')})`);
+  useOfferStore.getState().deleteOffer(F.id);
+  ok(statusOf(db, 'p1') === nachB, `§8 Löschen des letzten Angebots nach Verkauf ändert den Artikel nicht (${statusOf(db, 'p1')})`);
   ok(balanced(db), '§8 Hauptbuch ausgeglichen');
 }
 marker('V08128_OFFER_MULTI_OFFERS_PROVED');

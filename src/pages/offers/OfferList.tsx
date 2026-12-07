@@ -35,6 +35,9 @@ function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 }
 
+/** v0.8.128 — Spalten der Angebotsliste (Kopf und Zeilen gleich): die Status-Spalte trägt Status + Knöpfe. */
+const OFFER_LIST_COLUMNS = 'minmax(0,1fr) minmax(0,1.6fr) minmax(0,0.7fr) minmax(0,1fr) minmax(170px,1.8fr) minmax(84px,0.8fr)';
+
 export function OfferList() {
   const navigate = useNavigate();
   const { offers, loadOffers, deleteOffer } = useOfferStore();
@@ -198,8 +201,8 @@ export function OfferList() {
     >
       <WriteError text={rowFehler} />
 
-      {/* Table */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)', gap: 12, padding: '0 12px 10px' }}>
+      {/* Table — v0.8.128: Status-Spalte breiter, Knöpfe umbrechen statt über das Datum zu laufen. */}
+      <div style={{ display: 'grid', gridTemplateColumns: OFFER_LIST_COLUMNS, gap: 12, padding: '0 12px 10px' }}>
         {['OFFER #', 'CLIENT', 'ITEMS', 'TOTAL', 'STATUS', 'DATE'].map(h => (
           <span key={h} className="text-overline">{h}</span>
         ))}
@@ -219,7 +222,7 @@ export function OfferList() {
           <div key={offer.id}
             className="cursor-pointer transition-colors"
             style={{
-              display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)',
+              display: 'grid', gridTemplateColumns: OFFER_LIST_COLUMNS,
               gap: 12, padding: '14px 12px', alignItems: 'center',
               borderBottom: '1px solid rgba(229,225,214,0.6)',
             }}
@@ -233,29 +236,29 @@ export function OfferList() {
             </span>
             <span style={{ fontSize: 13, color: '#4B5563' }}>{offer.lines.length} items</span>
             <span className="font-mono" style={{ fontSize: 14, color: '#0F0F10' }}><Bhd v={offer.total}/> BHD</span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2" style={{ flexWrap: 'wrap', minWidth: 0, rowGap: 4 }} data-offer-row-status={offer.id}>
               <StatusDot status={offer.status} />
               {offer.status === 'draft' && (
                 <button data-offer-row-send={offer.id} disabled={w.busy}
                   onClick={(e) => { e.stopPropagation(); void rowStatus(offer, 'sent'); }}
-                  className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #6E8AAA', color: '#6E8AAA', borderRadius: 4, background: 'none' }}>Send</button>
+                  className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #6E8AAA', color: '#6E8AAA', borderRadius: 4, background: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}>Send</button>
               )}
               {offer.status === 'sent' && (
                 <>
                   <button data-offer-row-accept={offer.id} disabled={w.busy}
                     onClick={(e) => { e.stopPropagation(); void rowStatus(offer, 'accepted'); }}
-                    className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #7EAA6E', color: '#7EAA6E', borderRadius: 4, background: 'none' }}>Accept</button>
+                    className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #7EAA6E', color: '#7EAA6E', borderRadius: 4, background: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}>Accept</button>
                   <button data-offer-row-reject={offer.id} disabled={w.busy}
                     onClick={(e) => { e.stopPropagation(); void rowStatus(offer, 'rejected'); }}
-                    className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #AA6E6E', color: '#AA6E6E', borderRadius: 4, background: 'none' }}>Reject</button>
+                    className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #AA6E6E', color: '#AA6E6E', borderRadius: 4, background: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}>Reject</button>
                 </>
               )}
               {(offer.status === 'draft' || offer.status === 'rejected' || offer.status === 'expired') && (
-                <button {...primaryOnlyDeleteProps()} onClick={(e) => { e.stopPropagation(); if (blockDeleteOnClient()) return; deleteOffer(offer.id); }}
-                  className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #6B7280', color: '#6B7280', borderRadius: 4, background: 'none' }}>Delete</button>
+                <button {...primaryOnlyDeleteProps()} data-offer-row-delete={offer.id} onClick={(e) => { e.stopPropagation(); if (blockDeleteOnClient()) return; deleteOffer(offer.id); }}
+                  className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #6B7280', color: '#6B7280', borderRadius: 4, background: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}>Delete</button>
               )}
             </div>
-            <span style={{ fontSize: 12, color: '#6B7280' }}>{offer.createdAt?.split('T')[0]}</span>
+            <span style={{ fontSize: 12, color: '#6B7280', whiteSpace: 'nowrap' }} data-offer-row-date={offer.id}>{offer.createdAt?.split('T')[0]}</span>
           </div>
         );
       })}
