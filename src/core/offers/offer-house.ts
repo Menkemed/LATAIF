@@ -36,7 +36,7 @@ import {
   beginLedgerTransaction, commitLedgerTransaction, rollbackLedgerTransaction, watchLedgerPosts, inLedgerTransaction,
 } from '@/core/ledger/posting';
 import { vatEngine } from '@/core/tax/vat-engine';
-import { deriveProductCostFromLots, getLotsWithPurchaseNumbers, trackProductRow } from '@/core/lots/lot-queries';
+import { deriveProductCostFromLots, getLotsWithPurchaseNumbers } from '@/core/lots/lot-queries';
 import { STOCK_UNAVAILABLE_MESSAGE } from '@/core/lots/lot-availability';
 import { WITH_AGENT_INVOICE_BLOCKED_MESSAGE } from '@/core/products/product-sellability';
 import { toInvoiceLine, type InvoiceLineInput } from '@/core/invoices/line-derivation';
@@ -52,6 +52,7 @@ import {
   type OfferCreateInput, type OfferUpdateInput, type OfferStatusInput, type OfferConvertInput,
   type OfferTargetStatus,
 } from './offer-rules';
+import { markOffered, revertOffered, releaseOfferProducts } from './offered-status';
 
 // ── Wo und in wessen Namen ──────────────────────────────────────────────────
 
@@ -193,23 +194,7 @@ function lineTotalOf(unitPrice: number, costBasis: number, scheme: TaxScheme, va
 // Vorher Ereignis-Handler (`automation-handlers.ts`), die NACH dem Schreiben liefen. Die Zeilen sind
 // dieselben; nur der Zeitpunkt ist jetzt der richtige: zusammen mit dem Angebot oder gar nicht.
 
-/** „offered" — nur ein Stück, das auf Lager liegt; der zuletzt angebotene Preis kommt mit. */
-function markOffered(productId: string, unitPrice: number, now: string): void {
-  getDatabase().run(
-    `UPDATE products SET stock_status = 'offered', last_offer_price = ?, updated_at = ? WHERE id = ? AND stock_status = 'in_stock'`,
-    [unitPrice, now, productId],
-  );
-  trackProductRow(productId);
-}
-
-/** Zurück auf Lager — nur, was noch „offered" ist (dieselbe Regel wie beim Ablehnen). */
-function revertOffered(productId: string, now: string): void {
-  getDatabase().run(
-    `UPDATE products SET stock_status = 'in_stock', updated_at = ? WHERE id = ? AND stock_status = 'offered'`,
-    [now, productId],
-  );
-  trackProductRow(productId);
-}
+// „offered" setzen / freigeben: `./offered-status` (v0.8.128 — mehrere Angebote je Artikel).
 
 function addDays(days: number): string {
   const d = new Date();
@@ -379,7 +364,7 @@ export function updateOfferInHouse(raw: OfferUpdateInput, ctx: OfferCtx): OfferS
   const keptProducts = new Set(existing.filter((r) => kept.has(String(r.id))).map((r) => String(r.product_id)));
   const wanted = new Set(v.lines.map((l) => l.productId));
   for (const n of inserts) if (!keptProducts.has(n.productId)) markOffered(n.productId, n.unitPrice, now);
-  for (const r of removed) if (!wanted.has(String(r.product_id))) revertOffered(String(r.product_id), now);
+  for (const r of removed) if (!wanted.has(String(r.product_id))) revertOffered(String(r.product_id), now, v.offerId);
 
   return { offerId: v.offerId, revision: revisionOf(v.offerId), total: totals.total, changed: true };
 }
@@ -427,9 +412,8 @@ export function setOfferStatusInHouse(raw: OfferStatusInput, ctx: OfferCtx): Off
         linkedEntityType: 'offer', linkedEntityId: v.offerId,
       });
     } else {
-      for (const l of query('SELECT product_id FROM offer_lines WHERE offer_id = ?', [v.offerId])) {
-        revertOffered(String(l.product_id), now);
-      }
+      // v0.8.128 — nur freigeben, was kein anderes offenes Angebot noch führt.
+      releaseOfferProducts(v.offerId, now);
     }
   }
   return {

@@ -31,7 +31,7 @@ import { WriteError } from '@/components/shared/WriteError';
 import {
   draftOf, priceFromField, saveOfferConvert, saveOfferStatus, saveOfferUpdate, type OfferDraft,
 } from '@/core/offers/offer-actions';
-import type { OfferTargetStatus } from '@/core/offers/offer-rules';
+import { isOfferableStock, type OfferTargetStatus } from '@/core/offers/offer-rules';
 import { aiTextLocked, AI_TEXT_ON_PRIMARY } from '@/core/ai/ai-availability';
 import { productDisplayName } from '@/core/products/display-name';
 import { customerFullName } from '@/core/customers/customer-name';
@@ -81,7 +81,7 @@ export function OfferDetail() {
   const availableProducts = useMemo(() => {
     if (!offer) return [];
     const usedIds = new Set((draft ? draft.lines : offer.lines).map(l => l.productId));
-    return products.filter(p => p.stockStatus === 'in_stock' && !usedIds.has(p.id));
+    return products.filter(p => isOfferableStock(p.stockStatus) && !usedIds.has(p.id));
   }, [products, offer, draft]);
 
   if (!offer) {

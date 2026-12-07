@@ -25,7 +25,7 @@ import { lotAggregatesFor } from '@/core/data/domain-reads';
 import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
 import { WriteError } from '@/components/shared/WriteError';
 import { saveOfferCreate, saveOfferStatus } from '@/core/offers/offer-actions';
-import type { OfferTargetStatus } from '@/core/offers/offer-rules';
+import { isOfferableStock, type OfferTargetStatus } from '@/core/offers/offer-rules';
 import type { Offer } from '@/core/models/types';
 import { productDisplayName } from '@/core/products/display-name';
 import { useListState } from '@/hooks/useListNav';
@@ -95,7 +95,7 @@ export function OfferList() {
     id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone,
   })), [customers]);
 
-  const productOptions = useMemo(() => products.filter(p => p.stockStatus === 'in_stock').map(p => {
+  const productOptions = useMemo(() => products.filter(p => isOfferableStock(p.stockStatus)).map(p => {
     const res = productReservations.get(p.id);
     const resHint = res && res.qty > 0
       ? ` · 🔒 ${res.qty} reserviert (${res.orderNumbers.slice(0, 2).join(', ')}${res.orderNumbers.length > 2 ? '…' : ''})`

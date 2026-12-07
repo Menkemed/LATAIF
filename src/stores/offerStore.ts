@@ -19,6 +19,7 @@ import { trackChange } from '@/core/sync/sync-service';   // sync-only (kein Aud
 // `recalcOfferTotals`) sind weg: jeder schrieb fuer sich, ohne Transaktion und ohne Fassung, der
 // Preis sogar bei jedem Tastendruck — und ein geaenderter Preis verlor bei VAT_10 die Steuer.
 import { createOfferInHouse, offerAction } from '@/core/offers/offer-house';
+import { revertOffered } from '@/core/offers/offered-status';
 
 interface OfferStore {
   offers: Offer[];
@@ -107,8 +108,13 @@ export const useOfferStore = create<OfferStore>((set, get) => ({
     // offer_line-IDs VOR dem Delete erfassen → je Line als delete syncen, sonst
     // verwaisen sie auf Gerät B (FK ON DELETE CASCADE wird in sql.js nicht erzwungen).
     const lineIds = query(`SELECT id FROM offer_lines WHERE offer_id = ?`, [id]).map(r => r.id as string);
+    // v0.8.128 — die Artikel vorher merken: nach dem Löschen zurück auf Lager, sofern kein anderes offenes Angebot
+    // sie führt (vorher blieben sie für immer „offered").
+    const productIds = query(`SELECT DISTINCT product_id FROM offer_lines WHERE offer_id = ?`, [id]).map(r => String(r.product_id));
     db.run(`DELETE FROM offer_lines WHERE offer_id = ?`, [id]);
     db.run(`DELETE FROM offers WHERE id = ?`, [id]);
+    const now = new Date().toISOString();
+    for (const pid of productIds) revertOffered(pid, now, id);
     saveDatabase();
     trackDelete('offers', id);
     for (const lid of lineIds) trackChange('offer_lines', lid, 'delete', {});

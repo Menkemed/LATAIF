@@ -212,6 +212,14 @@ export function offerUpdateInput(raw: Record<string, unknown>): OfferUpdateInput
   return out;
 }
 
+/**
+ * v0.8.128 — anbietbar: auf Lager oder schon in einem anderen Angebot („offered" ist nur eine Kennzeichnung,
+ * kein Abzug). Verkauft, reserviert, beim Agenten, in Reparatur, Kommission usw. bleiben ausgeschlossen.
+ */
+export function isOfferableStock(status: string | undefined | null): boolean {
+  return status === 'in_stock' || status === 'offered';
+}
+
 /** Bearbeitbar ist nur der Entwurf — dieselbe Regel wie der Edit-Knopf (`canEdit`). */
 export function isOfferEditable(status: string | undefined | null): boolean {
   return (status || 'draft') === 'draft';

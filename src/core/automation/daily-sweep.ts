@@ -5,6 +5,7 @@ import { v4 as uuid } from 'uuid';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query, currentBranchId } from '@/core/db/helpers';
 import { eventBus } from '@/core/events/event-bus';
+import { releaseOfferProducts } from '@/core/offers/offered-status';
 import { trackInsert, trackStatusChange } from '@/core/sync/track';
 import { trackChange } from '@/core/sync/sync-service';   // sync-only (kein Audit) — Header-Statuswechsel
 
@@ -63,6 +64,8 @@ export function runDailySweep(): void {
     for (const row of expOffers) {
       const oid = row.id as string;
       db.run(`UPDATE offers SET status = 'expired', updated_at = ? WHERE id = ?`, [now, oid]);
+      // v0.8.128 — wie beim Ablehnen: die Artikel zurück auf Lager, sofern kein anderes offenes Angebot sie führt.
+      releaseOfferProducts(oid, now);
       trackStatusChange('offers', oid, 'sent/viewed/draft', 'expired');
       trackChange('offers', oid, 'update', {});   // LAN-Sync (Gruppe 1): Expiry-Status syncen (audit-only zuvor)
       eventBus.emit('offer.expired', 'offer', oid, { auto: true });

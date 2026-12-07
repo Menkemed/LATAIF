@@ -761,6 +761,77 @@ marker('CENTRAL_UI_R6E_OFFER_CLIENT_NO_LOCAL_DB_PROVED');
 }
 marker('CENTRAL_UI_R6E_OFFER_UI_WIRED_PROVED');
 
+// ══ §8 — v0.8.128: derselbe Artikel in mehreren Angeboten ═══════════════════
+console.log('§8 mehrere Angebote je Artikel');
+{
+  const offered = await import('../../src/core/offers/offered-status.ts');
+  const db = freshDb();
+  const einAngebot = (kunde: string, pid = 'p1') => ({ customerId: kunde, lines: [{ productId: pid, unitPrice: 1500 }] });
+  // Zwei Kunden, derselbe Artikel — am Primary und fern (PC2) über DIESELBE Hausfolge.
+  const A = await mkOffer(einAngebot('c1'));
+  const fernB = await fern(() => cmd.runOfferCreate(deps(db), identity(nextId(), 'offers.create', 'branch-main', 'user-pc2'), einAngebot('c3')));
+  const B = { id: String(fernB.value.offerId ?? '') };
+  ok(fernB.kind === 'ok' && !!B.id && statusOf(db, 'p1') === 'offered', `§8 zweites Angebot (PC2) für denselben Artikel erlaubt (${fernB.code || 'ok'})`);
+  ok(rules.isOfferableStock('in_stock') && rules.isOfferableStock('offered')
+    && ['sold', 'reserved', 'with_agent', 'in_repair', 'consignment', 'consignment_reserved'].every((s) => !rules.isOfferableStock(s)),
+  '§8 anbietbar: auf Lager oder schon angeboten — verkauft/reserviert/beim Agenten usw. bleiben ausgeschlossen');
+  ok(n(db, "SELECT qty_remaining FROM stock_lots WHERE id = 'L1'") === 1, '§8 Angebote reservieren/verringern keinen Bestand (Los unverändert)');
+
+  // Doppelter Artikel IN einem Angebot: Kern lehnt ab, ohne Teiländerung — Primary, PC2, Bearbeiten.
+  const vorher = S([n(db, 'SELECT COUNT(*) FROM offers'), n(db, 'SELECT COUNT(*) FROM offer_lines'), seqOf(db, 'offer')]);
+  const dP = await primary(() => actions.createOfferOnPrimary(rules.offerCreateInput({ customerId: 'c1', lines: [{ productId: 'p3', unitPrice: 1 }, { productId: 'p3', unitPrice: 2 }] })));
+  const dC = await fern(() => cmd.runOfferCreate(deps(db), identity(nextId(), 'offers.create'), { customerId: 'c1', lines: [{ productId: 'p3', unitPrice: 1 }, { productId: 'p3', unitPrice: 2 }] }));
+  ok(!dP.ok && dP.code === rules.OFFER_DUPLICATE_PRODUCT && dC.kind !== 'ok' && dC.code === rules.OFFER_DUPLICATE_PRODUCT, `§8 doppelter Artikel abgelehnt (Primary ${dP.ok ? 'ok' : dP.code}, PC2 ${dC.code})`);
+  const lineA = String(one(db, 'SELECT id FROM offer_lines WHERE offer_id = ?', [A.id]));
+  const dU = await fern(() => cmd.runOfferUpdate(deps(db), identity(nextId(), 'offers.update'), {
+    offerId: A.id, expectedRevision: rev(db, A.id), lines: [{ id: lineA, productId: 'p1', unitPrice: 1500 }, { productId: 'p1', unitPrice: 9 }],
+  }));
+  ok(dU.kind !== 'ok' && dU.code === rules.OFFER_DUPLICATE_PRODUCT, `§8 Bearbeiten: derselbe Artikel ein zweites Mal abgelehnt (${dU.code})`);
+  ok(S([n(db, 'SELECT COUNT(*) FROM offers'), n(db, 'SELECT COUNT(*) FROM offer_lines'), seqOf(db, 'offer')]) === vorher, '§8 bei Ablehnung keine Teiländerung, keine Nummer verbraucht');
+
+  // Ablehnen bei weiterem offenem Angebot: Artikel bleibt „offered".
+  await toStatus(db, A.id, 'sent', 'rejected');
+  ok(statusOf(db, 'p1') === 'offered', `§8 Ablehnen von A bei offenem B: Artikel bleibt offered (${statusOf(db, 'p1')})`);
+  // Entfernen der Zeile in einem Entwurf bei weiterem offenem Angebot: bleibt „offered".
+  const C = await mkOffer(einAngebot('c1'));
+  await actions.updateOfferOnPrimary(rules.offerUpdateInput({ offerId: C.id, expectedRevision: rev(db, C.id), lines: [] }));
+  ok(statusOf(db, 'p1') === 'offered', '§8 Zeile aus Entwurf C entfernt, B noch offen: Artikel bleibt offered');
+
+  // Ablaufen: dieselbe Regel (daily-sweep ruft releaseOfferProducts).
+  const D = await mkOffer(einAngebot('c1', 'p3'));
+  const E = await mkOffer(einAngebot('c3', 'p3'));
+  db.run("UPDATE offers SET status = 'expired' WHERE id = ?", [D.id]); offered.releaseOfferProducts(D.id, NOW);
+  ok(statusOf(db, 'p3') === 'offered', '§8 Ablaufen von D bei offenem E: Artikel bleibt offered');
+  db.run("UPDATE offers SET status = 'expired' WHERE id = ?", [E.id]); offered.releaseOfferProducts(E.id, NOW);
+  ok(statusOf(db, 'p3') === 'in_stock', '§8 letztes Angebot abgelaufen: Artikel zurück auf Lager');
+  ok(/releaseOfferProducts\(oid, now\)/.test(codeOf(src('src/core/automation/daily-sweep.ts'))), '§8 daily-sweep gibt beim Ablaufen frei (dieselbe Regel)');
+
+  // Löschen (Primary-only, Store): dieselbe Regel.
+  const G = await mkOffer(einAngebot('c1', 'p3'));
+  const H = await mkOffer(einAngebot('c3', 'p3'));
+  useOfferStore.getState().deleteOffer(G.id);
+  ok(statusOf(db, 'p3') === 'offered' && n(db, 'SELECT COUNT(*) FROM offers WHERE id = ?', [G.id]) === 0, '§8 Löschen von G bei offenem H: Artikel bleibt offered');
+  useOfferStore.getState().deleteOffer(H.id);
+  ok(statusOf(db, 'p3') === 'in_stock', '§8 letztes Angebot gelöscht: Artikel zurück auf Lager');
+
+  // Umwandeln B (PC2) → Rechnung; ein drittes, angenommenes Angebot F darf danach NICHT doppelt verkaufen.
+  const F = await mkOffer(einAngebot('c1'));
+  await toStatus(db, B.id, 'sent', 'accepted');
+  await toStatus(db, F.id, 'sent', 'accepted');
+  const conv = await fern(() => cmd.runOfferConvert(deps(db), identity(nextId(), 'offers.convert_to_invoice', 'branch-main', 'user-pc2'), { offerId: B.id, expectedRevision: rev(db, B.id) }));
+  const nachB = statusOf(db, 'p1');
+  ok(conv.kind === 'ok' && n(db, "SELECT qty_remaining FROM stock_lots WHERE id = 'L1'") === 0 && !rules.isOfferableStock(nachB),
+    `§8 Umwandlung B (PC2): Rechnung, Los verbraucht, Artikel ${nachB} (nicht mehr anbietbar)`);
+  const inv0 = n(db, 'SELECT COUNT(*) FROM invoices');
+  const zweit = await primary(() => actions.convertOfferOnPrimary(rules.offerConvertInput({ offerId: F.id, expectedRevision: rev(db, F.id) })));
+  ok(!zweit.ok && zweit.code === rules.STOCK_UNAVAILABLE && n(db, 'SELECT COUNT(*) FROM invoices') === inv0,
+    `§8 zweites Angebot nach Verkauf: kein Doppelverkauf (${zweit.ok ? 'ok' : zweit.code})`);
+  await toStatus(db, F.id, 'rejected').catch(() => null);
+  ok(statusOf(db, 'p1') === nachB, `§8 Ablehnen nach Verkauf ändert den Artikel nicht (${statusOf(db, 'p1')})`);
+  ok(balanced(db), '§8 Hauptbuch ausgeglichen');
+}
+marker('V08128_OFFER_MULTI_OFFERS_PROVED');
+
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — r6e offer parity: ${PASS} passed, ${fails.length} failed`);
 if (fails.length > 0) { for (const f of fails) console.log('  - ' + f); process.exit(1); }
 console.log('CENTRAL_UI_R6E_OFFER_PROVED');
