@@ -14,6 +14,8 @@ import { databaseCopyOpener, getDatabase, replaceLiveDatabase, saveDatabaseDurab
 import { query, currentBranchId } from '@/core/db/helpers';
 import { getStockMediaOrchestrator } from '@/core/media/orchestrator';
 import { ProductMediaCutoverService } from '@/core/media/product-media-cutover';
+import { TauriMediaGateway } from '@/core/media/gateway';
+import { trackUpdate } from '@/core/sync/track';
 import { listRestoreSnapshots } from '@/core/lifecycle/restore-wiring';
 import { isTransactionActive } from '@/core/db/transaction-context';
 import { planLegacyMediaCutover, type LegacyMediaPlan, type LegacyMediaScope, type PlanRawDb } from './legacy-media-plan';
@@ -95,8 +97,13 @@ export async function runLegacyMediaMigrationLive(opts: RunMigrationOptions): Pr
     tenantId: scope.tenantId,
     branchId: scope.branchId,
     role: scope.role,
+    // ALTFOTO-UMSTELLUNG — ein schon fertiger Job einer früheren Größenklasse wird nur mit geprüfter Datei übernommen.
+    verifyStoredMedia: async (ref) => { await new TauriMediaGateway().readVerifiedMedia({ tenantScope: scope.tenantId, hash: ref.hash, extension: ref.extension }); },
     commitLegacyCleared: async (productId: string) => {
       getDatabase().run(`UPDATE products SET images = '[]' WHERE id = ?`, [productId]);
+      // Das Leeren wird wie jede Änderung erfasst (wie new-item-media.ts): ältere Abgleich-Zeilen dieses
+      // Artikels tragen das Foto noch, und ohne diese Zeile bliebe ihr Echo der letzte Stand.
+      trackUpdate('products', productId, { images: [] });
       await saveDatabaseDurably();
     },
   });

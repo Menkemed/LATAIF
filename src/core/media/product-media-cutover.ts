@@ -20,7 +20,7 @@
 // NEVER logs base64 or image bytes — aggregate counts only.
 // ════════════════════════════════════════════════════════════════════════════
 
-import type { FinalizeResult } from './coordinator.ts';
+import { readyJobResult, type FinalizeResult } from './coordinator.ts';
 import type { IngestAndFinalizeInput } from './orchestrator.ts';
 import { parseLegacyImages } from './product-media-resolver.ts';
 import { toIngestRequestId } from './ingest-request-id.ts';
@@ -103,9 +103,19 @@ export interface ProductMediaCutoverDeps {
   /** The canonical request hash for the input bytes. Defaults to a client
    *  mirror of the Rust `canonical_request_hash`. */
   computeRequestHash?: (bytes: Uint8Array, scope: string, profile?: MediaSizeProfile) => Promise<string>;
+  /**
+   * ALTFOTO-UMSTELLUNG — liest eine gespeicherte Datei des Bildspeichers und prüft ihre Prüfsumme
+   * (Rust `read_verified_media`); wirft, wenn sie fehlt oder nicht stimmt. Nur damit darf ein schon
+   * fertiger Umstellungs-Job einer FRÜHEREN Größenklasse übernommen werden. Ohne diesen Zugang gibt
+   * es diese Übernahme nicht (der Lauf bleibt wie bisher beim Konflikt stehen).
+   */
+  verifyStoredMedia?: (ref: { hash: string; extension: string }) => Promise<void>;
 }
 
 const DEFAULT_ROLE = 'stock_image';
+
+/** Jede Größenklasse, unter der ein Umstellungs-Job je angelegt worden sein kann (vor v0.8.111 immer `standard`). */
+const ALL_SIZE_PROFILES: readonly MediaSizeProfile[] = ['standard', 'main60', 'main30'];
 
 // ── service ─────────────────────────────────────────────────────────────────
 
@@ -195,6 +205,13 @@ export class ProductMediaCutoverService {
     for (let i = 0; i < decoded.length; i++) {
       const bytes = decoded[i].bytes;
       const requestHash = await this.hashOf(bytes, this.tenantId, sizeProfile);
+      const ingestRequestId = cutoverRequestId(this.tenantId, this.branchId, productId, this.role, i);
+      // ALTFOTO-UMSTELLUNG — dieser Platz wurde schon einmal fertig umgestellt, damals unter einer
+      // anderen Größenklasse (vor v0.8.111 immer `standard`). Dann gibt es keinen neuen Import: das
+      // fertige Ergebnis wird übernommen, wenn es nachweislich aus GENAU diesen Bytes entstand und
+      // seine Datei geprüft lesbar ist. Sonst bleibt es der Konflikt von bisher (s. unten).
+      const frueher = await this.historicCutoverSlot(productId, ingestRequestId, requestHash, bytes, i);
+      if (frueher) { expected.push(frueher); continue; }
       const input: IngestAndFinalizeInput = {
         tenantId: this.tenantId,
         branchId: this.branchId,
@@ -202,7 +219,7 @@ export class ProductMediaCutoverService {
         entityId: productId,
         scopeKind: 'branch',
         role: this.role,
-        ingestRequestId: cutoverRequestId(this.tenantId, this.branchId, productId, this.role, i),
+        ingestRequestId,
         requestHash,
         isPrimary: i === 0,
         sortOrder: i,
@@ -458,6 +475,83 @@ export class ProductMediaCutoverService {
    * JOIN is the tenant binding and is not optional (a foreign scope reads
    * `undefined`, never another tenant's column).
    */
+  /**
+   * ALTFOTO-UMSTELLUNG — das fertige Ergebnis eines früheren Umstellungs-Jobs für DIESEN Platz, wenn
+   * und nur wenn alles davon belegt ist:
+   *   • derselbe feste Auftragsschlüssel (Artikel, Rolle, Platz) und der Job ist `ready`;
+   *   • sein Anfrage-Hash weicht vom heutigen ab, ist aber genau der Hash dieser Bytes unter einer
+   *     ANDEREN bekannten Größenklasse — der Hash bindet die SHA-256 der Original-Bytes, also ist das
+   *     derselbe Bildinhalt, nicht nur ein ähnlicher;
+   *   • das eingefrorene Ergebnis gehört zu genau diesem Platz (Reihenfolge, Hauptbild) und
+   *     zu diesem Auftrag;
+   *   • Haupt- und Vorschaudatei (die AKTUELLE Generation derselben Ablagen) sind im Bildspeicher vorhanden
+   *     und prüfsummenrichtig.
+   * Fehlt irgendetwas davon → null, und der normale Weg läuft (ein echter Konflikt bleibt gesperrt).
+   * Ob die Verknüpfung noch aktiv und exakt ist, prüft danach `assertExactManifest` wie immer.
+   */
+  private async historicCutoverSlot(
+    productId: string, ingestRequestId: string, requestHash: string, bytes: Uint8Array, slot: number,
+  ): Promise<FinalizeResult | null> {
+    if (!this.deps.verifyStoredMedia) return null;
+    let row: Record<string, unknown> | null = null;
+    try {
+      row = firstRow(
+        this.deps.dbProvider(),
+        `SELECT state, request_hash, result_json, requested_entity_id, requested_role
+           FROM media_ingest_jobs WHERE tenant_id = $t AND ingest_request_id = $r`,
+        { $t: this.tenantId, $r: ingestRequestId },
+      );
+    } catch { return null; }
+    if (!row || row.request_hash === requestHash) return null; // kein Job, oder der normale Weg passt
+    if (String(row.requested_entity_id) !== productId || String(row.requested_role) !== this.role) return null;
+    const done = readyJobResult(row);
+    if (!done || done.ingestRequestId !== ingestRequestId || done.requestHash !== row.request_hash) return null;
+    const li = done.linkIntent;
+    if (!li || li.sortOrder !== slot || li.isPrimary !== (slot === 0)) return null;
+    let sameBytes = false;
+    for (const p of ALL_SIZE_PROFILES) {
+      if ((await this.hashOf(bytes, this.tenantId, p)) === row.request_hash) { sameBytes = true; break; }
+    }
+    if (!sameBytes) return null;
+    // Das Bild heute: die AKTUELLE Generation derselben Haupt- und Vorschau-Ablage, die dieser Job angelegt hat.
+    // Eine spätere Neuverdichtung (Bildspeicher-Wartung: neue Generation desselben Blobs, alte Datei entfernt)
+    // ändert die Datei, nicht die Identität — die Galerie zeigt diese Generation, also wird sie geprüft.
+    const db = this.deps.dbProvider();
+    let owner: Record<string, unknown> | null = null;
+    try {
+      owner = firstRow(db, `SELECT master_blob_id FROM media_objects WHERE tenant_id = $t AND media_id = $m AND deleted_at IS NULL`,
+        { $t: this.tenantId, $m: done.mediaId });
+    } catch { return null; }
+    if (!owner || String(owner.master_blob_id) !== done.mainBlobId) return null;
+    const main = this.currentGeneration(db, done.mainBlobId);
+    const thumb = this.currentGeneration(db, done.thumbnailBlobId);
+    if (!main || !thumb) return null;
+    try {
+      await this.deps.verifyStoredMedia({ hash: main.hash, extension: main.extension });
+      await this.deps.verifyStoredMedia({ hash: thumb.hash, extension: thumb.extension });
+    } catch { return null; }
+    return { ...done, main: { ...done.main, ...main }, thumbnail: { ...done.thumbnail, ...thumb } };
+  }
+
+  /** Die verfügbare aktuelle Generation einer Ablage (Hash, Endung, Typ, Größe) — oder null. Nur lesen. */
+  private currentGeneration(db: RawDb, blobId: string): { hash: string; extension: string; mime_type: string; byte_size: number } | null {
+    let r: Record<string, unknown> | null = null;
+    try {
+      r = firstRow(
+        db,
+        `SELECT g.stored_blob_hash AS h, g.extension AS e, g.mime_type AS m, g.byte_size AS b
+           FROM media_blobs bl
+           JOIN media_blob_generations g
+             ON g.tenant_id = bl.tenant_id AND g.blob_id = bl.blob_id AND g.generation_no = bl.current_generation_no
+            AND g.gen_status = 'available' AND g.deleted_at IS NULL
+          WHERE bl.tenant_id = $t AND bl.blob_id = $b AND bl.deleted_at IS NULL AND bl.blob_status = 'present'`,
+        { $t: this.tenantId, $b: blobId },
+      );
+    } catch { return null; }
+    if (!r || typeof r.h !== 'string' || !r.h) return null;
+    return { hash: String(r.h), extension: String(r.e), mime_type: String(r.m), byte_size: Number(r.b) };
+  }
+
   /** BILDSPEICHER — die Größenklasse des Artikels aus SEINER Kategorie (size-profile.ts ist die eine Regel). */
   private sizeProfileOf(db: RawDb, productId: string): MediaSizeProfile {
     // Ohne lesbare Kategorie gilt die sichere größere Klasse (60 KB) — dieselbe Regel wie „Unknown Category".

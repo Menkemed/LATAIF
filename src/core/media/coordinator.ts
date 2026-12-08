@@ -2716,6 +2716,14 @@ function parseCachedResult(raw: unknown): FinalizeResult | null {
   return view.kind === 'result' ? view.result : null;
 }
 
+/** ALTFOTO-UMSTELLUNG — nur lesend: das eingefrorene Ergebnis eines FERTIGEN Aufnahme-Jobs, sonst
+ *  null (nicht `ready`, kein Ergebnis, beschädigte Zelle — eine beschädigte Zelle ist nie „brauchbar").
+ *  Für die Erkennung einer früheren Größenklasse im Cutover; schreibt nichts. */
+export function readyJobResult(row: { state?: unknown; result_json?: unknown } | null | undefined): FinalizeResult | null {
+  if (!row || row.state !== 'ready') return null;
+  try { return parseCachedResult(row.result_json); } catch { return null; }
+}
+
 /** The frozen pre-publication intent, or null when the cell holds a result/
  *  edit-plan/nothing. Throws on a damaged cell. */
 function parseCachedIntent(raw: unknown): PendingIntentPayload | null {

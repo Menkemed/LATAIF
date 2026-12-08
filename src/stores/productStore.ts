@@ -190,7 +190,10 @@ export async function cutoverLegacyGallery(
   const cutover = new ProductMediaCutoverService({
     dbProvider: cutoverDb,
     orchestrator: orchestrator ?? await getStockMediaOrchestrator(),
-    commitLegacyCleared: async (pid: string) => { getDatabase().run(`UPDATE products SET images = '[]' WHERE id = ?`, [pid]); await durableCheckpoint(); },
+    // ALTFOTO-UMSTELLUNG — das Leeren wird erfasst (Echo-Schutz wie new-item-media.ts); ein fertiger Job einer
+    // früheren Größenklasse wird nur mit geprüfter Datei übernommen.
+    commitLegacyCleared: async (pid: string) => { getDatabase().run(`UPDATE products SET images = '[]' WHERE id = ?`, [pid]); trackUpdate('products', pid, { images: [] }); await durableCheckpoint(); },
+    verifyStoredMedia: async (ref) => { await new TauriMediaGateway().readVerifiedMedia({ tenantScope: scope.tenantId, hash: ref.hash, extension: ref.extension }); },
     tenantId: scope.tenantId, branchId: scope.branchId, role: scope.role ?? 'stock_image',
   });
   return cutover.ensureProductMediaCutover(productId);

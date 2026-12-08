@@ -91,6 +91,11 @@ export interface MediaGovernance {
   exists(table: string, recordId: string): boolean;
   /** Wird die Datei dieses Belegs vom Medienkern geführt (jemals eine Verknüpfung, aktiv oder stillgelegt)? */
   documentIsMedia(recordId: string): boolean;
+  /**
+   * ALTFOTO-ECHO — wird die Galerie dieses Artikels vom Medienkern geführt (jemals eine Bild-
+   * Verknüpfung, aktiv oder stillgelegt)? Optional: ohne Antwort gilt der bisherige Artikel-Vertrag.
+   */
+  productIsMedia?(recordId: string): boolean;
 }
 
 /** Der gespeicherte Wert einer Spalte dieser Zeile (für `keep`); `undefined`/`null`, wenn es keine Zeile gibt. */
@@ -258,6 +263,24 @@ function legacyNichtUebernehmen(
     return { touched: true, ignored: abweichend ? 1 : 0 };
   }
 
+  // ALTFOTO-ECHO — ein Artikel, dessen Altspalte am Primary schon LEER ist und dessen Galerie vom
+  // Medienkern geführt wird, ist umgestellt. Ein hereinkommendes Altbild für ihn ist nie eine neue
+  // Aufnahme (die aktuelle Anwendung schreibt neue Fotos nur noch in den Bildspeicher), sondern ein
+  // älterer Stand derselben Zeile — typisch das eigene Echo des Primary, das der Abgleich zurückbringt,
+  // oder eine verspätete Zeile eines anderen Rechners. Es würde das schon übernommene Foto wieder
+  // einbetten. Also bleibt die Spalte des Primary; jedes andere Feld der Änderung wird übernommen.
+  // Ein Artikel, der noch Altbilder trägt, oder ein neuer Artikel behält den bisherigen Vertrag.
+  if (table === 'products') {
+    if (!hat(data, 'images') || !g.productIsMedia || !g.exists(table, change.record_id)) return { touched: false, ignored: 0 };
+    const vorher = readList(stored(table, change.record_id, 'images'));
+    if (!vorher || vorher.list.length > 0) return { touched: false, ignored: 0 };
+    const kommt = readList(data.images);
+    if (kommt && kommt.list.length === 0) return { touched: false, ignored: 0 };
+    if (!g.productIsMedia(change.record_id)) return { touched: false, ignored: 0 };
+    delete data.images;
+    return { touched: true, ignored: 1 };
+  }
+
   const col = MEDIA_GOVERNED_LEGACY_COLUMNS[table];
   if (!col || !hat(data, col)) return { touched: false, ignored: 0 };
   // Ein NEUER Datensatz eines alten Rechners: nichts, was wiederbelebt werden könnte.
@@ -293,7 +316,7 @@ interface ExecDb {
  * Tabellennamen kommen nur aus der festen Liste oben, nie aus der abgeholten Änderung.
  */
 export function syncMediaGovernance(db: ExecDb): MediaGovernance {
-  const erlaubt = new Set([...Object.keys(MEDIA_GOVERNED_LEGACY_COLUMNS), MEDIA_GOVERNED_DOCUMENT_COLUMN.table]);
+  const erlaubt = new Set([...Object.keys(MEDIA_GOVERNED_LEGACY_COLUMNS), MEDIA_GOVERNED_DOCUMENT_COLUMN.table, 'products']);
   return {
     exists(table, recordId) {
       if (!erlaubt.has(table)) return false;
@@ -308,6 +331,17 @@ export function syncMediaGovernance(db: ExecDb): MediaGovernance {
         )[0]?.values?.length ?? 0) > 0;
       } catch {
         return false; // kein Medienkern in dieser Datenbank — dann gibt es auch keine Medien-Belege
+      }
+    },
+    productIsMedia(recordId) {
+      try {
+        // Jemals eine Bild-Verknüpfung — aktiv ODER stillgelegt („alle Fotos entfernt" bleibt leer).
+        return (db.exec(
+          "SELECT 1 FROM media_links WHERE entity_type = 'product' AND entity_id = ? LIMIT 1",
+          [recordId],
+        )[0]?.values?.length ?? 0) > 0;
+      } catch {
+        return false; // kein Medienkern in dieser Datenbank — dann bleibt der bisherige Vertrag
       }
     },
   };
