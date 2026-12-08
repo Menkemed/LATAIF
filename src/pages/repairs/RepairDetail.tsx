@@ -271,6 +271,8 @@ export function RepairDetail() {
     if (w.remote && !rev) { alert(fehlertext(nichtAmClient(was + ' (no revision loaded)'))); return null; }
     return rev ?? 0;
   }
+  // v0.8.129 — Cancel beim Bearbeiten lädt die gespeicherten Fotos neu: ein Zuschnitt/Ersetzen ohne Save verschwindet.
+  const [fotoStand, setFotoStand] = useState(0);
   // Die Bytes holt die Maske ueber den geprueften Weg — und gibt sie beim Verlassen wieder frei.
   useEffect(() => {
     if (!id) return;
@@ -287,7 +289,7 @@ export function RepairDetail() {
       .catch((e) => { if (lebt) setFotoFehler(`The photos could not be loaded (${String((e as Error).message)}).`); });
     return () => { lebt = false; revokeRepairPhotos(geladen); setFotos([]); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, repair?.revision]);
+  }, [id, repair?.revision, fotoStand]);
 
   const customer = useMemo(() => repair ? customers.find(c => c.id === repair.customerId) : null, [repair, customers]);
   const product = useMemo(() => repair?.productId ? products.find(p => p.id === repair.productId) : null, [repair, products]);
@@ -758,7 +760,7 @@ export function RepairDetail() {
           <div className="flex gap-2">
             {editing ? (
               <>
-                <Button variant="ghost" onClick={() => { setEditing(false); setForm({ ...repair }); }}>Cancel</Button>
+                <Button variant="ghost" onClick={() => { setEditing(false); setForm({ ...repair }); setFotoStand((n) => n + 1); }}>Cancel</Button>
                 <Button
                   variant="primary"
                   onClick={handleSave}
@@ -843,6 +845,7 @@ export function RepairDetail() {
                       setForm({ ...form, images: sichtbar.map((u) => zuModell.get(u) ?? u) });
                     }}
                     maxImages={REPAIR_MAX_PHOTOS}
+                    crop
                   />
                 </div>
               ) : fotos.length > 0 ? (

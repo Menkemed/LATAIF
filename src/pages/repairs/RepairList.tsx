@@ -1360,6 +1360,7 @@ export function RepairList() {
               images={form.images || []}
               onChange={imgs => setForm({ ...form, images: imgs })}
               maxImages={REPAIR_MAX_PHOTOS}
+              crop
             />
           </div>
 
