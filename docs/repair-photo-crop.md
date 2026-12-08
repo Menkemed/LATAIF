@@ -2,7 +2,7 @@
 
 Owner-Entscheidung 08.12.2026, Muster mit echtem Reparaturfoto freigegeben.
 
-**Status: technisch abgeschlossen** (Owner-Freigabe 08.12.2026, Stand `6b1f8288`: E2E 65/65, TS-Gate und `git diff --check` grün). Vorgemerkt für v0.8.129, noch nicht released.
+**Status: technisch abgeschlossen** (Owner-Freigabe 08.12.2026, Stand `6b1f8288`: E2E 65/65, TS-Gate und `git diff --check` grün). Enthalten in **v0.8.129** (Release Notes `RELEASE_NOTES_v0.8.129.md`).
 
 ## Regel
 - **Wo:** nur New Repair und Edit Repair. Alle anderen Foto-Felder bleiben unverändert (`ImageUpload` ohne `crop`).
