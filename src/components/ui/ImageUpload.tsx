@@ -34,14 +34,14 @@ export function ImageUpload({ images, onChange, maxImages = 6, disabled = false,
     try {
       const r = await askCrop(url);
       if (r.kind === 'cancel') return null;
-      return captureImage(r.kind === 'crop' ? new File([r.blob], 'crop.jpg', { type: 'image/jpeg' }) : file);
+      return captureImage(r.kind === 'crop' ? new File([r.blob], 'crop.png', { type: r.blob.type }) : file);
     } finally { if (!src) URL.revokeObjectURL(url); }
   }
   // Bestehendes Foto nachträglich zuschneiden: ersetzt den Platz nur bei „Apply“; Abbrechen/Ohne Zuschnitt ändern nichts.
   async function cropExisting(index: number) {
     const r = await askCrop(images[index]);
     if (r.kind !== 'crop') return;
-    try { replaceImage(index, await captureImage(new File([r.blob], 'crop.jpg', { type: 'image/jpeg' }))); setSkipped(0); } catch { setSkipped(1); }
+    try { replaceImage(index, await captureImage(new File([r.blob], 'crop.png', { type: r.blob.type }))); setSkipped(0); } catch { setSkipped(1); }
   }
 
   // POST-PARITY R7B PP-12 — das Aufnahmeprofil steht an EINER Stelle (`capture-profile.ts`). Eine
@@ -162,14 +162,17 @@ export function ImageUpload({ images, onChange, maxImages = 6, disabled = false,
           </div>
         )}
       </div>
-      <CameraCapture open={camera !== null} onClose={() => setCamera(null)}
+      <CameraCapture open={camera !== null} onClose={() => setCamera(null)} fullResolution={crop}
         onCapture={(shot) => {
           const at = camera?.at ?? null;
           void (async () => {
             let url: string | null = shot;
             if (crop) {
               const r = await askCrop(shot);
-              url = r.kind === 'cancel' ? null : r.kind === 'crop' ? await captureImage(new File([r.blob], 'crop.jpg', { type: 'image/jpeg' })) : shot;
+              // Mit Zuschnitt kommt das Kamerabild in voller Auflösung: erst zuschneiden, dann normalisieren —
+              // auch „Without cropping“ geht durch den Normalisierer.
+              url = r.kind === 'cancel' ? null
+                : await captureImage(r.kind === 'crop' ? new File([r.blob], 'crop.png', { type: r.blob.type }) : new File([await (await fetch(shot)).blob()], 'camera.jpg', { type: 'image/jpeg' }));
             }
             if (!url) return;
             if (at !== null) replaceImage(at, url);

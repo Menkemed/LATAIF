@@ -23,9 +23,12 @@ export interface CameraCaptureProps {
   /** Das aufgenommene, normalisierte Foto als Daten-URL. */
   onCapture: (dataUrl: string) => void;
   title?: string;
+  /** v0.8.129 (Repairs-Zuschnitt): das Kamerabild in VOLLER Auflösung liefern, noch nicht normalisiert —
+   *  der Aufrufer schneidet erst zu und normalisiert danach selbst (`captureImage`). Standard aus. */
+  fullResolution?: boolean;
 }
 
-export function CameraCapture({ open, onClose, onCapture, title = 'Take photo' }: CameraCaptureProps) {
+export function CameraCapture({ open, onClose, onCapture, title = 'Take photo', fullResolution = false }: CameraCaptureProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [error, setError] = useState('');
@@ -71,7 +74,9 @@ export function CameraCapture({ open, onClose, onCapture, title = 'Take photo' }
       canvas.getContext('2d')?.drawImage(v, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
       if (!blob) throw new Error('no image');
-      const dataUrl = await captureImage(new File([blob], 'camera.jpg', { type: 'image/jpeg' }));
+      const dataUrl = fullResolution
+        ? await new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('no image')); r.readAsDataURL(blob); })
+        : await captureImage(new File([blob], 'camera.jpg', { type: 'image/jpeg' }));
       onCapture(dataUrl);
       onClose();
     } catch (e) {

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { CAPTURE_MAX_DIM } from '@/core/media/capture-profile';
 
 // v0.8.129 — Zuschnitt vor dem Speichern (Owner 08.12., vorerst nur Repairs New/Edit).
 // Gespeichert wird NUR der bestätigte Ausschnitt; er läuft danach durch denselben Normalisierer wie jedes Foto
@@ -9,13 +10,15 @@ export type CropResult = { kind: 'crop'; blob: Blob } | { kind: 'original' } | {
 
 type Format = 'square' | 'portrait' | 'free';
 const FORMATS: Array<{ id: Format; label: string }> = [
-  { id: 'square', label: 'Square' }, { id: 'portrait', label: 'Portrait 3:4' }, { id: 'free', label: 'Free (whole photo)' },
+  { id: 'square', label: 'Square' }, { id: 'portrait', label: 'Portrait 3:4' }, { id: 'free', label: 'Original ratio' },
 ];
 const STAGE_H = 420;
 const PAD = 24;
 const MAX_ZOOM = 5;
-// Ausgabe groß genug, dass der Normalisierer danach wie bei jedem Foto verkleinert.
-const MAX_OUT = 2400;
+// Ausgabe direkt in der Zielgröße des Aufnahmeprofils (längste Seite ≤ 800 px) und VERLUSTFREI (PNG): die einzige
+// Komprimierung bleibt die bestehende — `captureImage` (JPEG) am Rechner, danach das Größenprofil (`size-profile.ts`,
+// Hauptbild 60/30 KB, Vorschau 10 KB) beim Speichern. Kein zusätzliches Zwischen-JPEG.
+const MAX_OUT = CAPTURE_MAX_DIM;
 
 export function CropDialog({ src, onDone }: { src: string; onDone: (r: CropResult) => void }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -26,7 +29,6 @@ export function CropDialog({ src, onDone }: { src: string; onDone: (r: CropResul
   const [zoom, setZoom] = useState(1);
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const [preview, setPreview] = useState('');
-  const [previewSize, setPreviewSize] = useState('');
   const drag = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
 
   useLayoutEffect(() => { setStageW(stageRef.current?.clientWidth ?? 0); }, []);
@@ -39,7 +41,7 @@ export function CropDialog({ src, onDone }: { src: string; onDone: (r: CropResul
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  // Rahmen: so groß wie möglich im Format; „Frei" = Seitenverhältnis des Fotos (ganzes Bild).
+  // Rahmen: so groß wie möglich im Format; „Original ratio" = Seitenverhältnis des Fotos (bei 100 % das ganze Bild).
   const frame = (() => {
     if (!nat || !stageW) return { x: 0, y: 0, w: 0, h: 0 };
     const ar = format === 'square' ? 1 : format === 'portrait' ? 3 / 4 : nat.w / nat.h;
@@ -112,7 +114,6 @@ export function CropDialog({ src, onDone }: { src: string; onDone: (r: CropResul
       const c = cropCanvas();
       if (!c) return;
       setPreview(c.toDataURL('image/jpeg', 0.85));
-      setPreviewSize(`${c.width} × ${c.height} px`);
     }, 80);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -121,7 +122,7 @@ export function CropDialog({ src, onDone }: { src: string; onDone: (r: CropResul
   const confirm = () => {
     const c = cropCanvas();
     if (!c) return;
-    c.toBlob((b) => { if (b) onDone({ kind: 'crop', blob: b }); }, 'image/jpeg', 0.92);
+    c.toBlob((b) => { if (b) onDone({ kind: 'crop', blob: b }); }, 'image/png');
   };
 
   const p = clamp(pos, scale);
@@ -184,7 +185,6 @@ export function CropDialog({ src, onDone }: { src: string; onDone: (r: CropResul
           <div style={{ width: 220, height: 220, background: '#F2F7FA', border: '1px solid #E5E9EE', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
             {preview && <img src={preview} alt="" data-crop-preview style={{ maxWidth: '100%', maxHeight: '100%' }} />}
           </div>
-          <p style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }} data-crop-preview-size>{previewSize}</p>
         </div>
       </div>
     </div>,
