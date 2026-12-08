@@ -2,6 +2,8 @@
 
 Owner-Entscheidung 08.12.2026, Muster mit echtem Reparaturfoto freigegeben.
 
+**Status: technisch abgeschlossen** (Owner-Freigabe 08.12.2026, Stand `6b1f8288`: E2E 65/65, TS-Gate und `git diff --check` grün). Vorgemerkt für v0.8.129, noch nicht released.
+
 ## Regel
 - **Wo:** nur New Repair und Edit Repair. Alle anderen Foto-Felder bleiben unverändert (`ImageUpload` ohne `crop`).
 - **Wann:** Für jedes neu gewählte Foto (Datei, Ziehen und Ablegen, Kamera) öffnet sich vor dem Übernehmen „Crop photo“. An jedem vorhandenen Foto gibt es zusätzlich den Knopf „Crop photo“.
@@ -38,7 +40,7 @@ Ohne echte Webcam geprüft: Das E2E ersetzt `getUserMedia` durch einen Test-Vide
 - Zuschnitt beziehungsweise „Without cropping“;
 - `captureImage`, danach das Größenprofil beim Speichern.
 
-Nicht geprüft sind eine reale Webcam, ihre Freigabe in Windows/WebView2 und ihre Bildgröße.
+Eine Prüfung mit realer Webcam entfällt ausdrücklich (Owner 08.12.): Im Betrieb wird keine Webcam benutzt. Die bestehende Kamerafunktion bleibt unverändert.
 
 ## Prüfung
 `node test/e2e/repair-photo-crop.e2e.mjs` (nach dem E2E-Build von Primary und Client) prüft Primary und PC2 mit echter Maus und Tastatur:
@@ -55,4 +57,5 @@ Lauf am 08.12. (Stand der finalen Korrekturen): 65/0. Dazu gehören:
   - ohne Kategorie: Hauptbild bis 10 369 B, Vorschau bis 4 691 B;
   - Schmuck: ein Kamerafoto mit 32 334 B vor dem Speichern wurde zu 22 863 B / Vorschau 9 474 B, das Primary-Kamerafoto zu 29 160 B / 6 744 B.
 
-Beobachtung beim Testen: Reines Zufallsrauschen lässt sich nicht auf 30 000 B bringen; der Normalisierer lehnt es ab (`ImageDetailInsufficient`, bestehende Regel). PC2 zeigt das als „No answer from the primary (BRIDGE_COMMAND_FAILED)“. Echte Fotos sind davon nicht betroffen. Die Meldung ist ungenau, das gilt aber schon bisher und ist hier nicht geändert.
+## Separates Finding (kein Release-Blocker, nicht Teil dieser Änderung)
+Beim Testen beobachtet: Reines Zufallsrauschen lässt sich nicht auf 30 000 B bringen; der Normalisierer lehnt es ab (`ImageDetailInsufficient`, bestehende Regel). PC2 zeigt das als „No answer from the primary (BRIDGE_COMMAND_FAILED)“. Echte Fotos sind davon nicht betroffen. Die Meldung ist ungenau, das gilt aber schon bisher und ist hier nicht geändert.
