@@ -183,5 +183,53 @@ ok(/Sie erlaubt außerdem einen Schreibweg, der die Fassung ausdrücklich\s*--\s
   ok(pruefung && live === 2, 'S7 BEFUND nach dem Echo steht die Fassung wieder auf 2: ein PC2-Speichern mit „gesehen 2" besteht `assertRevision`, obwohl 333 dazwischen lag');
 }
 
+// ══ B2.1 Revisionsvertrag — Vorprüfung am echten Code (Grundlage der Architekturentscheidung) ══════════════════
+// RV1 Wer vergibt die Fassung? Jede Datenbank selbst (Trigger). Zwei Datenbanken mit Datenbestand (Primary +
+// Alt-PC2) zählen unabhängig: zwei VERSCHIEDENE Änderungen bekommen dieselbe Fassung.
+{
+  const primary = neueDb(), pc2 = neueDb(); const o1: Change[] = [], o2: Change[] = [];
+  for (const db of [primary, pc2]) db.run(`INSERT INTO customers (id, branch_id, first_name, phone, revision, updated_at) VALUES ('c1','b','Ali','111',1,'T0')`);
+  lokal(primary, 'customers', 'c1', { phone: '222' }, o1);
+  lokal(pc2, 'customers', 'c1', { first_name: 'Sara' }, o2);
+  const a = JSON.parse(o1[0].data), b = JSON.parse(o2[0].data);
+  ok(a.revision === 2 && b.revision === 2 && a.phone !== b.phone,
+    'RV1 BEFUND die Fassung vergibt jede Datenbank selbst: Primary und Alt-PC2 vergeben für verschiedene Änderungen dieselbe Fassung 2');
+  // PC2 zweimal, Primary einmal: PC2 hat die HÖHERE Fassung, obwohl die Primary-Änderung (Telefon) nie bei ihm war.
+  lokal(pc2, 'customers', 'c1', { notes: 'x' }, o2);
+  anwenden(primary, [o2[1]]);
+  ok(zeile(primary, 'customers', 'c1').phone === '111',
+    'RV1 BEFUND „höhere Fassung" beweist bei fremden Zählern nichts: Fassung 3 vom PC2 verdrängt die Primary-Änderung (Telefon 222 → 111)');
+}
+// RV2 Wie wirken die Trigger beim Anwenden? Gleiche Fassung + anderer Inhalt → der Trigger zählt HOCH (R+1);
+// kleinere Fassung → sie wird gesetzt (rückwärts, S1); größere → gesetzt.
+{
+  const db = neueDb(); const out: Change[] = [];
+  db.run(`INSERT INTO customers (id, branch_id, first_name, phone, revision, updated_at) VALUES ('c1','b','Ali','111',1,'T0')`);
+  lokal(db, 'customers', 'c1', { phone: '222' }, out);   // lokal Fassung 2
+  anwenden(db, [{ id: 9, table_name: 'customers', record_id: 'c1', action: 'update', data: JSON.stringify({ ...JSON.parse(out[0].data), phone: '999' }) }]);
+  const z = zeile(db, 'customers', 'c1');
+  ok(z.phone === '999' && z.revision === 3, `RV2 BEFUND gleiche Fassung, anderer Inhalt: überschrieben UND der Trigger erhöht auf 3 — der Stand weicht danach von jedem Log-Eintrag ab (${JSON.stringify([z.phone, z.revision])})`);
+}
+// RV3 Wie werden eigene enthaltene Änderungen erkannt? Nur über den Inhalt im eigenen Ausgangskorb (keine Herkunft,
+// keine Kennung im Log). Die Aufräumung löscht gesendete Zeilen nach 7 Tagen — danach ist der Beleg weg.
+{
+  const RET = src('src/core/storage/changelog-retention.ts');
+  ok(/DELETE FROM sync_changelog WHERE synced = 1 AND created_at < \? AND id <= \?/.test(RET) && /default 7 days/.test(RET)
+    && /\[c\.table_name, c\.record_id, c\.action, c\.data \?\? ''\]\.join\('\\u0000'\)/.test(src('src/core/sync/cursor-store.ts')),
+    'RV3 eigener Ursprung ist nur per Inhaltsgleichheit mit dem Ausgangskorb belegbar; gesendete Zeilen verschwinden nach 7 Tagen');
+}
+// RV4 Zusammengehörigkeit: ein Pull-Eintrag trägt keine Vorgangs- oder Gruppenkennung. Eine fachliche Handlung
+// (Rechnung + Zahlung + Buchung) besteht aus mehreren Einträgen in verschiedenen Tabellen — mit und ohne Fassung.
+{
+  const SC = /pub struct SyncChange \{([\s\S]*?)\}/.exec(src('src-tauri/src/sync/models.rs'))?.[1] ?? '';
+  const felder = [...SC.matchAll(/pub (\w+):/g)].map((m) => m[1]);
+  ok(felder.length > 0 && !felder.some((f) => /operation|group|batch|txn|revision|origin|device/.test(f)),
+    `RV4 BEFUND der Pull-Eintrag trägt nur ${felder.join(', ')} — keine Vorgangs-, Gruppen-, Herkunfts- oder Fassungskennung`);
+  const schema = JSON.parse(src('src/core/sync/sync-business-schema.json')) as { tables: Record<string, { allowed_fields: string[] }> };
+  const mit = (t: string) => schema.tables[t].allowed_fields.includes('revision');
+  ok(mit('invoices') && !mit('payments') && !mit('invoice_lines') && !schema.tables.ledger_entries.allowed_fields.includes('revision'),
+    'RV4 eine Zahlung berührt invoices (mit Fassung), payments, invoice_lines und ledger_entries (ohne) — eine Quarantäne NUR des Kopfes hinterließe Zahlung und Buchung ohne passende Rechnung');
+}
+
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B2 Sync-Integritäts-Audit: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) process.exit(1);

@@ -164,3 +164,40 @@ Prüfungen mit „BEFUND“ sind grün, **solange der Fehler besteht**. Der Fix 
 - Die Reproduktionen laufen auf dem echten Anwendepfad in einer isolierten DB, nicht als Zwei-App-Lauf. Die Erreichbarkeit im Gesamtablauf ist durch Code-Pins belegt (Limit 100, Wartepunkte, nicht exklusive lokale Schreibvorgänge, Pull ohne Herkunft) und durch den Produktionsvorfall der Altfoto-Umstellung (Ursache B). Ein Zwei-App-Lauf des Wettlaufs gehört zu Schritt 1.
 - Die 22 Tabellen ohne Fassung sind gezählt. Nicht jede ist einzeln auf ihre Schreibwege geprüft.
 - PC2 bleibt aus. Es gab keinen Produktionseingriff.
+
+## 5. B2.1: Vorprüfung des Revisionsvertrags, Architekturkonflikt (STOPP vor der Implementierung)
+
+Am Code bestätigt; Nachweise RV1–RV4 in `sync-integrity-audit.test.ts`, 28/0.
+
+| Frage | Befund |
+|---|---|
+| Wer vergibt die autoritative Fassung? | **Keiner zentral.** Jede Datenbank zählt selbst per Trigger. Der Server vergibt keine Fassung; `record_revision` bleibt leer. Für Änderungen des Primary an seiner eigenen DB ist der Zähler eine verlässliche Ordnung. Für Einträge anderer Datenbanken ist er es nicht. |
+| Können verschiedene Änderungen dieselbe Fassung bekommen? | **Ja** (RV1). Das passiert bei Primary + Alt-PC2 mit eigener DB und bei getrennten Zeitlinien nach dem Wiederherstellen einer Sicherung. Eine höhere fremde Fassung beweist nicht, dass sie die Primary-Änderung kennt (RV1: Fassung 3 vom PC2 verdrängt das Telefon des Primary). |
+| Wie wirken die Trigger beim Anwenden? | Der Anwendepfad setzt `revision` aus dem Schnappschuss. Bei kleinerer Fassung läuft sie rückwärts (S1). Bei gleicher Fassung mit anderem Inhalt **zählt der Trigger hoch** (RV2); danach weicht der Stand von jedem Log-Eintrag ab. Bei größerer Fassung wird sie übernommen. |
+| Wie werden eigene, enthaltene Änderungen erkannt? | Nur über Inhaltsgleichheit mit dem eigenen Ausgangskorb (`ownKey`). Der Log trägt keine Herkunft und keine Kennung (RV4). Gesendete Zeilen löscht die Aufräumung nach 7 Tagen; danach fehlt der Beleg (RV3). |
+| Wie werden ungesendete lokale Änderungen geschützt? | Heute gar nicht. Belegbar sind sie über `sync_changelog.synced IN (0,2)` desselben Datensatzes. |
+
+**Der Konflikt mit dem Transaktionsvertrag:**
+- Eine fachliche Handlung besteht aus mehreren Einträgen in Tabellen **mit** und **ohne** Fassung. Beispiel Zahlung: `invoices` hat eine Fassung, `payments`, `invoice_lines` und `ledger_entries` nicht.
+- Der Log trägt keine Vorgangs- oder Gruppenkennung (RV4). Push-Stapel sind auf 100 Einträge begrenzt, eine Handlung kann also auf zwei Stapel verteilt sein.
+- Eine Quarantäne **einzelner** veralteter fremder Einträge (Auftrag Punkt 3) ließe deshalb Zahlung und Buchung ohne passenden Rechnungskopf stehen. Das wäre eine inkonsistente Teilanwendung (Auftrag Punkt 4).
+- Die Gegenrichtung, eine „höhere“ fremde Fassung anzuwenden, ist ohne Basisfassung nicht beweisbar richtig (RV1).
+- Für fremde Einträge ist die geforderte Revisionsregel mit dem bestehenden Vertrag nicht sicher umsetzbar.
+
+**Was sicher umsetzbar ist (eigene Einträge, ohne Fassungsvergleich mit fremden Zählern):**
+
+**B2.1a: Eigene überholte Echos überspringen, für alle Tabellen.**
+- Regel: Der Eintrag ist inhaltsgleich mit einer Zeile o des eigenen Ausgangskorbs, **und** derselbe Datensatz hat dort eine spätere Zeile (id > o.id; gesendet, ungesendet oder `synced=2`, auch ein Löschen). Dann bleibt er ohne Wirkung und wird gezählt, aber nicht in die Quarantäne gelegt.
+- Ordnung: die Laufnummer der eigenen DB, also eine echte, eigene Ordnung, keine Uhrzeit und kein fremder Zähler.
+- Abgedeckt: F-B2-1 (a) Rückstand über 100, (b) Wettlauf, (c) `synced=2`; die eigene Wiederbelebung nach einem eigenen Löschen. Die Fassung läuft für eigene Echos nicht mehr rückwärts (F-B2-2 für den Primary).
+- Zusammengehörigkeit: Kopf und Zeilen einer eigenen Handlung werden gleich entschieden, weil jede Zeile einzeln ihren späteren eigenen Eintrag hat.
+- Recovery: Nach dem Wiederherstellen fehlen die späteren Zeilen im Ausgangskorb, der Eintrag wird angewendet (S6 bleibt grün).
+- Grenze: Nach 7 Tagen ist der Beleg weg, dann gilt das heutige Verhalten. Das betrifft nur Neuaufbau und Wiederholung nach langer Zeit.
+
+**Optionen für fremde Einträge:**
+
+1. **(empfohlen)** Für fremde Einträge bleibt das heutige Verhalten, bis Schritt 2 jedem Eintrag eine Vorgangskennung und eine Basisfassung gibt. Die Server-Spalten `operation_id` und `record_revision` gibt es schon. Danach werden ein Vorgang ganz angewendet oder ganz in die Quarantäne gelegt und echte Konflikte erkannt. Heute schreiben keine fremden Rechner (PC2 bleibt bis zum Update aus); das Restrisiko steht in der Release-Notiz.
+2. Quarantäne je Push-Stapel (gleiches `created_at`). Unvollständig, weil eine Handlung über die 100er-Grenze verteilt sein kann.
+3. Nach dem ersten fremden Konflikt alle weiteren fremden Einträge anhalten. Das ist konsistent, aber blockierend: ein Head-of-line-Stall, den die Quarantäne gerade abgeschafft hat.
+
+Entscheidung nötig: B2.1a umsetzen (ohne den Fremd-Teil von Punkt 3) und Option 1 für fremde Einträge?
