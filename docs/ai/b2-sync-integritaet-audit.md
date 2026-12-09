@@ -71,7 +71,7 @@ Prüfungen mit „BEFUND“ sind grün, **solange der Fehler besteht**. Der Fix 
 
 **Reproduktion:** S1 (Fassung 3 → 2), S7.
 
-### F-B2-3: Ein veralteter fremder Vollschnappschuss überschreibt alle neueren Felder (hoch, heute nur mit Alt-Rechnern)
+### F-B2-3: Ein veralteter fremder Vollschnappschuss überschreibt alle neueren Felder (hoch; **Korrektur B2.2:** seit v0.8.59 schreibt nur der Primary selbst in den Log, neu erreichbar nur über historische Einträge, s. 7.1)
 
 **Ursache:** Ein Rechner mit eigener Datenbank schiebt die **ganze** Zeile seines Stands. Sie gewinnt, auch für Felder, die er gar nicht geändert hat; die Fassung sinkt. Liefern zwei Alt-Geräte außer der Reihe, gewinnt der zuletzt geloggte Eintrag, nicht der neuere (S4).
 
@@ -293,3 +293,175 @@ Die Entscheidung, das Verbrauchen der Markierung, die Quarantäne und der Stand 
 - **Markierungen ohne Echo:** Beim Erstkontakt mit einem Server wird ein belegter eigener Anfang per Stand übersprungen (`reconstructed`), seine Markierungen bleiben stehen. Folge wie im ersten Punkt.
 - **Zweite Kopie eines doppelt geschobenen Eintrags** (Antwort verloren): unbelegt, wird wie bisher angewendet. Liegen beide Kopien im selben Pull-Fenster, ist das ohne sichtbare Wirkung.
 - **Neuere Arbeit nach dem Wiederherstellen gegen Einträge der verworfenen Zeitlinie:** Das verhält sich wie bisher (fremd-ähnlich); Teil von Schritt 2.
+
+## 7. B2.2: Änderungsidentität und Vorgangsgruppen (Architektur, kein Produktivcode)
+
+Basis `e007692c`. Der B2.1a-Schutz bleibt. Kein Finding wird hier als behoben markiert.
+
+Nachweise:
+- `test/b2-sync/transaction-grouping-audit.test.ts` (12/0): Ist-Vertrag und Messung der echten Hausvorgänge.
+- `scripts/maint/b2-prod-integritaet-audit.mjs`: read-only, nur auf Kopien.
+
+### 7.1 Ist-Vertrag (am Code bestätigt)
+
+| Baustein | Befund |
+|---|---|
+| Schreiber des Server-Logs | **Nur der eigene Prozess des Primary** (`legacy_sync_caller_is_self`, Selbst-Token `self-desktop`, seit v0.8.59). PC2 (auch 0.8.101) und Handy bekommen 403 `LEGACY_SYNC_DISABLED` und schreiben über Befehle in das Haus des Primary. Produktion: 7 812 Einträge von `self-desktop`, 5 historische von `user-owner` (25.08.). |
+| **Korrektur zu F-B2-3** | Ein veralteter *fremder* Vollschnappschuss kann heute **nicht** mehr neu in den Log kommen. Im Log sind nur die 5 historischen Einträge fremd. Erreichbar ist F-B2-3 nur noch beim erneuten Einspielen ab einem Stand vor dem 25.08. (Neuaufbau, sehr alte Sicherung). Abschnitt 2 und 5 („Alt-PC2 0.8.101“) sind damit überholt. |
+| Eindeutige Änderungskennung | **Fehlt.** Weder Push (`SyncPushChange`: table/record/action/data) noch Pull (`SyncChange`) tragen eine. Die Server-Spalte `operation_id` existiert (Migration v0011), ist ohne Eindeutigkeit und in Produktion zu 0 % befüllt. |
+| Herkunft, Datenbankidentität | Der Server kennt `user_id` (= `self-desktop`), nicht die Datenbank. Die Datenbank hat keine eigene Kennung. Bindungen bestehen über den Server-Fingerprint und die Install-ID (Server), nicht über die Business-DB. |
+| Laufnummer | Lokal `sync_changelog.id` (AUTOINCREMENT). Nach dem Wiederherstellen einer Sicherung läuft sie vom Sicherungsstand weiter, **kollidiert** also mit den Nummern der verworfenen Zeitlinie. Taugt deshalb nicht als Kennung auf dem Draht. |
+| Vorgangskennung | **Fehlt.** Lokal gibt es die äußerste Transaktion (`transaction-context`: `enterTransaction`/`commitLedgerTransaction`, Folgen beim Commit). Ledger-Buchungen tragen eine eigene `transaction_id` (nur Hauptbuch). |
+| Basisfassung | Fehlt auf dem Draht. Die Fassung steht nur im Schnappschuss (`data.revision`). Die Server-Spalte `record_revision` ist unbefüllt. |
+| Push-Bestätigung | Nur `{"synced": count}`. Der Client markiert blind die gesendeten Zeilen. Geht die Antwort verloren, wird erneut gesendet, und es entsteht eine **zweite Server-Zeile** (keine Idempotenz). |
+| Server-Atomik | Ein Push-Stapel wird in **einer** IMMEDIATE-Transaktion angelegt; die Einträge eines Stapels liegen zusammenhängend. |
+| Pull, Stand | `id > since ORDER BY id LIMIT 1000`. Der Stand ist an den Fingerprint gebunden und liegt in der Business-DB. Der Nachweis „eigener Anfang“ beim Erstkontakt ist **inhaltsbasiert** (`ownKey`). |
+| V2-Protokoll (`operation_protocol.rs`, `cas_engine`) | Inaktiv. Ein anderes Modell: Server-autoritative Fassung und CAS je Datensatz, `canonical_records`. Es passt nicht zum Modell „Primary ist Autorität, Server spiegelt“. Es wiederzuverwenden hieße, eine Parallelarchitektur zu aktivieren; **nicht** vorgeschlagen. |
+| B1-Operationsprotokoll (`src/core/operations`, `/api/operations`) | Clientseitig vorhanden, serverseitig **nicht geroutet**, also tot. Nicht wiederverwenden. |
+| Wer liest den Server-Log? | Der Primary selbst (Echos, Wiederherstellung) und der SKU-Fallback des Handy-Scanners (`product_by_sku` Schritt 2). Suche und Befehle lesen die Business-DB direkt. |
+
+### 7.2 Vorschlag: Identitätsvertrag (Erweiterung des bestehenden Legacy-Wegs, keine neue Architektur)
+
+1. **Änderungskennung `change_id`:**
+   - Erzeugt in `trackChange` als Zufalls-UUID (CSPRNG wie v0.8.32), gespeichert in der neuen lokalen Spalte `sync_changelog.change_id` (eindeutig, wo nicht NULL).
+   - Auf dem Draht steht sie im Push-Eintrag; der Server legt sie in der **vorhandenen** Spalte `operation_id` ab, `protocol_version = 3`. Der Pull liefert sie zurück.
+   - Sie ist zufällig, nicht aus der Laufnummer abgeleitet. Deshalb gibt es auch nach dem Wiederherstellen einer Sicherung keine Kollision, und gleicher Inhalt aus verschiedenen Vorgängen bleibt unterscheidbar (A→B→A).
+2. **Server-Idempotenz:**
+   - Neuer Teilindex `UNIQUE (tenant_id, operation_id) WHERE operation_id IS NOT NULL`. Das Anlegen läuft mit `ON CONFLICT DO NOTHING`.
+   - Die Antwort nennt je Eintrag `change_id`, `server_id` und `duplicate`. Erneutes Senden erzeugt keine zweite Zeile.
+   - Der Client markiert nur die bestätigten Kennungen (`synced = 1`), nicht blind.
+   - Das schließt die **B2.1a-Lücke 3** (zweite Kopie nach verlorener Antwort).
+3. **Echo-Zuordnung nach Kennung (ersetzt den Inhaltsvergleich für neue Einträge):**
+   - **Eigen:** Die `change_id` steht im lokalen Changelog, in beliebigem Zustand.
+   - **Überholt:** Wie B2.1a, es gibt einen späteren lokalen Eintrag desselben Datensatzes.
+   - **Unbekannte Kennung:** fremd oder verworfene Zeitlinie, wird angewendet (Recovery).
+   - Damit ist die **B2.1a-Lücke 1** geschlossen: Gleicher Inhalt verbraucht keine fremde Markierung mehr, weil nichts mehr nach Inhalt zugeordnet wird.
+   - Einträge **ohne** Kennung (Historie, und alles vor der Migration) laufen unverändert über B2.1a (`echo_pending`). Es gibt keine nachträglich erfundene Kennung.
+4. **Erstkontakt, Serverwechsel, alte Markierungen:**
+   - `provenOwnPrefix` belegt den eigenen Anfang über die Kennung statt über den Inhalt.
+   - Für den so übersprungenen eigenen Anfang werden die `echo_pending`-Markierungen gelöscht (**B2.1a-Lücke 2**).
+   - Der Stand je Fingerprint bleibt unverändert.
+   - Verbleibende alte Markierungen betreffen nur Zeilen ohne Kennung.
+5. **Identität dauerhaft:**
+   - Wartung (Verschlankung, D4, geplante Aufräumung) darf `data` leeren, aber **nie** die Zeile samt `change_id` löschen.
+   - Beleg aus der Produktion: Die Verschlankung hat `data` historischer Zeilen umgeschrieben. 57 Server-Einträge haben deshalb kein inhaltsgleiches lokales Gegenstück mehr. Inhalt ist als Identität nicht stabil.
+6. **Basisfassung:** `record_revision` wird aus `data.revision` befüllt, zur Diagnose (Rückgangserkennung serverseitig), **nicht** als CAS. Bei einem einzigen Schreiber gibt es keine konkurrierenden Basen. Eine CAS-Prüfung wäre erst bei mehreren Schreibern nötig, und das ist ausdrücklich kein Ziel.
+7. **Herkunft:** keine neue Herkunftsspalte. Einziger Schreiber ist `self-desktop` (`user_id`), die Kennung entscheidet. Eine Datenbank-Lineage-ID ist für die Korrektheit nicht nötig und darum nicht vorgeschlagen.
+
+### 7.3 Vorschlag: Vorgangsgruppen
+
+**Messung** (echte Befehle, `transaction-grouping-audit`):
+
+| Vorgang | Einträge | Transaktionen | außerhalb |
+|---|---|---|---|
+| Einkauf anlegen | 7 | 1 | 0 |
+| Rechnung anlegen | 9 | 1 | 0 |
+| Zahlung | 4 | 1 | 0 |
+| Rückgabe anlegen | 7 | 1 | 0 |
+| Rückgabe erstatten | 14 | 1 | 0 |
+| Kommission anlegen | 3 | 1 | 0 |
+| **Kommission verkaufen (Store `markSold`, Primary-Maske)** | **2** | **0** | **2** |
+| Auszahlung | 3 | 1 | 0 |
+| Zahlungsstorno | 4 | 1 | 0 |
+
+Fazit: Die Hausvorgänge liegen je in **genau einer** äußersten Transaktion. Ausnahme ist `markSold` (Kommission und Artikel ohne Transaktion). Ungeprüft sind weitere Store-Wege der Primary-Masken (Inventar ist Schritt G0).
+
+**Vertrag:**
+1. **`group_id`** (UUID) wird beim äußersten `enterTransaction()` vergeben. `trackChange` stempelt `group_id` und `group_seq`.
+2. Beim äußersten Commit, nach den Commit-Folgen und vor `COMMIT`, setzt `UPDATE … SET group_size = n WHERE group_id = ?` den Abschluss der Gruppe. Ein Rollback verwirft Zeilen und Gruppe.
+3. Ein Schreibvorgang außerhalb jeder Transaktion wird eine Einzelgruppe (`group_size = 1`). Das ist der heutige Stand und wird nicht als größere Gruppe erfunden.
+4. **Push** schickt nur abgeschlossene Gruppen (`group_size` gesetzt) und teilt keine Gruppe:
+   - Der Stapel endet an einer Gruppengrenze.
+   - Eine Gruppe über 100 Einträge geht allein, solange sie unter die Rumpfgrenze passt.
+   - Ist ein Eintrag zu groß, wird die **ganze** Gruppe lokal gehalten (`synced = 2` für alle Einträge) und sichtbar gemeldet; heute geht der Rest ohne ihn.
+   - Nebenwirkung: Die Regel „nur abgeschlossene Gruppen“ schließt auch den Verdacht F-B2-6 (s. u.).
+5. **Server:**
+   - Neue Spalten `group_id`, `group_seq` und `group_size`.
+   - Ein Stapel wird atomar angelegt, Gruppen liegen damit zusammenhängend.
+   - Der Pull erweitert das Fenster (1000) bis zum Ende einer angeschnittenen Gruppe.
+   - Ist eine Gruppe unvollständig (Anzahl ≠ `group_size`), liefert der Pull nur bis vor die Gruppe und meldet das.
+6. **Empfänger (heute nur der Primary selbst):**
+   - Er wendet je Gruppe einen SAVEPOINT an.
+   - Vergiftung eines Eintrags: Rückroll der ganzen Gruppe, die **ganze** Gruppe kommt in die Quarantäne (gleicher Grund).
+   - Unvollständige Gruppe: nicht anwenden, Stand nicht darüber hinaus, benannter Status.
+   - Keine Teilanwendung.
+7. **Echo-Entscheidung je Gruppe:** Die Entscheidung bleibt je Datensatz (B2.1a), denn eigene Gruppen sind lokal schon konsistent (Nachweis E4). Für fremde und unbekannte Gruppen gilt alles oder nichts.
+
+Historische Einträge ohne Gruppe bleiben Einzelgruppen, auch hier wird nichts erfunden.
+
+### 7.4 Migration und Kompatibilität
+
+- **Lokal:** `ALTER TABLE sync_changelog ADD COLUMN change_id TEXT / group_id TEXT / group_seq INTEGER / group_size INTEGER`, dazu Teil-Unique-Index. Bestand bleibt NULL.
+- **Server:** additive Spalten und Teilindex. `SyncPushChange` bekommt optionale Felder (`serde(default)`); Antwort und Pull erweitert. Alte Zeilen bleiben NULL.
+- **Primary-Client und Server** stecken im selben Exe, es gibt keinen Mischbetrieb. Ein neuer PC2 oder das Handy merken nichts, weil sie über Befehle schreiben. PC2 0.8.101 wird schon heute abgewiesen.
+- **Sicherung und Wiederherstellung:** Kennungen und Gruppen liegen in derselben Datei wie die Daten. Eine wiederhergestellte Sicherung schiebt ihre ungesendeten Einträge erneut; die Kennungen, die der Server schon hat, sind Duplikate (keine Doppelzeile). Einträge der verworfenen Zeitlinie haben unbekannte Kennungen und werden angewendet. Der B2.1a-Recovery-Vertrag bleibt.
+
+### 7.5 Risiken
+
+- **sql.js hat eine einzige Verbindung:** Nicht abgeschlossene Zeilen sind für jeden Leser sichtbar (Grundlage von F-B2-6). Der Gruppenabschluss ist die Gegenmaßnahme.
+- **Große Sammelaktionen** (eine Transaktion, Hunderte Einträge, Bilddaten): Rumpfgrenze 50 MB, Einzeleintrag 32 MB. Eine Gruppe über der Rumpfgrenze kann nicht atomar gehen; für sie braucht es eine Regel (lokal halten und melden). Das ist vor der Umsetzung zu entscheiden.
+- **Inventar der Schreibwege außerhalb von Transaktionen:** Bleibt es unvollständig, bleiben Teilvorgänge als Einzelgruppen; das ist der heutige Stand.
+- **`group_size`-UPDATE im Commit:** Ein zusätzlicher Schreibvorgang je Vorgang, vernachlässigbar.
+- **Server-Fensterverlängerung:** Ein Pull-Fenster kann bei einer sehr großen Gruppe über 1000 Zeilen wachsen.
+
+### 7.6 Umsetzungsschritte (je eigener Commit, je mit Negativkontrolle)
+
+| Schritt | Inhalt | Test |
+|---|---|---|
+| G0 | Inventar aller `trackChange`-Wege außerhalb von Transaktionen (Laufzeitmelder im Test über alle registrierten Befehle und die Store-Wege der Masken), bekannte Mehrzeilen-Wege in `beginLedgerTransaction` fassen (`markSold`) | Gruppen-Audit erweitert: 0 Mehrzeilen-Vorgänge außerhalb |
+| I1 | `change_id` lokal und Push; Server speichert, dedupliziert, bestätigt je Eintrag; Markieren nach Bestätigung | Antwort verloren → eine Server-Zeile; Wiederherstellung → keine Kollision; A→B→A |
+| I2 | Pull liefert `change_id`; Echo nach Kennung, B2.1a als Rückfall für NULL; `provenOwnPrefix` nach Kennung, Markierungen aufräumen | alle B2.1a-Tests plus die drei Lücken umgedreht |
+| G1 | `group_id`/`seq`/`size` lokal, Abschluss beim äußersten Commit; Push nur abgeschlossene Gruppen, keine Teilung | Vorgang über die 100er-Grenze, offene Transaktion wird nicht geschoben (F-B2-6) |
+| G2 | Server-Spalten, Fensterverlängerung, Unvollständigkeitserkennung; Empfänger mit SAVEPOINT je Gruppe, Quarantäne je Gruppe | vergiftete Zeile in einer Rechnungsgruppe → ganze Gruppe in der Quarantäne, nichts teilweise angewendet |
+| E2E | Zwei-App-Lauf: Rückstand über 100 mit Vorgangsgruppen, verlorene Push-Antwort, Wiederherstellung | wie B2.1a |
+
+### 7.7 Read-only-Audit der Produktion (Kopie vom 09.12., App nicht aktiv, Prüfsummen = Original)
+
+Lauf: `node scripts/maint/b2-prod-integritaet-audit.mjs <kopie>/lataif.db <kopie>/lataif_sync_server.db`. Das Skript verweigert den Produktionsordner. Nichts repariert, nichts deaktiviert.
+
+**Bestätigt ohne Befund:**
+- **Fassungsrückgänge in der Historie:** 0 im Primary-Changelog (7 762 Zeilen, id 1…7 762 lückenlos, alles gesendet) und 0 im Server-Log (7 817 Zeilen).
+- **Hauptbuch:** 1 745 Buchungen, Soll = Haben = 539 495,648; 0 unausgeglichene Buchungssätze (`transaction_id`).
+- **Rechnungen:** 104, `paid_amount` = Summe der Zahlungen bei allen.
+- **Bestand:** 124 Artikel mit Lots, Menge = Lot-Rest bei allen; kein Lot außerhalb von 0…Gesamt.
+
+**Bestätigte Abweichungen Primary ↔ Server:** Keine veraltete Überschreibung; der Primary ist jeweils **neuer** als der jüngste Server-Schnappschuss, ohne Changelog-Eintrag. Das sind Fälle von F-B2-5 (ungetrackte Schreibvorgänge).
+- 411 Artikel nur `days_in_stock` (Automatik, bewusst ungetrackt).
+- 10 Ausgaben: `recurring_template_id` geleert, Fassung +1.
+- 3 Ausgabenzahlungen am Primary gelöscht, ohne Lösch-Eintrag.
+- 1 Auftrag mit Fassung 19 → 24, also 5 ungetrackte Änderungen.
+- 1 Lieferant mit Fassung 1 → 2.
+- 1 Agent `total_sales`.
+- 1 Artikel `attributes`.
+
+Die Schreibwege dazu sind **Verdacht** und noch nicht zugeordnet (Schritt 5 des Audits).
+
+**Nicht rekonstruierbar:**
+- Rücksetzungen in Tabellen ohne Fassung (products, payments, Zeilen).
+- Rücksetzungen, die nie von einem späteren getrackten Schreibvorgang eingefangen wurden, hinterlassen keine Spur.
+- Bekannt bleibt Ursache B der Altfoto-Umstellung.
+- Forderungssaldo je Rechnung: Mit der heutigen Quellenzuordnung der Zahlungsbuchungen ist keine Aussage möglich.
+
+**Hinweis:** 2 Lücken in den Server-IDs (1407, 1409); 57 Server-Einträge ohne inhaltsgleiches lokales Gegenstück (umgeschriebenes `data`, s. 7.2 Punkt 5).
+
+### 7.8 Primary vorübergehend ohne automatischen Sync (Code-Prüfung, nichts deaktiviert)
+
+- **Fachlich unabhängig:**
+  - Masken, Befehle von PC2 und Handy, Suche, Scanner (Schritt 1), Sicherungen und Wiederherstellung arbeiten auf der Business-DB.
+  - Der Server-Log ist Spiegel, Echoquelle und SKU-Fallback.
+  - Ein Betrieb ohne Lauf verliert keine Geschäftsdaten.
+- **Sicher nur in der Form „Konfiguration bleibt, Zeitgeber steht“:**
+  - `trackChange` schreibt weiter, der Ausgangskorb wächst.
+  - Beim Wiederanschluss schiebt jeder Lauf 100 Einträge; der B2.1a-Schutz gilt.
+  - Dafür gibt es **keine** Bedienung. `stopAutoSync` wird nur beim Schließen und beim Trennen aufgerufen.
+- **Nicht sicher ist der vorhandene Weg „Trennen“** (`clearSyncConfig` + `stopAutoSync`):
+  - Danach schreibt `trackChange` **gar nichts** mehr (`isSyncConfigured()` ist falsch).
+  - Änderungen in dieser Zeit fehlen dem Server-Log dauerhaft; der Wiederanschluss holt sie nie nach.
+  - Folgen: Der SKU-Fallback wird veraltet, und eine spätere Wiederherstellung kann sie nicht aus dem Log rekonstruieren.
+  - **Befund (neu), zu entscheiden.**
+- Beim Schließen wartet der Ablauf auf einen laufenden Sync, unabhängig von dieser Frage.
+
+### 7.9 Neu entdeckt
+
+- **F-B2-6 (Verdacht, zu reproduzieren):** `pushChanges` prüft keine offene Transaktion. Hält ein nicht exklusiver lokaler Weg eine Transaktion über einen Wartepunkt offen, könnte ein Lauf deren noch nicht festgeschriebene Changelog-Zeilen schieben. Kommt danach ein Rollback, hätte der Server einen Phantom-Eintrag. Indiz: `productStore` löscht bei gescheitertem Speichern bereits geschriebene Changelog-Zeilen, sie waren also über einen Wartepunkt sichtbar. Gegenmaßnahme: Gruppenabschluss (G1).
+- **F-B2-7 (bestätigt am Code):** „Trennen“ beendet das Tracking (7.8).
