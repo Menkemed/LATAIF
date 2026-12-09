@@ -1,6 +1,6 @@
 # Runbook: Altfoto-Umstellung (5 Altartikel) + Changelog-Verschlankung
 
-Stand: 09.12.2026. Fix `4d691864` (Basis v0.8.129 `5d05ee0b`), integriert auf `release/v0.8.130` und vorgemerkt für **v0.8.130** (Release Notes `RELEASE_NOTES_v0.8.130.md`), noch nicht released. Auf isolierten Kopien geprüft. **Produktiv noch nicht ausgeführt.**
+Stand: 09.12.2026. Fix `4d691864` (Basis v0.8.129 `5d05ee0b`), released als **v0.8.130** (`818114da`, Release Notes `RELEASE_NOTES_v0.8.130.md`). **Produktiv abgeschlossen am 09.12.2026** (siehe „Produktionsabschluss“).
 
 Jeder dieser Schritte braucht eine eigene Owner-Freigabe:
 - Release
@@ -115,7 +115,51 @@ Das ist der Rest des manuellen Eingriffs vom 20.10. (ITM-GLD-122 gelöscht, die 
 
 1. **Bearbeitungsformular:** Der Artikel-Bearbeitungsdialog initialisiert sich kurz nach dem Öffnen neu und verwirft sehr frühe Eingaben. In der Probe reproduziert (Notiz leer). Nicht bildbezogen.
 2. **Eigene Änderungen beim Abgleich:** Der Primary empfängt eigene ältere Changelog-Zeilen ohne allgemeinen Herkunftsfilter. Für `products.images` ist das abgefangen, allgemein bleibt es bestehen.
-3. **Produktion:** Die Umstellung der 5 Altartikel steht dort aus.
+3. ~~**Produktion:** Die Umstellung der 5 Altartikel steht dort aus.~~ Erledigt am 09.12.2026.
+4. **Medien ohne Datei (unverändert, schon vor der Umstellung):** 57 Medienobjekte (57 Master- und 57 Varianten-Generationen) haben keine Datei unter `media/`. Keines ist aktiv verlinkt. Der Stand ist identisch zur Sicherung `2026-12-09_vor-altfoto-umstellung`. Nicht angefasst.
+5. **PC2** steht auf 0.8.101 und bleibt bis zum Update aus. Vor dem Update zuerst dessen Ausgangskorb prüfen.
+
+Befunde 1, 2, 4 und 5 bleiben für die folgenden Releases (B, C) offen.
+
+## Produktionsabschluss (09.12.2026, Primary)
+
+| Schritt | Zeit (UTC) | Nachweis |
+|---|---|---|
+| Installation v0.8.130 (Setup `4310d65b…`) | vor 14:28 | Daten = Sicherung, nach Erststart 22/0 |
+| Umstellung (Settings → Storage, Owner) | 14:36:40 | 5 umgestellt / 0 Fehler, 19/0, nach Neustart 19/0, Dry run 0 |
+| Changelog-Verschlankung Stufe 3 | 14:43:16 | 68/68 je Seite, 11/0, Dry run danach 0 |
+| Verdichten | 14:49:22 | 12/0, alle Tabellen inkl. rowid byte-gleich |
+| Abschlussprüfung im Betrieb | nach Start 17:50 Ortszeit | 8/0 + Medien + Pfade, siehe unten; Owner-Sichtprüfung der 5 Altartikel bestanden — **LEGACY_PHOTO_MIGRATION_PRODUCTION_COMPLETE** |
+
+Abschlussprüfung im Betrieb:
+- exe und Registry zeigen 0.8.130.
+- Locator `E:\LATAIF\Data` unverändert seit 20.08.; `LATAIF-AKTIV.lock` wird gehalten.
+- `integrity_check` ok auf beiden Datenbanken, Schema unverändert.
+- Gegenüber `vor-verdichten` hat der Start nur `categories.updated_at` (1 Zeile) geändert.
+- 0 eingebettete Fotos in Artikeln und im Changelog.
+- Die 5 Altartikel haben je 1 Galerie-Link mit 2/2 Dateien vorhanden.
+- Abgleich: Ausgangskorb 0, Cursor 7606 = Server-Ende.
+- 2045 Mediendateien unverändert; 1476 aktive Generationen hash- und größengleich, 114 ohne Datei (Befund 4).
+
+Größen in Bytes:
+
+| | vorher | nachher | Ersparnis |
+|---|---|---|---|
+| Primary | 31.326.208 | 25.243.648 | 6.082.560 (19,4 %) |
+| Server | 16.769.024 | 11.235.328 | 5.533.696 (33,0 %) |
+| Gesamt | 48.095.232 | 36.478.976 | 11.616.256 (24,2 %) |
+
+Der Primary ist nach dem Start um 1 Seite gewachsen.
+
+Sicherungen, jeweils auf E: (`E:\LATAIF\Manual-Backups`) und F: (`F:\LATAIF-Backups`), dauerhaft:
+
+| Sicherung | Manifest |
+|---|---|
+| `2026-12-09_vor-altfoto-umstellung` | `847b8c83…` |
+| `2026-12-09_nach-altfoto-umstellung` | `a44c51e0…` |
+| `2026-12-09_vor-verdichten` | `08203fca…` |
+
+Die Fotos-Exporte liegen in `2026-12-08_altfotos-export` und `E:\LATAIF\Data\maintenance-logs\a2-stufe3-fotos-2026-12-09T14-43-16-119Z`.
 
 ## Geprüft und ungefährlich: Duplikat-Zusammenführen (Release-Gate 09.12.)
 
