@@ -29,17 +29,26 @@ export function draftEdits(latest: Werte, basis: Werte, strict: readonly string[
   return out;
 }
 
-/** Updater: aktuelle Daten + die Eingaben darüber, gerechnet auf dem neuesten Formularstand. */
-export function rebaseDraftUpdater<T extends Werte>(fresh: T, basis: Werte, strict: readonly string[] = []): (latest: T) => T {
-  return (latest) => ({ ...fresh, ...draftEdits(latest, basis, strict) }) as T;
+/** Eingaben ohne die Felder, die eine fachliche Sperre gerade festhält (dort gilt der Datensatz, nie die Eingabe). */
+function ohneGesperrte(edits: Werte, locked: readonly string[]): Werte {
+  if (locked.length === 0) return edits;
+  const out: Werte = {};
+  for (const [k, v] of Object.entries(edits)) if (!locked.includes(k)) out[k] = v;
+  return out;
+}
+
+/** Updater: aktuelle Daten + die Eingaben darüber, gerechnet auf dem neuesten Formularstand. B1.3: `locked` — Felder,
+ *  die eine fachliche Sperre (z. B. Payout-Modell nach gebuchter Marge) festhält: dort gewinnt der Datensatz. */
+export function rebaseDraftUpdater<T extends Werte>(fresh: T, basis: Werte, strict: readonly string[] = [], locked: readonly string[] = []): (latest: T) => T {
+  return (latest) => ({ ...fresh, ...ohneGesperrte(draftEdits(latest, basis, strict), locked) }) as T;
 }
 
 export interface DraftConflict { key: string; mine: unknown; was: unknown; now: unknown }
 
 /** Felder, die der Benutzer geändert hat UND die inzwischen auch woanders (anders) geändert wurden. */
-export function draftConflicts(latest: Werte, basis: Werte, fresh: Werte, strict: readonly string[] = []): DraftConflict[] {
+export function draftConflicts(latest: Werte, basis: Werte, fresh: Werte, strict: readonly string[] = [], locked: readonly string[] = []): DraftConflict[] {
   const out: DraftConflict[] = [];
-  for (const [key, mine] of Object.entries(draftEdits(latest, basis, strict))) {
+  for (const [key, mine] of Object.entries(ohneGesperrte(draftEdits(latest, basis, strict), locked))) {
     const was = basis?.[key], now = fresh?.[key];
     if (!sameValue(now, was) && !sameValue(now, mine)) out.push({ key, mine, was, now });
   }
@@ -52,4 +61,26 @@ export function draftConflictQuestion(c: DraftConflict[]): string {
   return 'These fields were changed elsewhere while you were editing:\n'
     + c.map((x) => `• ${x.key}: now "${zeig(x.now)}" — yours "${zeig(x.mine)}"`).join('\n')
     + '\n\nSave your values and overwrite the newer ones?';
+}
+
+/** B1.3 — der Datensatz hat sich zwischen dem Klick auf „Save“ und dem Schreiben (offene Rückfrage) erneut geändert. */
+export const DRAFT_STALE_NOTICE = 'This record changed again while you were deciding. The form now shows the newest data with your edits — check it and press Save again.';
+
+/** B1.3 — hat sich der Datensatz (als Formular gesehen) seit dem Klick geändert? Ein Neuladen ohne andere Werte zählt nicht. */
+export function recordChangedSince(nowForm: Werte, seenForm: Werte, strict: readonly string[] = []): boolean {
+  return Object.keys(draftEdits(nowForm, seenForm, strict)).length > 0;
+}
+
+/**
+ * B1.3 — die Entscheidung vor dem Schreiben: bei Konflikten ausdrücklich fragen; danach prüfen, dass der Datensatz während
+ * der offenen Rückfrage nicht erneut geändert wurde ('stale': nicht schreiben — der Klick-Stand wäre für unberührte Felder
+ * veraltet). Sperren prüft diese Funktion nicht: sie entscheidet nur, OB der Speicherweg (mit seinen Sperren) läuft.
+ */
+export async function confirmDraftSave(
+  conflicts: DraftConflict[],
+  ask: (question: string) => boolean | Promise<boolean>,
+  changedSinceClick: () => boolean,
+): Promise<'ok' | 'declined' | 'stale'> {
+  if (conflicts.length > 0 && !(await ask(draftConflictQuestion(conflicts)))) return 'declined';
+  return changedSinceClick() ? 'stale' : 'ok';
 }

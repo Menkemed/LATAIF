@@ -48,6 +48,35 @@ import { latestBusinessDate } from '@/core/utils/business-date';
 import { productDisplayName } from '@/core/products/display-name';
 import { summarizeGroup, groupStatusLine, pieceLabel } from '@/core/consignment/consignment-group';
 import { customerFullName } from '@/core/customers/customer-name';
+import { useRecordDraft } from '@/core/forms/useRecordDraft';
+import type { Consignment } from '@/core/models/types';
+
+// B1.3 — die Bearbeitungsmaske ist eine Kopie der Kommission (Texte der Eingabefelder).
+type KommissionsForm = {
+  agreedPrice: string;
+  minimumPrice: string;
+  commissionRate: string;
+  payoutModel: 'percent' | 'consignor_fixed' | 'cost_split';
+  excessSplitPct: string;
+  expiryDate: string;
+  notes: string;
+};
+function kommissionAlsForm(c: Consignment): KommissionsForm {
+  return {
+    agreedPrice: String(c.agreedPrice),
+    minimumPrice: c.minimumPrice != null ? String(c.minimumPrice) : '',
+    commissionRate: String(c.commissionRate),
+    // Das GESPEICHERTE Modell ist vorausgewaehlt, samt seinem Parameter — sonst begaenne jeder
+    // Edit stillschweigend bei "percent" und schriebe das beim Speichern fest.
+    payoutModel: normalizePayoutModel(c.commissionType),
+    excessSplitPct: c.excessSplitPct != null ? String(c.excessSplitPct) : '',
+    expiryDate: c.expiryDate || '',
+    notes: c.notes || '',
+  };
+}
+/** Die Felder des Payout-Modells: ist es gesperrt (gebuchte Marge), gilt dort immer der Datensatz, nie eine Eingabe. */
+const PAYOUT_FELDER = ['payoutModel', 'commissionRate', 'excessSplitPct'] as const;
+const KEINE: readonly string[] = [];
 
 const REFUND_LABEL: Record<ReturnRefundMethod, string> = {
   cash: 'Cash', bank: 'Bank Transfer', card: 'Card', benefit: 'Benefit', credit: 'Store Credit', other: 'Other',
@@ -106,7 +135,13 @@ function daysUntil(dateStr: string): number {
   return Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+/** B1.3 — eine frische Seite je Kommission: eine offene Maske wandert nie auf eine andere Kommission mit. */
 export function ConsignmentDetail() {
+  const { id } = useParams<{ id: string }>();
+  return <ConsignmentDetailPage key={id ?? ''} />;
+}
+
+function ConsignmentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/consignments');
@@ -126,15 +161,7 @@ export function ConsignmentDetail() {
   const { employees, loadEmployees } = useEmployeeStore();
 
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState<{
-    agreedPrice: string;
-    minimumPrice: string;
-    commissionRate: string;
-    payoutModel: 'percent' | 'consignor_fixed' | 'cost_split';
-    excessSplitPct: string;
-    expiryDate: string;
-    notes: string;
-  }>({ agreedPrice: '', minimumPrice: '', commissionRate: '', payoutModel: 'percent', excessSplitPct: '', expiryDate: '', notes: '' });
+  const [form, setForm] = useState<KommissionsForm>({ agreedPrice: '', minimumPrice: '', commissionRate: '', payoutModel: 'percent', excessSplitPct: '', expiryDate: '', notes: '' });
   const [editError, setEditError] = useState('');
 
   // Modals
@@ -230,20 +257,11 @@ export function ConsignmentDetail() {
     ) || null;
   }, [expenses, consignment]);
 
-  // Sync form when consignment loads
-  useEffect(() => {
-    if (consignment) {
-      setForm({
-        agreedPrice: String(consignment.agreedPrice),
-        minimumPrice: consignment.minimumPrice != null ? String(consignment.minimumPrice) : '',
-        commissionRate: String(consignment.commissionRate),
-        payoutModel: normalizePayoutModel(consignment.commissionType),
-        excessSplitPct: consignment.excessSplitPct != null ? String(consignment.excessSplitPct) : '',
-        expiryDate: consignment.expiryDate || '',
-        notes: consignment.notes || '',
-      });
-    }
-  }, [consignment]);
+  // B1.3 — die Maske folgt dem Datensatz, solange sie nicht bearbeitet wird; beim Bearbeiten bleiben die Eingaben
+  // (frischer Stand darunter), statt bei JEDEM Neuladen der Kommissionen komplett zurückgesetzt zu werden.
+  // Ist das Payout-Modell gesperrt, gilt dort der Datensatz (dieselbe Sperre wie beim Speichern und im Store).
+  const payoutGesperrt = consignment ? payoutModelLock(consignment).locked : false;
+  const entwurf = useRecordDraft(consignment, editing, setForm, kommissionAlsForm, undefined, KEINE, payoutGesperrt ? PAYOUT_FELDER : KEINE);
 
   if (!consignment) {
     return (
@@ -291,6 +309,9 @@ export function ConsignmentDetail() {
     setEditError('');
     const fassung = consignment.revision;
     if (w.remote && !fassung) { setEditError(fehlertext(nichtAmClient('editing this consignment (no revision loaded)'))); return; }
+    // B1.3 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben; und nach der Rückfrage nie den
+    // inzwischen veralteten Klick-Stand schreiben. Die Sperren unten (Payout-Modell, Store) gelten unverändert.
+    if (!(await entwurf.confirmSave(form))) return;
     const stamm = {
       agreedPrice: Number(form.agreedPrice) || consignment.agreedPrice,
       minimumPrice: form.minimumPrice ? Number(form.minimumPrice) : undefined,
@@ -454,17 +475,7 @@ export function ConsignmentDetail() {
     : '';
 
   function openEditModal() {
-    setForm({
-      agreedPrice: String(consignment!.agreedPrice),
-      minimumPrice: consignment!.minimumPrice != null ? String(consignment!.minimumPrice) : '',
-      commissionRate: String(consignment!.commissionRate),
-      // Das GESPEICHERTE Modell ist vorausgewaehlt, samt seinem Parameter — sonst begaenne jeder
-      // Edit stillschweigend bei "percent" und schriebe das beim Speichern fest.
-      payoutModel: normalizePayoutModel(consignment!.commissionType),
-      excessSplitPct: consignment!.excessSplitPct != null ? String(consignment!.excessSplitPct) : '',
-      expiryDate: consignment!.expiryDate || '',
-      notes: consignment!.notes || '',
-    });
+    setForm(kommissionAlsForm(consignment!));
     setEditError('');
     setEditing(true);
   }
@@ -1383,8 +1394,8 @@ export function ConsignmentDetail() {
             </div>
           )}
 
-          {editError && (
-            <p style={{ fontSize: 12, color: '#AA6E6E' }}>{editError}</p>
+          {(editError || entwurf.notice) && (
+            <p data-consignment-edit-error style={{ fontSize: 12, color: '#AA6E6E' }}>{editError || entwurf.notice}</p>
           )}
 
           <div>

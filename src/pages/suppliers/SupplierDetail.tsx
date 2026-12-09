@@ -2,7 +2,6 @@
 import { SettleOrderGoldModal } from '@/components/gold/SettleOrderGoldModal';
 import { useEffect, useMemo, useState } from 'react';
 import { useRecordDraft } from '@/core/forms/useRecordDraft';
-import { draftConflictQuestion } from '@/core/forms/edit-draft';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Building2, Edit3, Link2, Save, Trash2, Unlink, User } from 'lucide-react';
 import { LinkSupplierClientModal, UnlinkSupplierClientModal } from '@/components/suppliers/LinkSupplierClientModal';
@@ -279,9 +278,9 @@ function SupplierDetailPage() {
     if (openingDirty && !(await window.confirm(
       'The opening position below is not recorded yet. "Save" only saves the supplier details — save them without it?',
     ))) return;
-    // B1.2 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben.
-    const konflikte = entwurf.conflicts(form);
-    if (konflikte.length > 0 && !(await window.confirm(draftConflictQuestion(konflikte)))) return;
+    // B1.2/B1.3 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben; und nach der Rückfrage
+    // nie den inzwischen veralteten Klick-Stand schreiben.
+    if (!(await entwurf.confirmSave(form))) return;
     const r = await saveSupplierUpdate(aendern, supplier, form);
     if (r.kind !== 'ok') { setAenderFehler(`Could not save the supplier: ${fehlertext(r)}`); return; }
     setEditing(false);
@@ -365,7 +364,7 @@ function SupplierDetailPage() {
             )}
           </div>
         </div>
-        <WriteError text={aenderFehler} />
+        <WriteError text={aenderFehler || entwurf.notice} />
 
         {/* Hero */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 32, marginBottom: 40 }}>

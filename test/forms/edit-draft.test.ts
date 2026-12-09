@@ -76,26 +76,60 @@ const altReload = (frisch: W) => ({ ...frisch });
   ok(neu.cprImage === 'data:image/jpeg;base64,AAAA' && neu.phone === '2', 'D7b ein neu gewähltes Ausweisbild überlebt das Neuladen');
 }
 
+// D8 B1.3 Kommission: Eingaben bleiben, unberührte Felder folgen; gesperrtes Payout-Modell — dort gilt der Datensatz
+{
+  const k0: W = { agreedPrice: '5000', minimumPrice: '', commissionRate: '15', payoutModel: 'percent', excessSplitPct: '', expiryDate: '2027-01-01', notes: 'alt' };
+  const r1 = lauf(k0, [{ ...k0, notes: 'meine Notiz' }, { ...k0, notes: 'meine Notiz', commissionRate: '20' }, D.rebaseDraftUpdater({ ...k0, agreedPrice: '5200' }, k0)]);
+  ok(r1.notes === 'meine Notiz' && r1.commissionRate === '20' && r1.agreedPrice === '5200', 'D8a Kommission: zwei schnelle Eingaben bleiben, der neue Agreed Price kommt an');
+  const PF = ['payoutModel', 'commissionRate', 'excessSplitPct'];
+  const r2 = lauf(k0, [{ ...k0, payoutModel: 'cost_split', excessSplitPct: '40', notes: 'n' }, D.rebaseDraftUpdater({ ...k0 }, k0, [], PF)]);
+  ok(r2.payoutModel === 'percent' && r2.excessSplitPct === '' && r2.notes === 'n', 'D8b gesperrtes Payout-Modell: der Datensatz gewinnt, die übrigen Eingaben bleiben');
+  ok(D.draftConflicts({ ...k0, commissionRate: '30' }, k0, { ...k0, commissionRate: '25' }, [], PF).length === 0
+    && D.draftConflicts({ ...k0, commissionRate: '30' }, k0, { ...k0, commissionRate: '25' }).length === 1,
+    'D8c ein gesperrtes Feld wird nie per Rückfrage überschrieben (Gegenprobe ohne Sperre: Konflikt)');
+}
+// D9 B1.3 Rückfrage: Ja/Nein, und während der offenen Rückfrage erneut geändert → nicht schreiben
+{
+  const a: W = { name: 'A', email: 'x' };
+  const k = D.draftConflicts({ ...a, name: 'mein' }, a, { ...a, name: 'fremd' });
+  let gefragt = 0;
+  ok(await D.confirmDraftSave(k, () => { gefragt++; return false; }, () => false) === 'declined' && gefragt === 1, 'D9a „Nein" → nicht speichern');
+  ok(await D.confirmDraftSave(k, async () => true, () => false) === 'ok', 'D9b „Ja", Datensatz unverändert → speichern');
+  let stand: W = { ...a, name: 'fremd' };
+  const seen = stand;
+  const res = await D.confirmDraftSave(k, async () => { stand = { ...stand, email: 'neu-waehrend-frage' }; return true; }, () => D.recordChangedSince(stand, seen));
+  ok(res === 'stale', 'D9c „Ja", aber während der Rückfrage erneut geändert → nicht mit dem veralteten Klick-Stand schreiben');
+  ok(await D.confirmDraftSave([], () => { throw new Error('darf nicht fragen'); }, () => false) === 'ok', 'D9d ohne Konflikt keine Rückfrage');
+  ok(!D.recordChangedSince({ ...a }, a) && D.recordChangedSince({ ...a, email: 'y' }, a) && !D.recordChangedSince({ ...a, email: null }, { ...a, email: '' }),
+    'D9e Neuladen ohne andere Werte zählt nicht als Änderung');
+}
+
 // V — Verdrahtung: kein Zurücksetzen bei jedem Neuladen mehr, Rückfrage vor dem Überschreiben, eine Seite je Datensatz.
 const SEITEN: Array<[string, string, string, RegExp, string]> = [
   ['src/pages/customers/CustomerDetail.tsx', 'CustomerDetail', 'CustomerDetailPage', /useRecordDraft\(customer, editing, setForm, kundeAlsForm, \(\) => setIdPhoto\(undefined\)\)/, 'if (customer) { setForm({ ...customer }); setIdPhoto(undefined); }'],
   ['src/pages/suppliers/SupplierDetail.tsx', 'SupplierDetail', 'SupplierDetailPage', /useRecordDraft\(supplier, editing, setForm, lieferantAlsForm, undefined, LIEFERANT_STRIKT\)[\s\S]*const LIEFERANT_STRIKT = \['cprImage'\] as const;|const LIEFERANT_STRIKT = \['cprImage'\] as const;[\s\S]*useRecordDraft\(supplier, editing, setForm, lieferantAlsForm, undefined, LIEFERANT_STRIKT\)/, 'if (supplier) setForm({ ...supplier, cprImage: undefined });'],
   ['src/pages/orders/OrderDetail.tsx', 'OrderDetail', 'OrderDetailPage', /useRecordDraft\(order, editing, setForm, auftragAlsForm\)/, 'if (order) setForm({ ...order });'],
+  ['src/pages/consignments/ConsignmentDetail.tsx', 'ConsignmentDetail', 'ConsignmentDetailPage',
+    /const payoutGesperrt = consignment \? payoutModelLock\(consignment\)\.locked : false;\s*const entwurf = useRecordDraft\(consignment, editing, setForm, kommissionAlsForm, undefined, KEINE, payoutGesperrt \? PAYOUT_FELDER : KEINE\);/,
+    '// Sync form when consignment loads'],
 ];
 for (const [datei, exp, inner, hook, alt] of SEITEN) {
   const src = readFileSync(resolvePath(repo, datei), 'utf8').replace(/\r\n/g, '\n');
   ok(hook.test(src), `V1 ${exp}: Formular über useRecordDraft`);
   ok(!src.includes(alt), `V2 ${exp}: das alte Zurücksetzen bei jedem Neuladen ist weg`);
-  ok(/const konflikte = entwurf\.conflicts\(form\);\s*if \(konflikte\.length > 0 && !\(await window\.confirm\(draftConflictQuestion\(konflikte\)\)\)\) return;/.test(src),
-    `V3 ${exp}: Save fragt, bevor es eine neuere Änderung desselben Feldes überschreibt`);
+  ok(/if \(!\(await entwurf\.confirmSave\(form\)\)\) return;/.test(src) && !/draftConflictQuestion/.test(src),
+    `V3 ${exp}: Save fragt vor dem Überschreiben und schreibt nach der Rückfrage keinen veralteten Stand`);
+  ok(/entwurf\.notice/.test(src), `V3b ${exp}: der Hinweis „erneut geändert" ist sichtbar`);
   ok(new RegExp(`export function ${exp}\\(\\) \\{\\s*const \\{ id \\} = useParams<\\{ id: string \\}>\\(\\);\\s*return <${inner} key=\\{id \\?\\? ''\\} />;\\s*\\}`).test(src)
     && (src.match(new RegExp(`export function ${exp}\\b`, 'g')) ?? []).length === 1, `V4 ${exp}: eine frische Seite je Datensatz (key=id)`);
 }
 {
   const h = readFileSync(resolvePath(repo, 'src/core/forms/useRecordDraft.ts'), 'utf8');
   ok(/if \(!editing\) \{\s*basis\.current = null;\s*setForm\(fresh/.test(h), 'V5 außerhalb des Bearbeitens übernimmt die Maske den Datensatz wie bisher');
-  ok(/if \(!basis\.current\) basis\.current = fresh;/.test(h) && /setForm\(\(f\) => rebaseDraftUpdater\(fresh, b, strictRef\.current\)\(f/.test(h), 'V6 beim Bearbeiten: Ausgangsstand einmal, dann Updater auf dem neuesten Stand');
+  ok(/const r = await confirmDraftSave\(conflicts\(form\), \(q\) => window\.confirm\(q\), \(\) => geaendertSeit\(seen\)\);\s*if \(r === 'stale'\) setNotice\(DRAFT_STALE_NOTICE\);\s*return r === 'ok';/.test(h)
+    && /const seen = record;/.test(h) && /recordRef\.current = record;/.test(h), 'V7 confirmSave vergleicht den Klick-Stand mit dem zuletzt gezeigten Datensatz');
+  ok(/if \(!basis\.current\) basis\.current = fresh;/.test(h) && /setForm\(\(f\) => rebaseDraftUpdater\(fresh, b, strictRef\.current, lockedRef\.current\)\(f/.test(h),'V6 beim Bearbeiten: Ausgangsstand einmal, dann Updater auf dem neuesten Stand');
 }
 
-console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B1.2 Entwurf Kunde/Lieferant/Auftrag: ${PASS} passed, ${fails.length} failed`);
+console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B1.2/B1.3 Entwurf Kunde/Lieferant/Auftrag/Kommission: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) process.exit(1);

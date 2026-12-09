@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRecordDraft } from '@/core/forms/useRecordDraft';
-import { draftConflictQuestion } from '@/core/forms/edit-draft';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft, Edit3, Phone, MessageCircle, Mail, Save, Trash2, Sparkles,
@@ -254,9 +253,9 @@ function CustomerDetailPage() {
       'The opening position below is not recorded yet. "Save" only saves the contact details — save them without it?',
     ))) return;
     if (Object.keys(errs).length === 0) {
-      // B1.2 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben.
-      const konflikte = entwurf.conflicts(form);
-      if (konflikte.length > 0 && !(await window.confirm(draftConflictQuestion(konflikte)))) return;
+      // B1.2/B1.3 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben; und nach der Rückfrage
+      // nie den inzwischen veralteten Klick-Stand schreiben.
+      if (!(await entwurf.confirmSave(form))) return;
     }
     if (Object.keys(errs).length > 0) {
       setTimeout(() => {
@@ -573,7 +572,7 @@ function CustomerDetailPage() {
                 </div>
               )}
               <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)', gap: 12 }}>
-                <div style={{ gridColumn: '1 / -1' }}><WriteError text={aendern.fehler} /></div>
+                <div style={{ gridColumn: '1 / -1' }}><WriteError text={aendern.fehler || entwurf.notice} /></div>
                 <div id="field-firstName">
                   <Input required label="FIRST NAME" value={form.firstName || ''} error={editErrors.firstName}
                     onChange={e => { setForm({ ...form, firstName: e.target.value }); if (editErrors.firstName) setEditErrors({ ...editErrors, firstName: '' }); }} />

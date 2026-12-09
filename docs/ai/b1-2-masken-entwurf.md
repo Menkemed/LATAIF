@@ -22,7 +22,7 @@ Stand: 09.12.2026. Branch `fix/product-edit-input-loss`. Dieser Schritt baut auf
 | CustomerDetail | `useEffect(setForm({...customer}), [customer])` | **bestätigt**, Fix |
 | SupplierDetail | `useEffect(setForm({...supplier, cprImage: undefined}), [supplier])` | **bestätigt**, Fix |
 | OrderDetail | `useEffect(setForm({...order}), [order])` | **bestätigt**, Fix |
-| ConsignmentDetail (Modal „Edit Consignment“) | `useEffect(setForm(...consignment), [consignment])`, ohne Prüfung auf `editing` | **bestätigt, offen** (Finding F-B12-1) |
+| ConsignmentDetail (Modal „Edit Consignment“) | `useEffect(setForm(...consignment), [consignment])`, ohne Prüfung auf `editing` | **bestätigt, behoben in B1.3** (F-B12-1, `b1-3-kommission-entwurf.md`) |
 | InvoiceCreate (Bearbeiten) | einmalig über `hydrated` | geschützt |
 | PurchaseEdit | einmalig je Einkauf über `startedFor` | geschützt |
 | RepairDetail | `shouldAdoptRecord(record, adopted, editing)` (`core/data/form-sync.ts`) | geschützt |
@@ -95,7 +95,7 @@ Jeweils für Kunde, Lieferant und Auftrag.
 
 ## Offene Findings
 
-- **F-B12-1 ConsignmentDetail:** Das Modal „Edit Consignment“ wird bei jedem Neuladen der Consignments zurückgesetzt, auch während es offen ist. Mechanismus wie oben. Nicht behoben, weil nicht im Auftrag; eigener Schritt.
+- **F-B12-1 ConsignmentDetail:** Das Modal „Edit Consignment“ wird bei jedem Neuladen der Consignments zurückgesetzt, auch während es offen ist. Mechanismus wie oben. **Behoben in B1.3** (`b1-3-kommission-entwurf.md`). Dort ist auch die Lücke geschlossen, dass nach „Ja“ der Klick-Stand geschrieben wurde.
 - **Grenze des Nachweises:** Die Hintergrund-Änderung im UI-Test kommt vom Test-Client. Der echte PC2 bleibt bis zu seinem Update aus.
 - Weiter offen aus `altfoto-umstellung-runbook.md`:
   - 2: allgemeiner Herkunftsfilter;

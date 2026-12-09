@@ -3,11 +3,13 @@
 // Anwendungen: Test-Primary (com.lataif.app.e2e, Port 3011) und Test-Client als zweites Gerät (com.lataif.app.e2e.client).
 // Run: node test/e2e/edit-form-draft-pc2.e2e.mjs
 //      Negativkontrolle: Primary aus dem alten Stand, B12_ALT=1 LATAIF_E2E_MIXED_VERSION=1 — Verlust und übertragene Maske ERWARTET.
+//      B1.3-Negativkontrolle: Primary aus dem Stand B1.2 (edf761cd), B13_ALT=1 LATAIF_E2E_MIXED_VERSION=1.
 //
 //   je Maske  F1 sofort tippen → das zweite Gerät ändert ein ANDERES Feld → Eingabe bleibt, Änderung sichtbar → Save speichert beides
 //             F2 das zweite Gerät ändert DASSELBE Feld → Save fragt; „Nein" speichert nichts, „Ja" speichert ausdrücklich
 //             F3 Abbrechen und neu öffnen → gespeicherter Stand
-//   W  Datensatzwechsel (Zurück) bei offener Maske → keine übertragene Maske
+//   W  Datensatzwechsel (Zurück) bei offener Maske → keine übertragene Maske (Kunde; W2 Kommission)
+//   B1.3: dieselben Szenarien für „Edit Consignment“ (Modal), Payout-Modell/Status/Einlieferer/Artikel unverändert
 //   ISOLATION  Datenbankpfad, Sync-Ziel des Clients (127.0.0.1:3011), Laufmarke nicht in der Produktion, Produktions-App unberührt
 // Gerüst aus purchase-edit-pc2.e2e.mjs. Die installierte Produktions-App, ihr Datenordner und ihre Ports werden nie berührt.
 // ════════════════════════════════════════════════════════════════════════════
@@ -266,7 +268,7 @@ async function sende(c, op, payload) {
 }
 /** Dateien (einfarbige JPEGs) in ein Datei-Feld legen — wie eine Auswahl im Dialog. `finde` liefert das Feld. */
 /** Die Welt des Laufs: ein Kunde, ein Lieferant, ein Auftrag (ohne Anzahlung — keine Buchung). */
-const IDS = { kunde: 'b12-kunde', kunde2: 'b12-kunde-2', lief: 'b12-lief', auftrag: 'b12-auftrag' };
+const IDS = { kunde: 'b12-kunde', kunde2: 'b12-kunde-2', lief: 'b12-lief', auftrag: 'b12-auftrag', kom: 'b13-kom-1', kom2: 'b13-kom-2' };
 function seedBusiness() {
   const db = new DatabaseSync(BIZ_DB);
   try {
@@ -277,9 +279,20 @@ function seedBusiness() {
     insert(db, 'suppliers', { id: IDS.lief, branch_id, name: 'B12 Lieferant', phone: '+973 1700 0101', email: 'alt@lief.bh', address: 'Manama', active: 1, created_at: now, updated_at: now });
     insert(db, 'orders', { id: IDS.auftrag, branch_id, order_number: 'ORD-B12-1', customer_id: IDS.kunde, status: 'pending', requested_brand: 'Rolex', requested_model: 'Datejust',
       agreed_price: 5000, deposit_amount: 0, supplier_name: 'Alt Lieferant', supplier_price: 4000, notes: 'alt', created_at: now, updated_at: now });
+    // B1.3 — zwei aktive Kommissionen (Modell percent 15 %), je ein Artikel des Einlieferers.
+    insert(db, 'categories', { id: 'b13-cat', branch_id, name: 'B13 Watch', icon: 'w', color: '#000', attributes: '[]', created_at: now, updated_at: now });
+    for (const [kid, pid, nr] of [[IDS.kom, 'b13-prod-1', 'CON-B13-1'], [IDS.kom2, 'b13-prod-2', 'CON-B13-2']]) {
+      insert(db, 'products', { id: pid, branch_id, category_id: 'b13-cat', brand: 'Rolex', name: 'Kommission ' + nr, sku: nr, condition: 'Used', status: 'in_stock', quantity: 1, attributes: '{}', images: '[]', created_at: now, updated_at: now });
+      insert(db, 'consignments', { id: kid, branch_id, consignment_number: nr, consignor_id: IDS.kunde, product_id: pid, agreed_price: 5000, commission_rate: 15, commission_type: 'percent',
+        status: 'active', agreement_date: now.slice(0, 10), notes: 'alt', revision: 1, created_at: now, updated_at: now });
+    }
   } finally { db.close(); }
 }
-const ALT_BUILD = process.env.B12_ALT === '1';   // Negativkontrolle mit dem alten Stand: Verlust wird ERWARTET
+const ALT_BUILD = process.env.B12_ALT === '1';   // Negativkontrolle mit dem Stand VOR B1.2: Verlust wird ERWARTET
+// Negativkontrolle mit dem Stand B1.2 (vor B1.3): Kommission verliert Eingaben, die übrigen Masken schreiben nach einer
+// Rückfrage den veralteten Klick-Stand.
+const ALT13 = process.env.B13_ALT === '1';
+const NEG = ALT_BUILD || ALT13;
 const PROD_DB_FILE = 'E:/LATAIF/Data/lataif.db', PROD_SRV_FILE = 'E:/LATAIF/Data/lataif_sync_server.db';
 const MARKE = 'B12-E2E-' + Date.now().toString(36);   // eindeutige Spur dieses Laufs (für den Isolationsbeweis)
 
@@ -315,46 +328,66 @@ const rev = (t, id) => Number(zeile(t, id).revision || 0);
 /** Der volle Auftrag für orders.update (wie die Maske ihn schickt), aus dem aktuellen Stand. */
 const orderBody = () => { const z = zeile('orders', IDS.auftrag); return { id: IDS.auftrag, agreedPrice: z.agreed_price ?? null, depositAmount: z.deposit_amount ?? null, supplierName: z.supplier_name ?? null, supplierPrice: z.supplier_price ?? null, expectedDelivery: z.expected_delivery ?? null, notes: z.notes ?? null, orderDate: z.order_date ?? null }; };
 
-async function formular(name, { route, editText, saveSel, tabelle, id, opUpdate, feldA, spalteA, feldB, spalteB, sollB, payloadB, payloadA }) {
+async function formular(name, { route, editText, saveSel, tabelle, id, opUpdate, feldA, spalteA, feldB, spalteB, sollB, sollB2, payloadB, payloadA, werte }) {
   console.log(`\n  ── ${name}`);
+  const alt = ALT_BUILD || (ALT13 && name === 'Kommission');   // diese Maske verliert Eingaben im alten Stand
+  const staleAlt = ALT13 && !alt;                             // diese Maske schreibt nach der Rückfrage veraltet
   await fragenStub(true);
   // F1 sofort tippen (zwei Felder schnell), dann Hintergrund-Änderung eines ANDEREN Feldes, dann speichern.
   ok(await editAuf(route, editText) === 'OK', `${name} F1 Maske geöffnet (echte Maus)`);
-  const eA = `${MARKE} ${name} A`;
+  const eA = werte?.eA ?? `${MARKE} ${name} A`;
   ok(await tippeFeld(feldA, eA) === 'OK', `${name} F1 sofort getippt: ${feldA}`);
   const hB = await hintergrund(opUpdate, payloadB(rev(tabelle, id)), tabelle, id, spalteB, sollB);
   ok(hB === 'OK', `${name} F1 PC2 ändert im Hintergrund ${feldB} (${hB})`);
   const nachA = await wert(feldA), nachB = await wert(feldB);
-  if (ALT_BUILD) ok(nachA !== eA, `${name} F1-NEG alter Stand: die Eingabe ist nach dem Neuladen weg (${S(nachA)})`);
+  if (alt) ok(nachA !== eA, `${name} F1-NEG alter Stand: die Eingabe ist nach dem Neuladen weg (${S(nachA)})`);
   else ok(nachA === eA && nachB === String(sollB), `${name} F1 Eingabe bleibt (${S(nachA)}), die Hintergrund-Änderung ist sichtbar (${S(nachB)})`);
   const r1 = await maus(primary, saveSel);
   await warteBis(primary, `!document.querySelector(${S(saveSel)})`, 20000); await spuelen(primary); await sleep(800);
   const z1 = zeile(tabelle, id);
-  ok(r1 === 'OK' && (ALT_BUILD || (String(z1[spalteA]) === eA && String(z1[spalteB]) === String(sollB))) && (await fragen()).length === 0,
+  ok(r1 === 'OK' && (alt || (String(z1[spalteA]) === eA && String(z1[spalteB]) === String(sollB))) && (await fragen()).length === 0,
     `${name} F1 gespeichert: eigene Eingabe UND fremde Änderung stehen in der Datenbank, keine Rückfrage (${S([z1[spalteA], z1[spalteB]])})`);
 
   // F2 dasselbe Feld gleichzeitig: Rückfrage, „Nein" speichert nichts, „Ja" speichert die eigene Eingabe.
   ok(await editAuf(route, editText) === 'OK', `${name} F2 Maske geöffnet`);
-  const mein = `${MARKE} ${name} mein`, fremd = `${MARKE} ${name} fremd`;
+  const mein = werte?.mein ?? `${MARKE} ${name} mein`, fremd = werte?.fremd ?? `${MARKE} ${name} fremd`;
   await tippeFeld(feldA, mein);
   ok(await hintergrund(opUpdate, payloadA(rev(tabelle, id), fremd), tabelle, id, spalteA, fremd) === 'OK', `${name} F2 PC2 ändert dasselbe Feld ${feldA}`);
-  if (!ALT_BUILD) {
+  if (!alt) {
     ok(await wert(feldA) === mein, `${name} F2 die Maske behält die eigene Eingabe`);
     await fragenStub(false);
     await maus(primary, saveSel); await sleep(1500);
     const f = await fragen();
     ok(f.length === 1 && f[0].includes(fremd) && f[0].includes(mein) && String(zeile(tabelle, id)[spalteA]) === fremd && await exists(primary, saveSel),
       `${name} F2 Save fragt (nennt beide Werte); „Nein" → nichts gespeichert, Maske bleibt offen`);
+    // F2b B1.3 — „Ja", aber WÄHREND der offenen Rückfrage ändert das zweite Gerät ein anderes Feld: kein Schreiben des
+    // veralteten Klick-Stands; Hinweis, die Maske zeigt den neuesten Stand mit der Eingabe.
+    await primary.ev(`window.__fragen = []; window.confirm = (m) => { window.__fragen.push(String(m)); return new Promise((r) => { window.__freigabe = r; }); }; return 1;`);
+    await maus(primary, saveSel);
+    const gefragt = await warteBis(primary, '(window.__fragen || []).length === 1', 10000);
+    const h2 = await hintergrund(opUpdate, payloadB(rev(tabelle, id), sollB2), tabelle, id, spalteB, sollB2);
+    await primary.ev('window.__freigabe && window.__freigabe(true); return 1;'); await sleep(1800); await spuelen(primary);
+    const zS = zeile(tabelle, id);
+    const hinweis = await primary.ev(`return /changed again while you were deciding/.test(document.body.innerText);`);
+    if (staleAlt) ok(gefragt && h2 === 'OK' && !hinweis && String(zS[spalteA]) === mein && (await fragen()).length === 1,
+      `${name} F2b-NEG alter Stand: nach „Ja" wird der Klick-Stand ohne erneute Prüfung geschrieben (${S([zS[spalteA], zS[spalteB], 'soll ' + sollB2])})`);
+    if (!staleAlt) {
+    ok(gefragt && h2 === 'OK' && String(zS[spalteA]) === fremd && String(zS[spalteB]) === String(sollB2) && hinweis && await exists(primary, saveSel)
+      && await wert(feldA) === mein && await wert(feldB) === String(sollB2) && (await fragen()).length === 1,
+      `${name} F2b „Ja" nach erneuter Änderung → nichts geschrieben, Hinweis sichtbar, Maske zeigt neuesten Stand + Eingabe (${S([zS[spalteA], zS[spalteB], hinweis])})`);
     await fragenStub(true);
     await maus(primary, saveSel);
     await warteBis(primary, `!document.querySelector(${S(saveSel)})`, 20000); await spuelen(primary); await sleep(800);
-    ok(String(zeile(tabelle, id)[spalteA]) === mein && (await fragen()).length === 1, `${name} F2 „Ja" → die eigene Eingabe ist ausdrücklich gespeichert`);
+    const zJ = zeile(tabelle, id);
+    ok(String(zJ[spalteA]) === mein && String(zJ[spalteB]) === String(sollB2) && (await fragen()).length === 1,
+      `${name} F2 „Ja" → die eigene Eingabe ist ausdrücklich gespeichert, die neuere fremde Änderung bleibt (${S([zJ[spalteA], zJ[spalteB]])})`);
+    } else if (await exists(primary, saveSel)) { await mausText(primary, 'Cancel'); await sleep(500); }
   } else {
     await mausText(primary, 'Cancel'); await sleep(500);
   }
   // F3 Abbrechen und neu öffnen: der gespeicherte Stand.
   ok(await editAuf(route, editText) === 'OK', `${name} F3 Maske geöffnet`);
-  await tippeFeld(feldA, 'wird verworfen');
+  await tippeFeld(feldA, werte?.verworfen ?? 'wird verworfen');
   await mausText(primary, 'Cancel'); await sleep(600);
   ok(await editAuf(route, editText) === 'OK', `${name} F3 neu geöffnet`);
   const gespeichert = String(zeile(tabelle, id)[spalteA] ?? '');
@@ -444,19 +477,19 @@ try {
   await formular('Kunde', {
     route: '/clients/' + IDS.kunde, editText: 'Edit Client', saveSel: '[data-save-client]', tabelle: 'customers', id: IDS.kunde, opUpdate: 'customers.update',
     feldA: 'COMPANY', spalteA: 'company', feldB: 'EMAIL', spalteB: 'email', sollB: 'neu@pc2.bh',
-    payloadB: (r) => ({ id: IDS.kunde, email: 'neu@pc2.bh', ...(r ? { expectedRevision: r } : {}) }),
+    sollB2: 'zwei@pc2.bh', payloadB: (r, v) => ({ id: IDS.kunde, email: v ?? 'neu@pc2.bh', ...(r ? { expectedRevision: r } : {}) }),
     payloadA: (r, v) => ({ id: IDS.kunde, company: v, ...(r ? { expectedRevision: r } : {}) }),
   });
   await formular('Lieferant', {
     route: '/suppliers/' + IDS.lief, editText: 'Edit', saveSel: '[data-supplier-save]', tabelle: 'suppliers', id: IDS.lief, opUpdate: 'suppliers.update',
     feldA: 'ADDRESS', spalteA: 'address', feldB: 'EMAIL', spalteB: 'email', sollB: 'neu@pc2.bh',
-    payloadB: (r) => ({ id: IDS.lief, email: 'neu@pc2.bh', ...(r ? { expectedRevision: r } : {}) }),
+    sollB2: 'zwei@pc2.bh', payloadB: (r, v) => ({ id: IDS.lief, email: v ?? 'neu@pc2.bh', ...(r ? { expectedRevision: r } : {}) }),
     payloadA: (r, v) => ({ id: IDS.lief, address: v, ...(r ? { expectedRevision: r } : {}) }),
   });
   await formular('Auftrag', {
     route: '/orders/' + IDS.auftrag, editText: 'Edit', saveSel: '[data-order-save]', tabelle: 'orders', id: IDS.auftrag, opUpdate: 'orders.update',
     feldA: 'SUPPLIER NAME', spalteA: 'supplier_name', feldB: 'SUPPLIER PRICE (BHD)', spalteB: 'supplier_price', sollB: 4100,
-    payloadB: (r) => ({ ...orderBody(), supplierPrice: 4100, ...(r ? { expectedRevision: r } : {}) }),
+    sollB2: 4200, payloadB: (r, v) => ({ ...orderBody(), supplierPrice: v ?? 4100, ...(r ? { expectedRevision: r } : {}) }),
     payloadA: (r, v) => ({ ...orderBody(), supplierName: v, ...(r ? { expectedRevision: r } : {}) }),
   });
 
@@ -473,6 +506,31 @@ try {
   else ok(!offen && (await primary.ev('return location.pathname;')) === '/clients/' + IDS.kunde, 'W nach Zurück: Kunde 1 in der Ansicht, keine übertragene Maske');
   if (offen) await mausText(primary, 'Cancel');
   ok(S(zeile('customers', IDS.kunde)) === k1Vorher && zeile('customers', IDS.kunde2).company === 'Zwei Co', 'W beide Kunden in der Datenbank unverändert');
+
+  // B1.3 Kommission: dieselben Szenarien in der Maske „Edit Consignment" (Modal); das Payout-Modell bleibt unberührt.
+  const modellVorher = S([zeile('consignments', IDS.kom).commission_type, zeile('consignments', IDS.kom).commission_rate]);
+  await formular('Kommission', {
+    route: '/consignments/' + IDS.kom, editText: 'Edit', saveSel: '[data-save-consignment]', tabelle: 'consignments', id: IDS.kom, opUpdate: 'consignments.update',
+    feldA: 'MINIMUM PRICE (BHD)', spalteA: 'minimum_price', feldB: 'AGREED PRICE (BHD)', spalteB: 'agreed_price', sollB: 6100,
+    werte: { eA: '4321', mein: '4555', fremd: '4666', verworfen: '1' },
+    sollB2: 6200, payloadB: (r, v) => ({ id: IDS.kom, agreedPrice: v ?? 6100, ...(r ? { expectedRevision: r } : {}) }),
+    payloadA: (r, v) => ({ id: IDS.kom, minimumPrice: Number(v), ...(r ? { expectedRevision: r } : {}) }),
+  });
+  const k = zeile('consignments', IDS.kom);
+  ok(S([k.commission_type, k.commission_rate]) === modellVorher && k.status === 'active' && k.consignor_id === IDS.kunde && k.product_id === 'b13-prod-1',
+    `Kommission Modell, Status, Einlieferer und Artikel unverändert (${S([k.commission_type, k.commission_rate, k.status])})`);
+  console.log('\n  ── Datensatzwechsel Kommission');
+  await gehFrisch(primary, '/consignments/' + IDS.kom); await sleep(1000);
+  await geh(primary, '/consignments/' + IDS.kom2); await sleep(1400);
+  await mausText(primary, 'Edit');
+  await tippeFeld('MINIMUM PRICE (BHD)', '999');
+  const kom1Vorher = S(zeile('consignments', IDS.kom));
+  await primary.ev('history.back(); return 1;'); await sleep(1500);
+  const kOffen = await exists(primary, '[data-save-consignment]');
+  if (NEG) ok(kOffen, `W2-NEG alter Stand: nach Zurück steht die Maske über Kommission 1 offen (${S(await wert('MINIMUM PRICE (BHD)'))})`);
+  else ok(!kOffen && (await primary.ev('return location.pathname;')) === '/consignments/' + IDS.kom, 'W2 nach Zurück: Kommission 1 in der Ansicht, keine übertragene Maske');
+  if (kOffen) await mausText(primary, 'Cancel');
+  ok(S(zeile('consignments', IDS.kom)) === kom1Vorher && zeile('consignments', IDS.kom2).minimum_price == null, 'W2 beide Kommissionen in der Datenbank unverändert');
 
   // ISOLATION: Pfade, Ports, Spuren
   const pfad = dbQ(BIZ_DB, 'SELECT 1')[0] ? BIZ_DB : '';
@@ -497,7 +555,7 @@ try {
   try { primary?.close(); } catch { /* zu */ }
   aufraeumen();
 }
-console.log(`\nb12 edit-form-draft e2e${ALT_BUILD ? ' (NEGATIVKONTROLLE alter Stand)' : ''}: ${PASS} passed, ${FAIL} failed (${Math.round((Date.now() - T0) / 1000)} s)`);
+console.log(`\nb12/b13 edit-form-draft e2e${ALT_BUILD ? ' (NEGATIVKONTROLLE vor B1.2)' : ALT13 ? ' (NEGATIVKONTROLLE Stand B1.2)' : ''}: ${PASS} passed, ${FAIL} failed (${Math.round((Date.now() - T0) / 1000)} s)`);
 if (FAIL) { for (const f of fails) console.log('  FAIL ' + f); process.exit(1); }
-console.log(ALT_BUILD ? 'B12_NEGATIVE_CONTROL_REPRODUCED' : 'B12_EDIT_FORM_DRAFT_E2E_PROVED');
+console.log(ALT_BUILD ? 'B12_NEGATIVE_CONTROL_REPRODUCED' : ALT13 ? 'B13_NEGATIVE_CONTROL_REPRODUCED' : 'B13_EDIT_FORM_DRAFT_E2E_PROVED');
 process.exit(0);

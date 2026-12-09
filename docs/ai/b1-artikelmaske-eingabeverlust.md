@@ -102,7 +102,7 @@ In diesen Detailseiten setzt ein Effekt das Formular bei **jeder** neuen Store-I
 
 Ein Neuladen während der Bearbeitung (Abgleich, eine andere Seite speichert) verwirft dort ungespeicherte Eingaben. Das ist ein anderer Mechanismus als hier (kompletter Reset statt veraltetem Schnappschuss) und gehört in einen eigenen Schritt.
 
-**Erledigt in B1.2** (`b1-2-masken-entwurf.md`): Kunde, Lieferant und Auftrag. ConsignmentDetail bleibt als Finding F-B12-1 offen.
+**Erledigt in B1.2** (`b1-2-masken-entwurf.md`): Kunde, Lieferant und Auftrag. ConsignmentDetail ist in B1.3 erledigt (`b1-3-kommission-entwurf.md`).
 
 ## Offen
 
