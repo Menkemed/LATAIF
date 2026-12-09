@@ -77,8 +77,8 @@ const basis = {
   ok((pd.match(/basis\.current = \{ form: \{ \.\.\.product \}/g) ?? []).length === 4, 'W3 Ausgangsstand: beim Öffnen (Knopf, ?edit=1) und nur nach Konflikt bzw. ausdrücklich gezeigter Überschneidung neu');
   ok((pd.match(/gesehenerStand\.current = product\.updatedAt;/g) ?? []).length === 3,
     'W4 die Standprüfung des PC2 rückt NUR beim Öffnen und nach einem gezeigten Konflikt vor — nie still beim Neuladen');
-  ok(/rebaseOnFresh\(product as unknown as Record<string, unknown>, frischAttrs, eingaben\)/.test(pd) && /images: draftSeeded \? f\.images : product\.images/.test(pd),
-    'W5 Neuladen während der Bearbeitung: aktuelle Daten + Eingaben; der Bildentwurf bleibt nach seiner eigenen Regel');
+  ok(/rebaseFormUpdater\(product as unknown as Record<string, unknown>, b\)/.test(pd) && /rebaseAttrsUpdater\(frischAttrs, b\)/.test(pd) && /images: draftSeeded \? f\.images : product\.images/.test(pd),
+    'W5 Neuladen während der Bearbeitung: aktuelle Daten + Eingaben (B1: auf dem neuesten Stand); der Bildentwurf bleibt nach seiner eigenen Regel');
   ok(/if \(zweiterKlick\.current\) \{\s*zweiterKlick\.current = false;/.test(pd) && /!aendern\.remote && liste\.some\(\(e\) => e\.changedElsewhere\)/.test(pd),
     'W6 Primary: Überschneidung wird erst gezeigt, gespeichert erst auf den zweiten Klick');
   ok(/const frisch = !!warten && media !== warten\.alteDarstellung;/.test(pd) && /wartendeFotos\.current = \{ neu, alteDarstellung: media \}/.test(pd),

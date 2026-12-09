@@ -15,7 +15,7 @@ import { buildSkuSeed, skuIsEmpty } from '@/core/products/sku-allocation';
 import { ImageUpload } from '@/components/ui/ImageUpload';
 import { ImageLightbox } from '@/components/ui/ImageLightbox';
 import { useProductStore, MEDIA_EDIT_GALLERY_BASELINE_CHANGED, type EditProductResult } from '@/stores/productStore';
-import { pendingEdits, pendingList, rebaseOnFresh, type EditBasis, type PendingEntry } from '@/core/products/edit-pending';
+import { pendingEdits, pendingList, rebaseFormUpdater, rebaseAttrsUpdater, type EditBasis, type PendingEntry } from '@/core/products/edit-pending';
 import { useSharedWrite, fehlertext } from '@/core/data/shared-write';
 // CENTRAL-UI-PARITY R6F — der Bildweg auf PC2: Plätze aus dem Entwurf, neue Fotos über die Ablage.
 import { planRemoteGallery, GalleryPlanError } from '@/core/products/gallery-plan';
@@ -57,7 +57,17 @@ function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 }
 
+/**
+ * B1 — eine Seite je Artikel. Die Route `/collection/:id` behält dieselbe Instanz, wenn nur die id wechselt (Zurück/Vor,
+ * Varianten-Zeile, Duplikat-Dialog). Eine offene Maske samt Ausgangsstand, Entwurf und Bildstatus des ALTEN Artikels
+ * würde sonst auf den neuen übertragen. Der Schlüssel macht jeden Artikel zu einer frischen Seite.
+ */
 export function ProductDetail() {
+  const { id } = useParams<{ id: string }>();
+  return <ProductDetailPage key={id ?? ''} />;
+}
+
+function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/collection');
@@ -361,11 +371,15 @@ export function ProductDetail() {
     // KONFLIKT-RÜCKWEG — aktuelle Artikeldaten, darüber NUR die Eingaben dieser Maske (gegenüber ihrem Ausgangsstand).
     // Was der Benutzer nicht angefasst hat, kommt frisch vom Artikel; die Bilder bleiben, wie oben beschrieben.
     const frischAttrs = (product.attributes ?? {}) as Record<string, unknown>;
-    const eingaben = pendingEdits(formRef.current as Record<string, unknown>, attrsRef.current as Record<string, unknown>, b);
-    const neu = rebaseOnFresh(product as unknown as Record<string, unknown>, frischAttrs, eingaben);
-    setForm((f) => ({ ...(neu.form as Partial<Product>), images: draftSeeded ? f.images : product.images }));
-    setFormAttrs(neu.attrs as Record<string, AttributeValue>);
+    // B1 — die Eingaben aus dem NEUESTEN Formularstand (Updater), nie aus dem Render-Schnappschuss: eine schon eingereihte,
+    // noch nicht gerenderte Eingabe würde sonst überschrieben (siehe rebaseFormUpdater).
+    const formNeu = rebaseFormUpdater(product as unknown as Record<string, unknown>, b);
+    const attrsNeu = rebaseAttrsUpdater(frischAttrs, b);
+    setForm((f) => ({ ...(formNeu(f as Record<string, unknown>) as Partial<Product>), images: draftSeeded ? f.images : product.images }));
+    setFormAttrs((a) => attrsNeu(a as Record<string, unknown>) as Record<string, AttributeValue>);
     if (product.updatedAt === b.form.updatedAt) return;   // derselbe Stand — nichts Neues zu melden
+    // Nur für Hinweis und Zweitklick: ein neuer Artikelstand kommt über den Store synchron, dann ist der Schnappschuss aktuell.
+    const eingaben = pendingEdits(formRef.current as Record<string, unknown>, attrsRef.current as Record<string, unknown>, b);
     const liste = pendingList(eingaben, b, product as unknown as Record<string, unknown>, frischAttrs);
     if (neuBasieren.current) {
       // Nach einem Konflikt: die Maske beruht jetzt auf DIESEM Stand (auch die Standprüfung des Fernauftrags); die Liste

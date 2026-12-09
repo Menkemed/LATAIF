@@ -113,7 +113,7 @@ Das ist der Rest des manuellen Eingriffs vom 20.10. (ITM-GLD-122 gelöscht, die 
 
 ## Offene Befunde (nicht Teil dieses Fixes, nicht behoben)
 
-1. **Bearbeitungsformular:** Der Artikel-Bearbeitungsdialog initialisiert sich kurz nach dem Öffnen neu und verwirft sehr frühe Eingaben. In der Probe reproduziert (Notiz leer). Nicht bildbezogen.
+1. **Bearbeitungsformular:** Der Artikel-Bearbeitungsdialog initialisiert sich kurz nach dem Öffnen neu und verwirft sehr frühe Eingaben. In der Probe reproduziert (Notiz leer). Nicht bildbezogen. **B1 (Release B):** Ursache und Fix auf `fix/product-edit-input-loss`, siehe `b1-artikelmaske-eingabeverlust.md`; nicht released.
 2. **Eigene Änderungen beim Abgleich:** Der Primary empfängt eigene ältere Changelog-Zeilen ohne allgemeinen Herkunftsfilter. Für `products.images` ist das abgefangen, allgemein bleibt es bestehen.
 3. ~~**Produktion:** Die Umstellung der 5 Altartikel steht dort aus.~~ Erledigt am 09.12.2026.
 4. **Medien ohne Datei (unverändert, schon vor der Umstellung):** 57 Medienobjekte (57 Master- und 57 Varianten-Generationen) haben keine Datei unter `media/`. Keines ist aktiv verlinkt. Der Stand ist identisch zur Sicherung `2026-12-09_vor-altfoto-umstellung`. Nicht angefasst.

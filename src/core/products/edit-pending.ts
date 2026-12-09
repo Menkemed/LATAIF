@@ -54,6 +54,20 @@ export function rebaseOnFresh(fresh: Werte, freshAttrs: Werte, pending: PendingE
   return { form: { ...fresh, ...pending.fields }, attrs };
 }
 
+/**
+ * B1 (Eingabeverlust kurz nach dem Öffnen) — das Neu-Aufsetzen der Maske als React-UPDATER, also auf dem NEUESTEN Stand des
+ * Formulars statt auf dem Schnappschuss des letzten Renders. Grund: Der Effekt, der die Maske neu aufsetzt, kann laufen, NACHDEM
+ * eine Eingabe schon eingereiht, aber noch nicht gerendert ist (z. B. wenn die Galerie fertig lädt und `draftSeeded` kippt: dieser
+ * Commit läuft nicht synchron, sein Effekt wird erst vor der nächsten Eingabe nachgeholt). Ein Schnappschuss kennt diese Eingabe
+ * nicht und hat sie überschrieben. Der Updater sieht sie immer. Bilder entscheidet weiter der Aufrufer.
+ */
+export function rebaseFormUpdater(fresh: Werte, basis: EditBasis): (latest: Werte) => Werte {
+  return (latest) => rebaseOnFresh(fresh, {}, { fields: pendingEdits(latest, basis.attrs, basis).fields, attrs: {} }).form;
+}
+export function rebaseAttrsUpdater(freshAttrs: Werte, basis: EditBasis): (latest: Werte) => Werte {
+  return (latest) => rebaseOnFresh({}, freshAttrs, { fields: {}, attrs: pendingEdits(basis.form, latest, basis).attrs }).attrs;
+}
+
 export interface PendingEntry {
   key: string;
   attr: boolean;
