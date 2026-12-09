@@ -50,9 +50,17 @@ const cap = await import('../../src/core/media/capture-profile.ts');
   // MOBILE-PURCHASE — der Einzelfoto-Modus „Purchase Photo" ist entfernt; es bleiben die zwei Aufnahmewege.
   ok(uses.length === 2 && uses.every((c) => /, 1600, 0\.85\)$/.test(c)), `PROFIL das Handy nimmt bewusst größer auf (KI-Vorlage, keine Brückenfrist) (${S(uses)})`);
   const iu = code(src('src/components/ui/ImageUpload.tsx'));
-  ok(/import \{ captureImage \} from '@\/core\/media\/capture-profile'/.test(iu) && /await captureImage\(file\)/.test(iu) && !/compressImage|toDataURL/.test(iu),
-    'PROFIL die EINE Auswahl des Desktops rechnet nicht selbst, sie nutzt das Profil');
-  ok(/try \{\s*newImages\.push\(await captureImage\(file\)\);\s*\} catch \{\s*unreadable\+\+;/.test(iu) && /data-image-upload-skipped/.test(iu),
+  // Seit dem Zuschnitt (491801fb/6b1f8288, v0.8.129) läuft jede gewählte Datei über `cropFile`: ohne Zuschnitt direkt in
+  // `captureImage`, mit Zuschnitt der Ausschnitt ODER „Without cropping" — beide wieder in `captureImage`. Derselbe Vertrag.
+  ok(/import \{ captureImage \} from '@\/core\/media\/capture-profile'/.test(iu) && !/compressImage|toDataURL|createImageBitmap|getContext\(/.test(iu)
+    && /async function cropFile\(file: File, src\?: string\): Promise<string \| null> \{\s*if \(!crop\) return captureImage\(file\);/.test(iu)
+    && /if \(r\.kind === 'cancel'\) return null;\s*return captureImage\(r\.kind === 'crop' \? new File\(\[r\.blob\][^)]*\) : file\);/.test(iu)
+    && (iu.match(/\bnewImages\.push\(/g) ?? []).length === 1 && /const url = await cropFile\(file\);\s*if \(url\) newImages\.push\(url\);/.test(iu)
+    && /replaceImage\(index, await captureImage\(new File\(\[r\.blob\]/.test(iu)
+    && /const url = await cropFile\(file\);\s*if \(url\) replaceImage\(index, url\);/.test(iu),
+    'PROFIL die EINE Auswahl des Desktops rechnet nicht selbst, sie nutzt das Profil (mit und ohne Zuschnitt, Neu und Ersetzen)');
+  ok(/for \(const file of toProcess\) \{\s*if \(!file\.type\.startsWith\('image\/'\)\) \{ unreadable\+\+; continue; \}\s*try \{\s*const url = await cropFile\(file\);\s*if \(url\) newImages\.push\(url\);\s*\} catch \{\s*unreadable\+\+;\s*\}\s*\}\s*setSkipped\(unreadable\);\s*if \(newImages\.length\) onChange\(\[\.\.\.images, \.\.\.newImages\]\);/.test(iu)
+    && /data-image-upload-skipped=\{skipped\}/.test(iu),
     'PROFIL eine unlesbare Datei wird übersprungen und genannt, die gültigen bleiben');
   const cp = code(src('src/core/media/capture-profile.ts'));
   ok(/fillStyle = '#FFFFFF'/.test(cp) && /toDataURL\('image\/jpeg', CAPTURE_JPEG_QUALITY\)/.test(cp), 'PROFIL Transparenz auf Weiß (wie der Normalisierer), JPEG');
