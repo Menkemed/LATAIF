@@ -1,6 +1,6 @@
 # Runbook: Altfoto-Umstellung (5 Altartikel) + Changelog-Verschlankung
 
-Stand: 09.12.2026. Fix lokal auf `fix/legacy-photo-cutover` (Commit `4d691864`, Basis v0.8.129 `5d05ee0b`). Auf isolierten Kopien geprüft. **Produktiv noch nicht ausgeführt.**
+Stand: 09.12.2026. Fix `4d691864` (Basis v0.8.129 `5d05ee0b`), integriert auf `release/v0.8.130` und vorgemerkt für **v0.8.130** (Release Notes `RELEASE_NOTES_v0.8.130.md`), noch nicht released. Auf isolierten Kopien geprüft. **Produktiv noch nicht ausgeführt.**
 
 Jeder dieser Schritte braucht eine eigene Owner-Freigabe:
 - Release
