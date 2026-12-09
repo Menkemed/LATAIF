@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useRecordDraft } from '@/core/forms/useRecordDraft';
+import { draftConflictQuestion } from '@/core/forms/edit-draft';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft, Edit3, Phone, MessageCircle, Mail, Save, Trash2, Sparkles,
@@ -97,7 +99,16 @@ function MethodIcon({ method }: { method: string }) {
   return <Wallet size={14} style={{ color: '#6B7280' }} />;
 }
 
+/** B1.2 — eine Seite je Datensatz: wechselt nur die id (Zurück/Vor, Verknüpfung), beginnt die Seite frisch — keine offene
+ * Maske, kein Ausgangsstand und kein Entwurf des vorigen Datensatzes. */
 export function CustomerDetail() {
+  const { id } = useParams<{ id: string }>();
+  return <CustomerDetailPage key={id ?? ''} />;
+}
+
+const kundeAlsForm = (c: Customer): Partial<Customer> => ({ ...c });
+
+function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/clients');
@@ -191,9 +202,9 @@ export function CustomerDetail() {
   const goldCreditSummary = useMemo(() => id ? getGoldCreditByCustomer(id) : [], [id, getGoldCreditByCustomer, allGoldCredits]);
   const customerGoldCredits = useMemo(() => id ? getGoldCreditsByCustomer(id) : [], [id, getGoldCreditsByCustomer, allGoldCredits]);
 
-  useEffect(() => {
-    if (customer) { setForm({ ...customer }); setIdPhoto(undefined); }
-  }, [customer]);
+  // B1.2 — Neuladen (eigene Handlung, Abgleich, anderer Rechner) setzt die offene Maske nicht mehr zurück: aktuelle Daten,
+  // darüber die Eingaben dieser Maske. Der Bildwunsch wird nur außerhalb des Bearbeitens zurückgesetzt.
+  const entwurf = useRecordDraft(customer, editing, setForm, kundeAlsForm, () => setIdPhoto(undefined));
 
   const customerInvoices = useMemo(
     () => id ? invoices.filter(i => i.customerId === id).sort((a, b) => (b.issuedAt || b.createdAt).localeCompare(a.issuedAt || a.createdAt)) : [],
@@ -242,6 +253,11 @@ export function CustomerDetail() {
     if (Object.keys(errs).length === 0 && openingDirty && !(await window.confirm(
       'The opening position below is not recorded yet. "Save" only saves the contact details — save them without it?',
     ))) return;
+    if (Object.keys(errs).length === 0) {
+      // B1.2 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben.
+      const konflikte = entwurf.conflicts(form);
+      if (konflikte.length > 0 && !(await window.confirm(draftConflictQuestion(konflikte)))) return;
+    }
     if (Object.keys(errs).length > 0) {
       setTimeout(() => {
         const firstKey = Object.keys(errs)[0];

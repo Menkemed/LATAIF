@@ -102,6 +102,8 @@ In diesen Detailseiten setzt ein Effekt das Formular bei **jeder** neuen Store-I
 
 Ein Neuladen während der Bearbeitung (Abgleich, eine andere Seite speichert) verwirft dort ungespeicherte Eingaben. Das ist ein anderer Mechanismus als hier (kompletter Reset statt veraltetem Schnappschuss) und gehört in einen eigenen Schritt.
 
+**Erledigt in B1.2** (`b1-2-masken-entwurf.md`): Kunde, Lieferant und Auftrag. ConsignmentDetail bleibt als Finding F-B12-1 offen.
+
 ## Offen
 
 - Die Hintergrund-Aktualisierung durch einen echten zweiten Rechner ist nur als Unit-Fall (U4, U5) belegt. In der UI ist der Hintergrund-Commit durch das Fertigladen der Galerie (R1) belegt.

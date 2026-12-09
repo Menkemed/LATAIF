@@ -1,6 +1,8 @@
 // Plan §Supplier §8: Detail-View mit Ledger + Purchase/Payment/Return-Historie
 import { SettleOrderGoldModal } from '@/components/gold/SettleOrderGoldModal';
 import { useEffect, useMemo, useState } from 'react';
+import { useRecordDraft } from '@/core/forms/useRecordDraft';
+import { draftConflictQuestion } from '@/core/forms/edit-draft';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Building2, Edit3, Link2, Save, Trash2, Unlink, User } from 'lucide-react';
 import { LinkSupplierClientModal, UnlinkSupplierClientModal } from '@/components/suppliers/LinkSupplierClientModal';
@@ -64,7 +66,18 @@ const CREDIT_KIND_LABEL: Record<SupplierCreditDisplay['kind'], string> = {
   repayment_claim: 'Repayment Claim (Order Cost)',
 };
 
+/** B1.2 — eine Seite je Datensatz: wechselt nur die id (Zurück/Vor, Verknüpfung), beginnt die Seite frisch — keine offene
+ * Maske, kein Ausgangsstand und kein Entwurf des vorigen Datensatzes. */
 export function SupplierDetail() {
+  const { id } = useParams<{ id: string }>();
+  return <SupplierDetailPage key={id ?? ''} />;
+}
+
+// Der Bildwunsch (`cprImage`) beginnt unverändert — den gespeicherten Stand zeigt IdentityPhotoField selbst.
+const LIEFERANT_STRIKT = ['cprImage'] as const;
+const lieferantAlsForm = (s: Supplier): Partial<Supplier> => ({ ...s, cprImage: undefined });
+
+function SupplierDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/suppliers');
@@ -199,15 +212,10 @@ export function SupplierDetail() {
   );
   const linkedCustomerStats = linkedCustomer ? balances.customer(linkedCustomer.id) : null;
 
-  // Bestehende Formular-Synchronisierung (R6C). Die Regel meldet sie erst, seit R6D das
-  // try/finally der Rueckbuchung entfernt hat (vorher uebersprang der Compiler die ganze Komponente).
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    // MEDIA-IDENTITY §3 — `cprImage` ist im Formular NICHT der gespeicherte Stand, sondern der
-    // WUNSCH: `undefined` heisst unveraendert, `null` entfernen, eine Daten-URL ein neues Bild.
-    // Den gespeicherten Stand zeigt `IdentityPhotoField` selbst aus der Referenz.
-    if (supplier) setForm({ ...supplier, cprImage: undefined });
-  }, [supplier]);
+  // Formular-Synchronisierung (R6C), seit B1.2 über useRecordDraft: Neuladen setzt die offene Maske nicht mehr zurück —
+  // aktuelle Daten, darüber die Eingaben dieser Maske. MEDIA-IDENTITY §3: `cprImage` ist im Formular der WUNSCH
+  // (`undefined` unverändert, `null` entfernen, Daten-URL neu), siehe lieferantAlsForm.
+  const entwurf = useRecordDraft(supplier, editing, setForm, lieferantAlsForm, undefined, LIEFERANT_STRIKT);
 
   // v0.7.7 — expenses als Dep, damit Pay-Action auf Workshop-Expenses die KPIs
   // (TOTAL PAID / OUTSTANDING) live aktualisiert. Vorher trigger nur Purchase-
@@ -271,6 +279,9 @@ export function SupplierDetail() {
     if (openingDirty && !(await window.confirm(
       'The opening position below is not recorded yet. "Save" only saves the supplier details — save them without it?',
     ))) return;
+    // B1.2 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben.
+    const konflikte = entwurf.conflicts(form);
+    if (konflikte.length > 0 && !(await window.confirm(draftConflictQuestion(konflikte)))) return;
     const r = await saveSupplierUpdate(aendern, supplier, form);
     if (r.kind !== 'ok') { setAenderFehler(`Could not save the supplier: ${fehlertext(r)}`); return; }
     setEditing(false);

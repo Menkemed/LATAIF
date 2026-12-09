@@ -2,6 +2,8 @@ import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { SettleOrderGoldModal } from '@/components/gold/SettleOrderGoldModal';
 import { optionsWithStored } from '@/core/products/choice-value';
 import { useEffect, useMemo, useState } from 'react';
+import { useRecordDraft } from '@/core/forms/useRecordDraft';
+import { draftConflictQuestion } from '@/core/forms/edit-draft';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Edit3, Trash2, Save, XCircle, ShoppingBag, MessageCircle, Download, Plus } from 'lucide-react';
 import { useGoBack } from '@/hooks/useGoBack';
@@ -98,7 +100,16 @@ function statusLabel(s: OrderStatus): string {
   return s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
+/** B1.2 — eine Seite je Datensatz: wechselt nur die id (Zurück/Vor, Verknüpfung), beginnt die Seite frisch — keine offene
+ * Maske, kein Ausgangsstand und kein Entwurf des vorigen Datensatzes. */
 export function OrderDetail() {
+  const { id } = useParams<{ id: string }>();
+  return <OrderDetailPage key={id ?? ''} />;
+}
+
+const auftragAlsForm = (o: Order): Partial<Order> => ({ ...o });
+
+function OrderDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/orders');
@@ -282,9 +293,8 @@ export function OrderDetail() {
     return pid ? products.find(p => p.id === pid) : undefined;
   }, [order, products]);
 
-  useEffect(() => {
-    if (order) setForm({ ...order });
-  }, [order]);
+  // B1.2 — Neuladen setzt die offene Maske nicht mehr zurück: aktuelle Daten, darüber die Eingaben dieser Maske.
+  const entwurf = useRecordDraft(order, editing, setForm, auftragAlsForm);
 
   if (!order) {
     return (
@@ -489,6 +499,9 @@ export function OrderDetail() {
     if (!id || !order) return;
     const fassung = order.revision;
     if (w.remote && !fassung) { alert(fehlertext(nichtAmClient('editing this order (no revision loaded)'))); return; }
+    // B1.2 — dasselbe Feld wurde inzwischen woanders geändert: nie still überschreiben.
+    const konflikte = entwurf.conflicts(form);
+    if (konflikte.length > 0 && !(await window.confirm(draftConflictQuestion(konflikte)))) return;
     if (!await w.ok('orders.update', {
       local: () => updateOrderOnPrimary(id, form),
       remote: () => orderEditBody(id, fassung, form),
