@@ -271,6 +271,33 @@ async function alteUmstellung(id: string): Promise<void> {
   ok(!!letzte && !String(letzte.data).includes('data:image'), '§E4 die neue Abgleich-Zeile trägt kein Foto');
 }
 
+// §E6 Duplikat-Zusammenführen (`mergeIntoExisting`, erreichbar über Settings → Duplicates und den Sync-Duplikat-Dialog):
+// es kopiert nur, was in der Altspalte der QUELLE steht. Eine umgestellte Quelle hat dort `[]` → kein Foto kann
+// zurück. Gegenprobe: eine NIE umgestellte Quelle bringt ihr Altbild mit (zeigt, dass die Prüfung anschlägt).
+{
+  const db = freshDb(); (globalThis as never as { __db: Db }).__db = db;
+  const inl = (id: string): boolean => clRows(db, id).some((r) => String(r.data).includes('data:image')) || bilder(db, id).includes('data:');
+  // a) umgestellte Quelle → umgestelltes Ziel
+  altArtikel(db, 'p-e6q', [altbild(106)]); altArtikel(db, 'p-e6z', [altbild(107)]);
+  await cutoverLegacyGallery('p-e6q', SCOPE); await cutoverLegacyGallery('p-e6z', SCOPE);
+  useProductStore.getState().loadProducts();
+  const cl0 = n(db, 'SELECT COUNT(*) FROM sync_changelog');
+  useProductStore.getState().mergeIntoExisting('p-e6q', 'p-e6z');
+  ok(bilder(db, 'p-e6z') === '[]' && links(db, 'product', 'p-e6z') === 1 && !inl('p-e6z'), '§E6a umgestellt → umgestellt: Ziel bleibt ohne Altbild, eigene Galerie, Changelog ohne Foto');
+  ok(n(db, 'SELECT COUNT(*) FROM products WHERE id = ?', ['p-e6q']) === 0 && n(db, 'SELECT COUNT(*) FROM sync_changelog') > cl0, '§E6a Zusammenführen selbst gelaufen (Quelle weg, erfasst)');
+  // b) umgestellte Quelle → Ziel ohne Galerie: Galerie wandert, Altspalte bleibt leer
+  altArtikel(db, 'p-e6r', [altbild(108)]); altArtikel(db, 'p-e6y', []);
+  await cutoverLegacyGallery('p-e6r', SCOPE);
+  useProductStore.getState().loadProducts();
+  useProductStore.getState().mergeIntoExisting('p-e6r', 'p-e6y');
+  ok(bilder(db, 'p-e6y') === '[]' && links(db, 'product', 'p-e6y') === 1 && !inl('p-e6y'), '§E6b umgestellt → ohne Galerie: Galerie übernommen, kein Altbild, Changelog ohne Foto');
+  // c) Gegenprobe: nie umgestellte Quelle (Altbild noch in der Zeile) → die Prüfung schlägt an
+  altArtikel(db, 'p-e6s', [altbild(109)]); altArtikel(db, 'p-e6x', []);
+  useProductStore.getState().loadProducts();
+  useProductStore.getState().mergeIntoExisting('p-e6s', 'p-e6x');
+  ok(inl('p-e6x'), '§E6c Gegenprobe: eine noch eingebettete Quelle überträgt ihr Altbild (Prüfung ist scharf)');
+}
+
 // §E5 Verdrahtung: beide Leer-Wege erfassen die Änderung und prüfen die Datei
 {
   const w = codeOf(src('src/core/storage/legacy-media-wiring.ts'));

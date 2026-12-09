@@ -61,7 +61,7 @@ Dazu kommen 68 historische Changelog-Zeilen mit eingebetteten Fotos (Primary 68,
 
 **Tests:**
 - `test/media04a3b2a/cutover-historic-profile.test.ts`: 46/0.
-- `test/media-business/legacy-photo-echo.test.ts`: 21/0.
+- `test/media-business/legacy-photo-echo.test.ts`: 25/0 (seit 09.12. mit §E6 Duplikat-Zusammenführen inkl. Gegenprobe).
 - Mit dem Code vor dem Fix schlagen beide fehl.
 - 198 betroffene Testdateien bestehen; TS-Gate (`tsconfig.app.json`) ohne Fehler. Am 09.12. wiederholt in einem frischen Checkout des Commits.
 
@@ -114,6 +114,22 @@ Das ist der Rest des manuellen Eingriffs vom 20.10. (ITM-GLD-122 gelöscht, die 
 ## Offene Befunde (nicht Teil dieses Fixes, nicht behoben)
 
 1. **Bearbeitungsformular:** Der Artikel-Bearbeitungsdialog initialisiert sich kurz nach dem Öffnen neu und verwirft sehr frühe Eingaben. In der Probe reproduziert (Notiz leer). Nicht bildbezogen.
-2. **`productStore` Merge (`mergeIntoExistingOnPrimary`):** Hat das Ziel kein Altbild, wird das erste eingebettete Foto der Quelle in `images` geschrieben, auch bei einem Galerie-Ziel. Das ist ein lokaler Schreibweg; der Pull-Schutz greift hier nicht.
-3. **Eigene Änderungen beim Abgleich:** Der Primary empfängt eigene ältere Changelog-Zeilen ohne allgemeinen Herkunftsfilter. Für `products.images` ist das abgefangen, allgemein bleibt es bestehen.
-4. **Produktion:** Die Umstellung der 5 Altartikel steht dort aus.
+2. **Eigene Änderungen beim Abgleich:** Der Primary empfängt eigene ältere Changelog-Zeilen ohne allgemeinen Herkunftsfilter. Für `products.images` ist das abgefangen, allgemein bleibt es bestehen.
+3. **Produktion:** Die Umstellung der 5 Altartikel steht dort aus.
+
+## Geprüft und ungefährlich: Duplikat-Zusammenführen (Release-Gate 09.12.)
+
+`mergeIntoExisting` ist im Betrieb erreichbar: Settings → Duplicates („merge all into master“) und der Sync-Duplikat-Dialog, beide über `mergeIntoExistingOnPrimary`. Es überträgt nur das, was in der Altspalte der **Quelle** steht, und nur, wenn das Ziel keins hat.
+- Eine umgestellte Quelle hat `images = []`; ihre Galerie wandert über `mergeProductGallery`.
+- Ein schon umgestelltes Foto kann auf diesem Weg also weder in die DB noch in den Changelog zurück.
+- Belegt durch §E6a/b. Die Gegenprobe §E6c (nie umgestellte Quelle) zeigt, dass die Prüfung anschlägt.
+
+Der Pull-Schutz greift hier nicht (lokaler Schreibweg) und wird auch nicht gebraucht. Kein Code geändert.
+
+**Hinweis für den Ablauf:** Vor der produktiven Umstellung die 5 Altartikel nicht zusammenführen. Nach der Umstellung trägt kein Artikel mehr ein eingebettetes Foto (Generalprobe: 0). Neue Altbilder könnte nur ein alter 0.8.101-Client anlegen; PC2 bleibt bis zum Update aus.
+
+## Git-Stand (09.12.)
+
+- `fix/legacy-photo-cutover` = `origin/main` (`5d05ee0b`, v0.8.129) + 3 Commits (Fix, Runbook, Test/Doku Release-Gate). Fast-forward, `merge-tree` ohne Konflikt.
+- Die lokale `main` (`bfcf3e38`) ist 263 Commits hinter `origin/main` und hat keine eigenen Commits; sie ist nicht die Integrationsbasis.
+- Alle Dateien im Index LF wie im Repo. Die uncommitteten `src-tauri/gen/schemas/*.json` unterscheiden sich nur in den Zeilenenden (Build-Erzeugnis) und gehören nicht zum Fix.
