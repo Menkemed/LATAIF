@@ -15,6 +15,7 @@ import { applySyncChange, assertSyncIdentifier, SyncPoisonError } from './apply-
 import { changelogPayload } from './changelog-payload';
 import { prepareRecordImages, syncMediaGovernance, SYNC_RECORD_IMAGE_REJECTED } from './pulled-record-images';
 import { planPush, pushBody } from './push-batch';
+import { claimOwnEcho, MARK_PUSHED_SQL } from './own-echo';
 // M6-B3A §9/§11 — the client's durable quarantine writer + status reader (node-safe, driven by the
 // b3a gate too).
 import { recordClientQuarantine, quarantineStatus, type QuarantineStatus } from './quarantine';
@@ -260,10 +261,11 @@ export async function pushChanges(): Promise<number> {
 
   if (!res.ok) throw new Error(`Push failed: ${res.status}`);
 
-  // Mark as synced — genau die gesendeten.
+  // Mark as synced — genau die gesendeten. B2.1a: erst NACH der Annahme gilt ihr Echo als ausstehend
+  // (`echo_pending`), nur dann kann es später als eigenes erkannt werden (own-echo.ts).
   const ids = plan.send.map(i => unsynced[i].id as number);
   for (const id of ids) {
-    db.run(`UPDATE sync_changelog SET synced = 1 WHERE id = ?`, [id]);
+    db.run(MARK_PUSHED_SQL, [id]);
   }
   saveDatabase();
 
@@ -381,6 +383,9 @@ async function pullChanges(): Promise<number> {
   // macht die Änderung zum Quarantänefall (s. `pulled-record-images`). Vor der Transaktion, weil der
   // Normalisierer asynchron ist — aber im selben exklusiven Platz (`syncNow`), also ohne fremden
   // Schreiber zwischen Lesen und Anwenden.
+  // B2.1a — der Inhalt, wie ihn der Server geliefert hat (die Bildvorbereitung kann `data` umschreiben);
+  // nur er ist mit dem eigenen Ausgangskorb vergleichbar.
+  const rawData = new Map(changes.map((c) => [String(c.id), (c as { data?: string }).data ?? '']));
   const prepared = await prepareRecordImages(changes, (table, id, column) => {
     assertSyncIdentifier('table', table);
     assertSyncIdentifier('column', column);
@@ -400,6 +405,7 @@ async function pullChanges(): Promise<number> {
   // sie nach dem Reload gegen die DB scoren und ein Side-by-Side-Review
   // zum Mergen anbieten kann.
   const insertedProductIds: string[] = [];
+  let ownSuperseded = 0;
   // M2 / M2-A — Sicherheitsreihenfolge (durable-cursor.ts): apply batch ATOMAR → AWAIT durable
   // save → erst DANN den Cursor vorruecken.
   //   M2:   der Cursor rueckt nur nach bestaetigtem durablem Save vor (saveDatabaseDurably wirft
@@ -423,6 +429,10 @@ async function pullChanges(): Promise<number> {
           if (photo) {
             throw new SyncPoisonError(SYNC_RECORD_IMAGE_REJECTED, `[Sync] ${SYNC_RECORD_IMAGE_REJECTED}: a photo in this change cannot be stored (${photo}).`);
           }
+          // B2.1a — ein eigenes Echo, dessen Datensatz hier danach weiter geändert wurde, wird nicht
+          // angewendet: der neuere Stand steht schon in dieser Datenbank. Entschieden IN dieser Transaktion
+          // (Markierung, Anwenden und Stand teilen ein Schicksal); nach der Foto-Prüfung (PP-12 unverändert). Fremdes und Unbelegtes: wie bisher.
+          if (claimOwnEcho(db, change, rawData.get(String(change.id))) === 'own-superseded') { ownSuperseded++; return; }
           // M6-B2DE4 §5 / M6-B3A §4/§5 — the REAL apply dispatcher (control-plane denylist, canonical
           // table name, business allowlist, allowed operation, then the payload field/shape/limit
           // contract, then applyUpsert / DELETE). Every guard throws a SyncPoisonError BEFORE any SQL
@@ -458,12 +468,13 @@ async function pullChanges(): Promise<number> {
           if (durable) writeCursor(db, durable.fingerprint, Number(last_sync_id), new Date().toISOString());
           db.run('COMMIT');
         },
-        rollback: () => { db.run('ROLLBACK'); insertedProductIds.length = 0; },
+        rollback: () => { db.run('ROLLBACK'); insertedProductIds.length = 0; ownSuperseded = 0; },
       });
     },
     durableSave: saveDatabaseDurably,
     setCursor: () => localStorage.setItem(STORAGE_KEY_LAST, String(last_sync_id)),
   });
+  if (ownSuperseded > 0) console.info(`[Sync] ${ownSuperseded} own echo(es) not applied — this database changed those records again after pushing them (B2.1a)`);
 
   // Plan §LAN-Sync: nach dem Pull die betroffenen Stores neu laden — sonst
   // bleibt die UI auf dem alten Stand und neue Items vom Handy tauchen erst

@@ -323,6 +323,7 @@ CREATE TABLE IF NOT EXISTS sync_changelog (
   action      TEXT NOT NULL,     -- insert, update, delete
   data        TEXT NOT NULL,     -- JSON: full record snapshot
   synced      INTEGER DEFAULT 0,
+  echo_pending INTEGER NOT NULL DEFAULT 0, -- B2.1a: geschoben, eigenes Echo steht aus (own-echo.ts)
   created_at  TEXT NOT NULL
 );
 

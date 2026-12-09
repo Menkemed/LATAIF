@@ -174,7 +174,7 @@ Am Code bestätigt; Nachweise RV1–RV4 in `sync-integrity-audit.test.ts`, 28/0.
 | Wer vergibt die autoritative Fassung? | **Keiner zentral.** Jede Datenbank zählt selbst per Trigger. Der Server vergibt keine Fassung; `record_revision` bleibt leer. Für Änderungen des Primary an seiner eigenen DB ist der Zähler eine verlässliche Ordnung. Für Einträge anderer Datenbanken ist er es nicht. |
 | Können verschiedene Änderungen dieselbe Fassung bekommen? | **Ja** (RV1). Das passiert bei Primary + Alt-PC2 mit eigener DB und bei getrennten Zeitlinien nach dem Wiederherstellen einer Sicherung. Eine höhere fremde Fassung beweist nicht, dass sie die Primary-Änderung kennt (RV1: Fassung 3 vom PC2 verdrängt das Telefon des Primary). |
 | Wie wirken die Trigger beim Anwenden? | Der Anwendepfad setzt `revision` aus dem Schnappschuss. Bei kleinerer Fassung läuft sie rückwärts (S1). Bei gleicher Fassung mit anderem Inhalt **zählt der Trigger hoch** (RV2); danach weicht der Stand von jedem Log-Eintrag ab. Bei größerer Fassung wird sie übernommen. |
-| Wie werden eigene, enthaltene Änderungen erkannt? | Nur über Inhaltsgleichheit mit dem eigenen Ausgangskorb (`ownKey`). Der Log trägt keine Herkunft und keine Kennung (RV4). Gesendete Zeilen löscht die Aufräumung nach 7 Tagen; danach fehlt der Beleg (RV3). |
+| Wie werden eigene, enthaltene Änderungen erkannt? | Nur über Inhaltsgleichheit mit dem eigenen Ausgangskorb (`ownKey`). Der Log trägt keine Herkunft und keine Kennung (RV4). Eine Aufräumung gesendeter Zeilen (7 Tage, `changelog-retention.ts`) ist geplant, **aber nirgends eingebunden** (Korrektur in B2.1a); Zeilen verschwinden heute nur durch Wartungsskripte (z. B. D4). Fehlt die Zeile, fehlt der Beleg (RV3). |
 | Wie werden ungesendete lokale Änderungen geschützt? | Heute gar nicht. Belegbar sind sie über `sync_changelog.synced IN (0,2)` desselben Datensatzes. |
 
 **Der Konflikt mit dem Transaktionsvertrag:**
@@ -192,7 +192,7 @@ Am Code bestätigt; Nachweise RV1–RV4 in `sync-integrity-audit.test.ts`, 28/0.
 - Abgedeckt: F-B2-1 (a) Rückstand über 100, (b) Wettlauf, (c) `synced=2`; die eigene Wiederbelebung nach einem eigenen Löschen. Die Fassung läuft für eigene Echos nicht mehr rückwärts (F-B2-2 für den Primary).
 - Zusammengehörigkeit: Kopf und Zeilen einer eigenen Handlung werden gleich entschieden, weil jede Zeile einzeln ihren späteren eigenen Eintrag hat.
 - Recovery: Nach dem Wiederherstellen fehlen die späteren Zeilen im Ausgangskorb, der Eintrag wird angewendet (S6 bleibt grün).
-- Grenze: Nach 7 Tagen ist der Beleg weg, dann gilt das heutige Verhalten. Das betrifft nur Neuaufbau und Wiederholung nach langer Zeit.
+- Grenze: Fehlt die eigene Zeile (geplante Aufräumung, Wartungsskript), gilt das heutige Verhalten. Umgesetzt mit Echo-Markierung statt Inhalt allein, s. Abschnitt 6.
 
 **Optionen für fremde Einträge:**
 
@@ -201,3 +201,95 @@ Am Code bestätigt; Nachweise RV1–RV4 in `sync-integrity-audit.test.ts`, 28/0.
 3. Nach dem ersten fremden Konflikt alle weiteren fremden Einträge anhalten. Das ist konsistent, aber blockierend: ein Head-of-line-Stall, den die Quarantäne gerade abgeschafft hat.
 
 Entscheidung nötig: B2.1a umsetzen (ohne den Fremd-Teil von Punkt 3) und Option 1 für fremde Einträge?
+
+## 6. B2.1a: Schutz vor eigenen überholten Echos (umgesetzt, Review ausstehend)
+
+Freigabe: B2.1a + Option 1 (Owner, 09.12.). Fremde Einträge bleiben im Vertrag unverändert.
+
+### Regel
+
+Ein abgeholter Eintrag wird **nicht** angewendet, wenn beides gilt:
+1. **Eigen, belegt:** Diese Datenbank hat einen Eintrag mit genau diesem Inhalt (Tabelle, Datensatz, Aktion, `data`) **geschoben**, und sein Echo steht noch aus (`sync_changelog.echo_pending = 1`).
+   - Gesetzt wird die Markierung erst **nach** der Annahme durch den Server (`MARK_PUSHED_SQL`).
+   - Verbraucht wird sie vom ersten passenden Echo, in der Reihenfolge des Ausgangskorbs. Das ist dieselbe Reihenfolge, in der der Server die Einträge ablegt.
+2. **Überholt:** Für denselben Datensatz gibt es in **dieser** Datenbank einen späteren eigenen Eintrag: höhere Laufnummer `id`, egal ob gesendet, ungesendet, `synced=2`, Löschung oder Neuanlage.
+
+Alles andere wird wie bisher angewendet (`unproven`, `own-current`). Das sind fremde Einträge, eigene ohne Beleg und das jeweils jüngste eigene Echo.
+
+Die Entscheidung stützt sich **nicht** auf den Inhalt allein, die Herkunft, die Uhrzeit oder die Fassungsnummer.
+
+### Code
+
+- `src/core/sync/own-echo.ts` (neu): `claimOwnEcho`, `MARK_PUSHED_SQL`.
+- `sync-service.ts`:
+  - Der Push markiert nach der Annahme.
+  - Der Pull merkt sich den Server-Inhalt **vor** der Bildvorbereitung.
+  - Im Anwende-Schritt läuft erst die Foto-Prüfung (PP-12 unverändert), dann `claimOwnEcho`, dann `applySyncChange`.
+  - Gezählt und protokolliert wird mit `console.info`.
+- `schema.sql` und eine Migration in `database.ts`: Spalte `echo_pending INTEGER NOT NULL DEFAULT 0` (Bestand 0, alte Zeilen gelten nie als Beleg) und Index `idx_sync_changelog_record (table_name, record_id, id)`.
+- Nicht geändert: `applyUpsert`, der Vertrag und die Quarantäne, `cursor-store`, der Server (Rust), der Push-Rumpf und die Befehle.
+
+### Warum der Inhalt allein nicht reicht (Owner-Vorgabe), und wie die Markierung das löst
+
+- **A→B→A mit Wiederherstellung (E8):** Die Sicherung enthält die Einträge A1 und B2. Nach der Sicherung wurde wieder A geschrieben (A3, gleicher Inhalt wie A1). Eine Regel nur nach Inhalt hielte A3 nach dem Wiederherstellen für ein überholtes Echo von A1 und verlöre es. Mit der Markierung ist A1 längst verbraucht (`echo_pending = 0`), also bleibt A3 unbelegt und wird angewendet.
+- **Gleicher Inhalt aus verschiedenen Vorgängen**, beide geschoben und ausstehend: Sie werden in der Reihenfolge des Ausgangskorbs verbraucht. Das ist korrekt, weil der Server eigene Einträge in dieser Reihenfolge ablegt.
+
+### Transaktionen und Zusammengehörigkeit (E4, reale Vorgänge)
+
+Echte Befehle des Hauses in der Node-Umgebung:
+- Einkauf mit Zeilen, Lot und Buchung;
+- Rechnung mit Zeilen, Lot-Verbrauch und Buchung;
+- zwei Zahlungen mit Buchung;
+- Kommission mit Artikel, Verkauf und Auszahlung.
+
+Zusammen sind das 31 Changelog-Einträge in `invoices`, `invoice_lines`, `payments`, `ledger_entries`, `stock_lots`, `purchases`, `consignments` und weiteren Tabellen.
+
+Geprüft wurde die 100er-Grenze an **jeder** der 31 Schnittstellen. Nach dem ersten Lauf und nach allen Läufen ist der Gesamtstand aller 60 Sync-Tabellen zeilengenau gleich dem Stand vor dem Abgleich.
+
+Begründung:
+- Jede Entscheidung betrifft genau einen Datensatz und lässt ihn entweder auf seinem lokalen Stand (überholt) oder wendet sein jüngstes eigenes Echo an (gleich dem lokalen Stand).
+- Ein eigener Vorgang kann dadurch nicht in einen Zustand geraten, den es lokal nie gab.
+- Mit dem alten Code weichen Schnittstellen ab: Ein Rechnungskopf, ein Lot oder eine Kommission fällt zurück, während Zahlung und Buchung bleiben. Das ist genau die inkonsistente Teilanwendung, die B2.1a beseitigt.
+
+Die Entscheidung, das Verbrauchen der Markierung, die Quarantäne und der Stand laufen in **einer** Anwende-Transaktion. Ein Abbruch rollt auch die Markierungen zurück (E6).
+
+### Recovery
+
+- **Wiederherstellung einer älteren Sicherung (E8, E9):** Markierung und spätere Einträge liegen in derselben Datei wie die Daten. Spätere eigene Arbeit kommt vollständig zurück, auch wenn die Sicherung zwischen Push und Pull entstand (ausstehendes Echo).
+- **Ohne Historie:** Auch wenn die geplante Aufräumung die älteren Zeilen der Sicherung entfernt hätte (E8, geplant, heute nicht eingebunden), wird angewendet wie bisher.
+- **Unterbrochener Push (E5):**
+  - Der Server hat die Einträge, die Antwort geht verloren.
+  - Es entstehen doppelte Einträge.
+  - Es gibt keine Doppelwirkung, keine zweite Buchung und keinen zweiten Beleg. Bestand und Zahlungen bleiben unverändert.
+- **Unterbrochener Pull, Neustart, abgebrochene Anwende-Transaktion (E6):** Die Markierungen bleiben stehen oder werden zurückgerollt. Die Wiederholung entscheidet richtig.
+- **Löschung (E7):**
+  - Ein verspätetes Anlage-Echo stellt nichts wieder her.
+  - Bei Löschung und Neuanlage überlebt die Neuanlage das Echo der Löschung.
+
+### Testnachweise
+
+| Test | Ergebnis |
+|---|---|
+| `test/b2-sync/self-echo-protection.test.ts` (echter `syncNow` gegen geordnetes Server-Log, echte Befehle) | **36/0** |
+| Negativkontrolle `B21A_NEG=1` mit `sync-service.ts` aus HEAD (`e97f311e`) | **7/10 Schutzprüfungen rot**: E1, E2, E3 (synced=2 dauerhaft verloren), E4, E7 ×2 und E11 (der veraltete PC2-Auftrag geht durch). Grün bleiben nur die Endstand-Prüfungen, die auch alt konvergieren. |
+| `test/b2-sync/sync-integrity-audit.test.ts` | 28/0. Die BEFUND-Prüfungen gelten weiter: `applyUpsert` selbst ist unverändert, der Schutz sitzt im Pull. |
+| Zwei-App-Lauf `test/e2e/self-echo-b21a.e2e.mjs`: echter Test-Primary (B2.1a-Bau) und Test-Client als PC2, isoliert (Port 3011, eigene Datenordner). PC2 schreibt per Befehl X, dann 110 andere Änderungen, dann Y; „Sync Now“ schiebt 100. | **17/0** (`B21A_SELF_ECHO_E2E_PROVED`): Nach dem Lauf steht Y mit Fassung 3. Ein PC2-Auftrag mit „gesehen 2“ wird mit `RECORD_CHANGED` abgelehnt. Primary-Seite und PC2 (`customers.get`) zeigen Y; es bleiben keine ausstehenden Echos. Produktion unberührt (Changelog 7762/7819 unverändert). |
+| Negativkontrolle Zwei-App mit dem Primary-Bau vor B2.1a (`B21A_ALT=1 LATAIF_E2E_MIXED_VERSION=1`) | **14/0** (`B21A_NEGATIVE_CONTROL_REPRODUCED`): Das Echo X überschreibt Y, die Fassung fällt von 3 auf 2. Der veraltete PC2-Auftrag geht durch (ABA), Y ist endgültig verloren. |
+
+### Stand der Findings nach B2.1a
+
+| Finding | Stand |
+|---|---|
+| F-B2-1 eigenes älteres Echo überschreibt Neueres | **Teilweise behoben:** für eigene, belegte Echos im Pull (Rückstand > 100, Speichern im Lauf, `synced=2`, Löschung/Neuanlage). Offen sind eigene Echos ohne Beleg (fehlende Changelog-Zeile durch Wartung, geplante Aufräumung) und die zweite Kopie eines doppelt geschobenen Eintrags. Beide konvergieren, sobald der neuere eigene Eintrag zurückkommt; das S1b-Risiko besteht dort weiter. Ein Echo mit abgelehntem Foto wird wie bisher in die Quarantäne gelegt; seine Markierung bleibt stehen. |
+| F-B2-2 Fassung läuft rückwärts | **Teilweise behoben:** nicht mehr durch eigene belegte Echos (E1, E11). Durch fremde Einträge und unbelegte eigene weiterhin möglich. |
+| F-B2-3 veralteter fremder Vollschnappschuss | **Offen** (Option 1, Schritt 2: Vorgangskennung, Änderungsidentität, Basisfassung). PC2 und Mobile bleiben aus. |
+| F-B2-4 22 Tabellen ohne Fassung | **Offen** (Schritt 3). B2.1a braucht keine Fassung und schützt diese Tabellen gegen eigene Echos mit. |
+| F-B2-5 Schreiben ohne Changelog-Eintrag | **Offen** (Schritt 5). Ein Echo kann einen ungetrackten Schreibvorgang weiter überschreiben, wenn es das jüngste eigene ist. |
+| Wettlauf lokaler Masken-Schreibvorgänge (Schritt 4) | **Wirkung behoben**, sobald der Schreibvorgang getrackt ist (E2). Die Exklusivität selbst ist nicht geändert. |
+
+### Offene Schutzlücken (ausdrücklich)
+
+- **Gleicher Inhalt wie ein ausstehendes eigenes Echo, aber fremd:** Ein fremder Eintrag (Alt-PC2) oder ein Eintrag einer verworfenen Zeitlinie mit *exakt* demselben Vollschnappschuss verbraucht die Markierung. Er wird übersprungen, wenn der Datensatz hier danach weiter geändert wurde. Das echte Echo gilt dann als unbelegt und wird wie bisher angewendet. Der Schutz gilt in diesem Fall nicht, Daten gehen dadurch aber nicht verloren: Übersprungen wird nur ein Stand, den es hier schon gab und der hier überholt ist. Erst Schritt 2 (Änderungsidentität) schließt das.
+- **Markierungen ohne Echo:** Beim Erstkontakt mit einem Server wird ein belegter eigener Anfang per Stand übersprungen (`reconstructed`), seine Markierungen bleiben stehen. Folge wie im ersten Punkt.
+- **Zweite Kopie eines doppelt geschobenen Eintrags** (Antwort verloren): unbelegt, wird wie bisher angewendet. Liegen beide Kopien im selben Pull-Fenster, ist das ohne sichtbare Wirkung.
+- **Neuere Arbeit nach dem Wiederherstellen gegen Einträge der verworfenen Zeitlinie:** Das verhält sich wie bisher (fremd-ähnlich); Teil von Schritt 2.

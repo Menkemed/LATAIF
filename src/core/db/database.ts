@@ -2869,6 +2869,10 @@ function runMigrations(database: Database): void {
     `CREATE INDEX IF NOT EXISTS idx_agent_share_movements_transfer ON agent_share_movements(transfer_id)`,
     `CREATE INDEX IF NOT EXISTS idx_agent_share_movements_agent ON agent_share_movements(agent_id)`,
     `CREATE INDEX IF NOT EXISTS idx_agent_share_movements_target ON agent_share_movements(target_transfer_id)`,
+    // B2.1a — eigenes Echo ausstehend (gesetzt nach Annahme durch den Server, verbraucht vom ersten passenden
+    // Echo; s. core/sync/own-echo.ts). Bestand 0: alte, schon geschobene Zeilen gelten nie als Beleg.
+    `ALTER TABLE sync_changelog ADD COLUMN echo_pending INTEGER NOT NULL DEFAULT 0`,
+    `CREATE INDEX IF NOT EXISTS idx_sync_changelog_record ON sync_changelog(table_name, record_id, id)`,
   ];
   for (const sql of migrations) {
     try { database.run(sql); } catch (err) {
