@@ -1011,3 +1011,60 @@ Scope: §11.3 bis §11.5, ohne G1/G2. Keine neue Architektur; genutzt werden die
   - Ablage auf E: und F:, je 2623 Dateien, Manifest byte-gleich.
   - Beide Sicherungen geprüft (`pruefen` ok), beide Datenbanken `integrity_check` ok.
   - Diese Sicherung ist der Ausgangsstand nach Release B.
+
+## 13. v0.8.132: Correct VAT und die übrigen Transaktionslücken
+
+Scope: Correct VAT (siehe `docs/ai/correct-vat.md`) und aus §11.3 / §12.3 genau die C-Löschwege Kunde, Schuld,
+Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, keine neue Architektur.
+
+### 13.1 Umsetzung
+
+- **Maskenanschluss** in `src/core/data/store-actions-on-primary.ts` (dasselbe Muster wie §12.1, `runOnPrimary`):
+
+| Funktion | Masken |
+|---|---|
+| `deleteCustomerOnPrimary` | CustomerDetail |
+| `deleteDebtOnPrimary` | DebtsPage |
+| `deleteGoldPayableOnPrimary` | OrderDetail (Goldverbindlichkeit) |
+| `deleteOfferOnPrimary` | OfferDetail, OfferList |
+| `deleteProductOnPrimary` | ProductDetail, SettingsPage (Duplikate, einzeln und „alle außer Master") |
+| `deleteProductsOnPrimary` | WatchList (Mehrfachauswahl) |
+| `markTransferSoldOnPrimary`, `markTransferReturnedOnPrimary` | TransferTable, TransferDetail (lokaler Zweig von `w.ok`) |
+
+- Die Store-Aktionen bleiben die eine Hausfolge: Prüfungen, Löschregeln, Rechte, Changelog und Pflichtbuchungen
+  (`ledgerPostOrLog`, z. B. Darlehensstorno) unverändert. Ein Fehler mitten im Vorgang rollt alles zurück, die Maske
+  zeigt das Nein. Fernbefehle der Transfers waren schon geklammert und bleiben unverändert. Die Löschwege sind
+  Primary-only (`blockDeleteOnClient`) wie bisher.
+- **Start- und Migrationswege (§11.3 „Nicht-Store-Wege"): Entscheidung nach §11.5 Punkt 4 — bleiben lokal, kein
+  Changelog.** Sie laufen bei jedem Start auf der Datenbank des Primary, sind deterministisch aus dem Bestand
+  abgeleitet und laufen nach einem Neuaufbau erneut; PC2 hat keine eigene Geschäftsdatenbank mehr. Der einzige
+  synchronisierungspflichtige Fall (Agentenzähler `total_sales`) ist seit §12.1 geschlossen. Keine Codeänderung.
+
+### 13.2 Nachweise
+
+- `test/b2-sync/g1-0-transaction-gaps.test.ts` 37/0: je Weg Fehler mitten im Vorgang (nichts bleibt: Geschäftsdaten,
+  Hauptbuch, Changelog; Nein an der Maske) und Erfolg (vollständig, im Changelog); Löschregeln unverändert
+  (verknüpfter Artikel bleibt gesperrt).
+- Correct VAT: `test/correct-vat` 54/0 (neu V12: VAT-Export führt die berichtigte Aufteilung, Kommissionsdaten unberührt;
+  Periodensperren V7, Agentenanteil V8). Zwei-App-E2E mit sauberem PC2-Testprofil 15/0, keine doppelte Rechnung beim
+  Save-Retry.
+- Pins/Nachbarn angepasst und grün (r4c 454/0, list-nav, f9, old-stock, b1-foundation, sku-improvements). E2E:
+  agent-i-collected 95/0 (alter PC2 ohne Steuerart → Nein), r5d 108/0, r6e 395/0, stock-lot-ui 55/4 (F-132-3),
+  Mobile multi-image 47/0, item-edit 74/0. TS-Gate 0.
+
+### 13.3 Neue Befunde (nur dokumentiert, nicht behoben)
+
+- **F-132-1 `trackChange` verschluckt einen Fehler beim Schreiben der Changelog-Zeile** (`sync-service.ts`,
+  `trackFailures++` und Warnung). Auch in einer Klammer bleibt die fachliche Änderung dann ohne Changelog. Gehört zu G1
+  (Gruppe = Änderung + Changelog atomar).
+- **F-132-2 Test-PC2 legt offene Speichervorgänge unter dem echten `%LOCALAPPDATA%\com.lataif.app.e2e.client`** ab
+  (Tauri `AppLocalData` folgt nicht der Umgebungsvariable). Ein Rest aus einem früheren Lauf löst „An earlier save of
+  this kind" aus. Der Correct-VAT-E2E räumt genau diesen Test-Ordner beim Start; ältere E2E nicht.
+- **F-132-3 `test/e2e/stock-lot-ui.e2e.mjs` veraltet (Stand 23.09.):** 4 Prüfungen scheitern unabhängig von v0.8.132
+  (Altzeile `legacy_stock`, „Undo" der Umwandlung, Transfer löschen) — der Test bestätigt Rückfragen noch als natives
+  `window.confirm`, seit 28.09. kommt der App-Dialog. Die übrigen 55 Prüfungen (inkl. Umwandlung mit Steuerart) grün.
+
+### 13.4 Offen (unverändert)
+
+- Wie §12.3, ohne die hier geschlossenen Löschwege und Agenten-Transfers. Weiter offen: Kommissionsrückgabe
+  (`consignmentStore.markReturned`), `recordSales`, unbestätigte C-Aktionen (Medienpfade, `updateProduct`, `authStore`).
