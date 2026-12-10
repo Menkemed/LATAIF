@@ -1064,11 +1064,11 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
   Produktionsprüfung 10.12.). Keine Regression von v0.8.132: seit v0.8.131 keine Änderung an Mobile, Server oder Medien.
   Ob es vorher anders war, ist offen. Präzisiert (Owner): alle Fotos erscheinen als Vorschaubilder, aber keines ist
   antippbar. Ursache: die Kacheln der Detailansicht (`mobile_page.rs`, `#pdGallery`) waren rein anzeigend. **Behoben
-  lokal (nicht released):** jede Kachel ist antippbar, ihr Bild wird das große Hauptbild (Auswahl markiert, der letzte
+  für v0.8.133:** jede Kachel ist antippbar, ihr Bild wird das große Hauptbild (Auswahl markiert, der letzte
   Tipp gewinnt). Upload, Medien und Sync unverändert. Nachweis `mobile-item-edit` 78/0 (4 neue F-132-4-Prüfungen).
 - **F-132-5 Anzeige-Konvention im Correct-VAT-Fenster** (`InvoiceDetail.tsx`): Zeilenname ohne Beschreibung als
   `[brand, name].join` statt über den gemeinsamen Anzeigenamen; Pin `test/display-name` 54/1. Kosmetisch, in v0.8.132
-  enthalten, nicht behoben.
+  enthalten. **Behoben für v0.8.133:** `productDisplayName` (display-name 55/0, correct-vat 54/0).
 - **F-132-3 `test/e2e/stock-lot-ui.e2e.mjs` veraltet (Stand 23.09.):** 4 Prüfungen scheitern unabhängig von v0.8.132
   (Altzeile `legacy_stock`, „Undo" der Umwandlung, Transfer löschen) — der Test bestätigt Rückfragen noch als natives
   `window.confirm`, seit 28.09. kommt der App-Dialog. Die übrigen 55 Prüfungen (inkl. Umwandlung mit Steuerart) grün.
@@ -1098,3 +1098,8 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
 - **Sicherung `2026-12-10_nach-v0.8.132`:** E: und F: je 2629 Dateien, Manifest gleich, beide geprüft, Datenbanken ok.
   Ausgangsstand nach v0.8.132.
 - **Offen** unverändert: §13.3 (F-132-1..4), §13.4, G1/G2.
+
+### 13.6 v0.8.133 (vorbereitet, nicht veröffentlicht)
+
+- Nur F-132-4 (Mobile-Fotos antippbar, `mobile_page.rs`) und F-132-5 (Anzeigename im Correct-VAT-Fenster). Keine Änderung an
+  VAT-Berechnung, Buchhaltung, Upload, Medien oder Sync, kein Schema. Offen unverändert: F-132-1..3, §13.4, G1/G2.
