@@ -26,7 +26,8 @@ import { useCustomerStore } from '@/stores/customerStore';
 import { useInvoiceStore } from '@/stores/invoiceStore';
 import type { AgentTransfer, Invoice } from '@/core/models/types';
 import { useSharedWrites, fehlertext, nichtAmClient } from '@/core/data/shared-write';
-import { canConvertTransfer, transferBillTo, transferConvertBody, transferICollectedBlocker } from '@/core/agents/transfer-rules';
+import { canConvertTransfer, transferBillTo, transferConvertBody, transferICollectedBlocker, transferTaxSchemesIssue, type TransferTaxScheme } from '@/core/agents/transfer-rules';
+import { TransferTaxSchemeFields } from '@/components/agents/TransferTaxSchemeFields';
 import { computeAgentShare } from '@/core/agents/agent-share';
 import { AgentCollectionChoice, AgentDeductCheckboxes, deductFlagsBody, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 import { AgentSharePanel } from '@/components/agents/AgentSharePanel';
@@ -99,6 +100,8 @@ export function TransferDetail() {
   const [convertCollection, setConvertCollection] = useState<'AGENT' | 'CUSTOMER'>('AGENT');
   const [convertFlags, setConvertFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
   const [convertAgentCustomerId, setConvertAgentCustomerId] = useState('');
+  // Owner 10.12.2026 — die Steuerart der Rechnungszeile, ausdrücklich gewählt (keine Vorauswahl).
+  const [convertSchemes, setConvertSchemes] = useState<Record<string, TransferTaxScheme>>({});
   const [soldFlags, setSoldFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
   // Owner 14.11.2026 — „Edit" und „Remove" im gemeinsamen Fenster (TransferEditModal); `'remove'` öffnet es dort.
   const [editOpen, setEditOpen] = useState<false | 'edit' | 'remove'>(false);
@@ -159,6 +162,7 @@ export function TransferDetail() {
     setConvertCollection(transfer?.collectionPlan === 'CUSTOMER' ? 'CUSTOMER' : 'AGENT');
     setConvertFlags({ deductVat: transfer?.deductVat === true, deductCardFees: transfer?.deductCardFees === true });
     setInvDay(transfer?.soldAt ? transfer.soldAt.slice(0, 10) : heuteJetzt());
+    setConvertSchemes({});
     setConvertOpen(true);
   }
 
@@ -172,14 +176,17 @@ export function TransferDetail() {
     }
     const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const t = transfer!;
+    const schemeIssue = transferTaxSchemesIssue([t.id], convertSchemes);
+    if (schemeIssue) { setConvertError(schemeIssue); return; }
+    const taxScheme = convertSchemes[t.id];
     if (w.remote && !t.revision) {
       setConvertError(fehlertext(nichtAmClient('creating this invoice (no revision loaded)')));
       return;
     }
     const r = await w.save('transfers.convert_to_invoice', {
-      local: () => convertTransferOnPrimary(t.id, billTo, collection, invDay && invDay !== heuteJetzt() ? invDay : undefined),
+      local: () => convertTransferOnPrimary(t.id, billTo, taxScheme, collection, invDay && invDay !== heuteJetzt() ? invDay : undefined),
       remote: () => ({
-        ...transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
+        ...transferConvertBody({ id: t.id, revision: t.revision, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection, taxScheme),
         ...(invDay && invDay !== heuteJetzt() ? { invoiceDate: invDay } : {}),
       }),
     });
@@ -603,6 +610,8 @@ export function TransferDetail() {
             </div>
           </div>
           )}
+          {transfer && <TransferTaxSchemeFields items={[{ id: transfer.id, label: transfer.transferNumber }]} value={convertSchemes}
+            onChange={(v) => { setConvertSchemes(v); setConvertError(''); }} />}
           <div>
             <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>{convertCollection === 'CUSTOMER' ? 'END CUSTOMER' : 'BILL TO'}</span>
             {convertCollection !== 'CUSTOMER' && <div className="flex gap-2" style={{ marginBottom: 10 }}>
@@ -638,7 +647,8 @@ export function TransferDetail() {
           )}
           <div className="flex justify-end gap-3" style={{ paddingTop: 12, borderTop: '1px solid #E5E9EE' }}>
             <Button variant="ghost" onClick={() => setConvertOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void handleConvertConfirm()} disabled={w.busy} data-transfer-convert-confirm>
+            <Button variant="primary" onClick={() => void handleConvertConfirm()} data-transfer-convert-confirm
+              disabled={w.busy || !transfer || !!transferTaxSchemesIssue([transfer.id], convertSchemes)}>
               <FileText size={14} /> Create Invoice
             </Button>
           </div>

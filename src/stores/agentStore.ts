@@ -167,10 +167,21 @@ function verkaufsforderungWiederStellen(transferId: string, occurredAt: string):
  * Abrechnungsart am Transfer und der Agentenanteil wird gebucht (Aufwand an Verbindlichkeit).
  * Läuft in der Transaktion des Aufrufers; jeder Fehler (auch eine abgefangene Buchung) bricht dort alles ab.
  */
-function convertICollected(transfer: AgentTransfer, customerId: string, flags: { deductVat: boolean; deductCardFees: boolean }, invoiceDate?: string): Invoice {
+/**
+ * Owner 10.12.2026 — „Create Invoice" eines Transfers: die Steuerart der Rechnungszeile wird bei der Umwandlung
+ * AUSDRÜCKLICH gewählt (ZERO / MARGIN / VAT_10) — keine Vorauswahl, keine stille Übernahme aus dem Artikel. Ohne Wahl
+ * keine Umwandlung (am Primary wie vom PC2; geprüft hier und vorher in der Hausfolge).
+ */
+export function chosenTransferScheme(scheme: unknown, transferNumber: string): TaxScheme {
+  if (scheme === 'ZERO' || scheme === 'MARGIN' || scheme === 'VAT_10') return scheme;
+  throw new TransferActionRejected('TAX_SCHEME_REQUIRED',
+    `choose the tax scheme (Zero-rated, Margin scheme or VAT 10 %) for transfer ${transferNumber} — it is not taken from the item`);
+}
+
+function convertICollected(transfer: AgentTransfer, customerId: string, flags: { deductVat: boolean; deductCardFees: boolean }, invoiceDate?: string, taxScheme?: unknown): Invoice {
   const transferId = transfer.id;
-  const prod = query(`SELECT id, tax_scheme, purchase_price FROM products WHERE id = ?`, [transfer.productId])[0];
-  const scheme = ((prod?.tax_scheme as TaxScheme | undefined) || 'MARGIN') as TaxScheme;
+  const scheme = chosenTransferScheme(taxScheme, transfer.transferNumber);
+  const prod = query(`SELECT id, purchase_price FROM products WHERE id = ?`, [transfer.productId])[0];
   const purchasePrice = (prod?.purchase_price as number | undefined) || 0;
   const rate = scheme === 'ZERO' ? 0 : 10;
   const gross = Number(query('SELECT actual_sale_price FROM agent_transfers WHERE id = ?', [transferId])[0]?.actual_sale_price ?? 0);
@@ -284,11 +295,11 @@ interface AgentStore {
   // wird in der UI ausgeblendet.
   // v0.8.121 — `opts.collection = 'CUSTOMER'` („I collected from customer"): Kundenrechnung über den VOLLEN Verkaufspreis,
   // der Agentenanteil wird Aufwand/Verbindlichkeit. Ohne `opts` exakt wie bisher („Agent collected").
-  convertTransferToInvoice: (transferId: string, customerId: string, opts?: { collection?: 'AGENT' | 'CUSTOMER'; deductVat?: boolean; deductCardFees?: boolean; invoiceDate?: string }) => Invoice;
+  convertTransferToInvoice: (transferId: string, customerId: string, opts?: { collection?: 'AGENT' | 'CUSTOMER'; deductVat?: boolean; deductCardFees?: boolean; invoiceDate?: string; taxScheme?: TaxScheme }) => Invoice;
   // Plan §Agent §Convert §Bulk (User-Spec): mehrere sold-Transfers EINES Agents in EINE
   // gemeinsame Multi-Line-Invoice umwandeln. Validiert atomisch: alle sold, kein invoiceId,
   // alle gleicher Agent. Migriert pro Transfer bestehende Settle-Payments in die neue Invoice.
-  convertTransfersToInvoice: (transferIds: string[], customerId: string) => Invoice;
+  convertTransfersToInvoice: (transferIds: string[], customerId: string, taxSchemes?: Readonly<Record<string, TaxScheme>>) => Invoice;
   // Plan §Agent §Convert §Undo: Convert rückgängig machen. Erlaubt nur solange
   // die Invoice noch nicht (teilweise) bezahlt wurde — sonst Doppelbuchung.
   // R6E — die Hausfunktion hinter `undoTransferConversionInHouse` (Primary und PC2). Sie läuft in
@@ -881,19 +892,20 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         throw new AgentShareRejected('I_COLLECTED_BILL_TO_AGENT',
           'with "I collected from customer" the invoice goes to the END customer, not to the agent — pick the buyer, or use "Agent collected"');
       }
-      return convertICollected(transfer, customerId, { deductVat: opts.deductVat === true, deductCardFees: opts.deductCardFees === true }, opts.invoiceDate);
+      return convertICollected(transfer, customerId, { deductVat: opts.deductVat === true, deductCardFees: opts.deductCardFees === true }, opts.invoiceDate, opts.taxScheme);
     }
     // Plan §Agent §Settle+Invoice (User-Spec): bestehende Settle-Payments
     // werden in die neue Invoice migriert (statt zu blocken). Kein Geld-Verlust,
     // keine Doppelbuchung.
 
-    // Produkt aus DB ziehen — Tax-Scheme + Einkaufspreis bestimmen die Invoice-Mathematik.
+    // Owner 10.12.2026 — die Steuerart ist die bei „Create Invoice" gewählte (nie die des Artikels); der Einkaufspreis
+    // aus dem Artikel bestimmt nur die Margin-VAT (createDirectInvoice nimmt dann den Einstand des Loses).
+    const scheme = chosenTransferScheme(opts?.taxScheme, transfer.transferNumber);
     const prodRows = query(
-      `SELECT id, tax_scheme, purchase_price FROM products WHERE id = ?`,
+      `SELECT id, purchase_price FROM products WHERE id = ?`,
       [transfer.productId]
     );
     const prod = prodRows[0];
-    const scheme = ((prod?.tax_scheme as TaxScheme | undefined) || 'MARGIN') as TaxScheme;
     const purchasePrice = (prod?.purchase_price as number | undefined) || 0;
     const rate = scheme === 'ZERO' ? 0 : 10;
 
@@ -987,7 +999,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     return invoice;
   },
 
-  convertTransfersToInvoice: (transferIds, customerId) => {
+  convertTransfersToInvoice: (transferIds, customerId, taxSchemes) => {
     if (!customerId) throw new Error('Customer is required.');
     if (!transferIds || transferIds.length === 0) {
       throw new Error('No transfers selected.');
@@ -1016,13 +1028,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // Pro Transfer eine Invoice-Line bauen — Tax-Scheme + Margin-Mathematik
     // wie im Single-Convert-Pfad. Snapshot pro Line damit Mixed-Scheme-Invoices
     // (z.B. Watch via MARGIN + Strap via VAT_10) sauber aggregieren.
+    // Owner 10.12.2026 — jede Zeile mit IHRER gewählten Steuerart; fehlt eine, wird nichts umgewandelt (vor jedem Schreiben).
+    const schemeOf = new Map(ts.map(t => [t.id, chosenTransferScheme(taxSchemes?.[t.id], t.transferNumber)]));
     const lines = ts.map(t => {
       const prodRows = query(
-        `SELECT id, tax_scheme, purchase_price FROM products WHERE id = ?`,
+        `SELECT id, purchase_price FROM products WHERE id = ?`,
         [t.productId]
       );
       const prod = prodRows[0];
-      const scheme = ((prod?.tax_scheme as TaxScheme | undefined) || 'MARGIN') as TaxScheme;
+      const scheme = schemeOf.get(t.id)!;
       const purchasePrice = (prod?.purchase_price as number | undefined) || 0;
       const rate = scheme === 'ZERO' ? 0 : 10;
       const settlementGross = Number(t.settlementAmount || 0);

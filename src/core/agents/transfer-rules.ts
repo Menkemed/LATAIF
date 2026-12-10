@@ -523,9 +523,10 @@ const billToBody = (b: TransferBillTo): Record<string, unknown> =>
  *  GENAU den bisherigen Rumpf (ein älterer Primary/PC2 versteht ihn unverändert); nur „I collected" nennt die Wahl. */
 export function transferConvertBody(
   t: { id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean; collectionPlan?: 'AGENT' | 'CUSTOMER' },
-  billTo: TransferBillTo, collection?: TransferCollectionChoice,
+  billTo: TransferBillTo, collection?: TransferCollectionChoice, taxScheme?: TransferTaxScheme,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { transferId: t.id, expectedRevision: t.revision, ...billToBody(billTo) };
+  if (taxScheme) body.taxScheme = taxScheme;
   if (collection && collection.mode === 'CUSTOMER') {
     body.collection = 'CUSTOMER';
     body.deductVat = collection.deductVat === true;
@@ -575,12 +576,39 @@ export function transferICollectedBlocker(t: ICollectedView, opts: { combined?: 
   return null;
 }
 
+// ── Owner 10.12.2026 — Steuerart bei „Create Invoice" ausdrücklich wählen ───────────────────────────────────
+
+export type TransferTaxScheme = 'ZERO' | 'MARGIN' | 'VAT_10';
+/** Je Transfer (Kennung) die gewählte Steuerart seiner Rechnungszeile. */
+export type TransferTaxSchemes = Readonly<Record<string, TransferTaxScheme>>;
+export const TRANSFER_TAX_SCHEMES: readonly TransferTaxScheme[] = ['ZERO', 'MARGIN', 'VAT_10'];
+export const TRANSFER_TAX_SCHEME_LABEL: Readonly<Record<TransferTaxScheme, string>> = {
+  ZERO: 'Zero-rated (0 %)', MARGIN: 'Margin scheme', VAT_10: 'VAT 10 %',
+};
+
+/** Keine Vorauswahl, keine stille Übernahme aus dem Artikel: ohne vollständige Wahl keine Umwandlung. */
+export function transferTaxSchemesIssue(ids: readonly string[], schemes: Readonly<Record<string, unknown>> | undefined): string | null {
+  const fehlt = ids.filter((id) => !(TRANSFER_TAX_SCHEMES as readonly unknown[]).includes(schemes?.[id]));
+  if (fehlt.length === 0) return null;
+  return ids.length === 1
+    ? 'Choose the tax scheme of the invoice line (Zero-rated, Margin scheme or VAT 10 %).'
+    : `Choose the tax scheme for every item (${fehlt.length} of ${ids.length} not chosen).`;
+}
+
+export function assertTransferTaxSchemes(ids: readonly string[], schemes: Readonly<Record<string, unknown>> | undefined): void {
+  const issue = transferTaxSchemesIssue(ids, schemes);
+  if (issue) throw new TransferActionRejected('TAX_SCHEME_REQUIRED', issue);
+  const extra = Object.keys(schemes ?? {}).filter((k) => !ids.includes(k));
+  if (extra.length > 0) throw new TransferActionRejected('TAX_SCHEME_UNKNOWN_TRANSFER', 'a tax scheme names a transfer that is not part of this invoice');
+}
+
 /** Der Rumpf von `transfers.convert_many_to_invoice` — jeder Transfer mit SEINER Fassung, in der Reihenfolge der Auswahl. */
 export function transferConvertManyBody(
   ts: ReadonlyArray<{ id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean; collectionPlan?: 'AGENT' | 'CUSTOMER' }>,
-  billTo: TransferBillTo,
+  billTo: TransferBillTo, taxSchemes?: TransferTaxSchemes,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { transfers: ts.map((t) => ({ id: t.id, expectedRevision: t.revision })), ...billToBody(billTo) };
+  if (taxSchemes) body.taxSchemes = { ...taxSchemes };
   // Eine Sammelrechnung ist immer „Agent collected" — bewusst gewählt, wenn einer der Transfers Abzüge trägt.
   if (ts.some((t) => plannedForCustomer(t))) body.collection = 'AGENT';
   return body;

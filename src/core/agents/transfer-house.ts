@@ -37,7 +37,7 @@ import type { AgentTransfer } from '@/core/models/types';
 import { belongsToConsignment } from '@/core/consignment/consignment-sale-link';
 import { transferItemLabel } from '@/core/agents/transfer-item-label';
 import {
-  TransferActionRejected, agentAutoCustomer, normalizeTransferBatch, normalizeTransferCreate, planTransferCreate, transferConvertBlocker,
+  TransferActionRejected, assertTransferTaxSchemes, type TransferTaxScheme, type TransferTaxSchemes, agentAutoCustomer, normalizeTransferBatch, normalizeTransferCreate, planTransferCreate, transferConvertBlocker,
   transferCorrectionReason, transferEditBlocker, transferRemovePlan,
   type TransferBatchForm, type TransferBillTo, type TransferCollectionChoice, type TransferCreateForm, type TransferEditPatch, type TransferHousePort,
 } from './transfer-rules';
@@ -152,8 +152,8 @@ export interface TransferConversion {
 
 /** Die EINE Folge beider Umwandlungen: prüfen, ggf. den Kunden anlegen, dann die Hausfunktion. */
 function umwandeln(
-  ids: readonly string[], billTo: TransferBillTo, branchId: string, combined: boolean, collection?: TransferCollectionChoice,
-  invoiceDate?: string,
+  ids: readonly string[], billTo: TransferBillTo, branchId: string, combined: boolean, taxSchemes: TransferTaxSchemes,
+  collection?: TransferCollectionChoice, invoiceDate?: string,
 ): TransferConversion {
   const iCollected = collection?.mode === 'CUSTOMER';
   // v0.8.122 — gewähltes Rechnungsdatum (nur Einzelrechnung): nicht vor dem Verkaufstag, nicht in der Zukunft, offen.
@@ -174,6 +174,8 @@ function umwandeln(
     throw new TransferActionRejected('I_COLLECTED_NEEDS_END_CUSTOMER', '"I collected from customer" needs the end customer — pick the client who bought the item');
   }
   if (ids.length === 0) throw new TransferActionRejected('NO_TRANSFERS_SELECTED', 'no transfers selected');
+  // Owner 10.12.2026 — vollständige, ausdrückliche Steuerwahl je Transfer, VOR allem anderen (keine stille Übernahme).
+  assertTransferTaxSchemes(ids, taxSchemes);
   if (new Set(ids).size !== ids.length) {
     throw new TransferActionRejected('TRANSFER_LISTED_TWICE', 'a transfer is listed twice');
   }
@@ -232,8 +234,9 @@ function umwandeln(
   // Kunde am Agenten gemerkt, die alte Forderung aus dem Verkauf storniert, gezahlte
   // Abrechnungsbeträge in die Rechnung umgezogen.
   const invoice = combined
-    ? as.convertTransfersToInvoice([...ids], customerId)
+    ? as.convertTransfersToInvoice([...ids], customerId, taxSchemes)
     : as.convertTransferToInvoice(ids[0], customerId, {
+      taxScheme: taxSchemes[ids[0]],
       ...(iCollected ? { collection: 'CUSTOMER' as const, deductVat: collection?.deductVat === true, deductCardFees: collection?.deductCardFees === true } : {}),
       ...(invoiceDay ? { invoiceDate: invoiceDay } : {}),
     });
@@ -244,14 +247,17 @@ function umwandeln(
 
 /** „Create Invoice" eines Transfers (Liste und Detailseite). */
 export function convertTransferInHouse(
-  transferId: string, billTo: TransferBillTo, branchId: string, collection?: TransferCollectionChoice, invoiceDate?: string,
+  transferId: string, billTo: TransferBillTo, branchId: string, taxScheme: TransferTaxScheme | undefined,
+  collection?: TransferCollectionChoice, invoiceDate?: string,
 ): TransferConversion {
-  return umwandeln([transferId], billTo, branchId, false, collection, invoiceDate);
+  return umwandeln([transferId], billTo, branchId, false, taxScheme ? { [transferId]: taxScheme } : {}, collection, invoiceDate);
 }
 
 /** „Create Combined Invoice": mehrere verkaufte Transfers EINES Agenten in EINE Rechnung. */
-export function convertTransfersInHouse(ids: readonly string[], billTo: TransferBillTo, branchId: string): TransferConversion {
-  return umwandeln(ids, billTo, branchId, true);
+export function convertTransfersInHouse(
+  ids: readonly string[], billTo: TransferBillTo, branchId: string, taxSchemes: TransferTaxSchemes,
+): TransferConversion {
+  return umwandeln(ids, billTo, branchId, true, taxSchemes);
 }
 
 /** Eine Handlung am Primary: exklusiv, in EINER Transaktion, erst danach durabel. */
@@ -285,14 +291,14 @@ export function createTransfersOnPrimary(form: TransferBatchForm): Promise<Agent
 
 /** „Create Invoice" am Primary. */
 export function convertTransferOnPrimary(
-  transferId: string, billTo: TransferBillTo, collection?: TransferCollectionChoice, invoiceDate?: string,
+  transferId: string, billTo: TransferBillTo, taxScheme: TransferTaxScheme | undefined, collection?: TransferCollectionChoice, invoiceDate?: string,
 ): Promise<TransferConversion> {
-  return amPrimary(() => convertTransferInHouse(transferId, billTo, currentBranchId(), collection, invoiceDate));
+  return amPrimary(() => convertTransferInHouse(transferId, billTo, currentBranchId(), taxScheme, collection, invoiceDate));
 }
 
 /** „Create Combined Invoice" am Primary. */
-export function convertTransfersOnPrimary(ids: readonly string[], billTo: TransferBillTo): Promise<TransferConversion> {
-  return amPrimary(() => convertTransfersInHouse(ids, billTo, currentBranchId()));
+export function convertTransfersOnPrimary(ids: readonly string[], billTo: TransferBillTo, taxSchemes: TransferTaxSchemes): Promise<TransferConversion> {
+  return amPrimary(() => convertTransfersInHouse(ids, billTo, currentBranchId(), taxSchemes));
 }
 
 // ── R6E — „Undo convert": die Umwandlung zurücknehmen, ohne die Rechnung zu löschen ──────────

@@ -44,6 +44,7 @@ import { CARD_BRANDS as CARD_BRAND_LIST } from '@/core/finance/card-fees';
 import { InvoiceActionRejected } from '@/core/invoices/invoice-cancel';
 import { recordInvoicePaymentInHouse } from '@/core/invoices/invoice-payment-house';
 import { OP_INVOICES_CORRECT_FINAL_DATE as FINAL_DATE_OP_NAME, correctFinalInvoiceDateInHouse } from '@/core/invoices/final-date-correction';
+import { OP_INVOICES_CORRECT_VAT as VAT_FIX_OP_NAME, VAT_SCHEMES, correctInvoiceVatInHouse, type VatFixLine } from '@/core/invoices/vat-correction';
 import { createDebtOffsetInHouse, DEBT_OFFSET_METHOD, type DebtOffsetInput } from '@/core/offsets/party-offsets';
 import { businessDateIssue } from '@/core/utils/business-date';
 import {
@@ -640,4 +641,54 @@ export function runFinalDateCorrection(deps: EngineDeps, identity: CommandIdenti
 registerCommand(OP_INVOICES_CORRECT_FINAL_DATE, {
   kind: 'mutation',
   handler: (payload, actor?: CommandActor) => execute(runFinalDateCorrection, OP_INVOICES_CORRECT_FINAL_DATE, payload, actor),
+});
+
+// ── Owner 10.12.2026 — „Correct VAT" vom zweiten Rechner (nur ADMIN) ─────────────────────────────────────────────
+//
+// DIESELBE Hausfolge wie am Primary (`correctInvoiceVatInHouse`): Recht, Grund, Fassung, Sperren (Rückgabe/Gutschrift,
+// Storno, Agentenanteil, Stichtag, eingereichte Quartale), Neuberechnung und Gegen-/Neubuchung am Primary, in der
+// Transaktion des Auftrags. Rumpf nur {invoiceId, lines:[{lineId, taxScheme}], reason, expectedRevision}.
+
+export const OP_INVOICES_CORRECT_VAT = VAT_FIX_OP_NAME;
+
+export interface VatFixRequest { invoiceId: string; lines: VatFixLine[]; reason: string; expectedRevision: number }
+
+export function parseVatCorrection(raw: unknown): VatFixRequest {
+  if (!isPlain(raw)) throw new InvoicePayloadError('payload must be an object');
+  for (const k of Object.keys(raw)) {
+    if (!['invoiceId', 'lines', 'reason', 'expectedRevision'].includes(k)) throw new InvoicePayloadError(`unknown field: ${k}`);
+  }
+  if (typeof raw.invoiceId !== 'string' || !raw.invoiceId.trim()) throw new InvoicePayloadError('invoiceId is required');
+  if (!Array.isArray(raw.lines) || raw.lines.length === 0) throw new InvoicePayloadError('lines must be a non-empty list');
+  const lines = raw.lines.map((l, i) => {
+    if (!isPlain(l)) throw new InvoicePayloadError(`line ${i + 1} must be an object`);
+    for (const k of Object.keys(l)) if (!['lineId', 'taxScheme'].includes(k)) throw new InvoicePayloadError(`line ${i + 1}: unknown field: ${k}`);
+    if (typeof l.lineId !== 'string' || !l.lineId.trim()) throw new InvoicePayloadError(`line ${i + 1}: lineId is required`);
+    if (!(VAT_SCHEMES as readonly unknown[]).includes(l.taxScheme)) throw new InvoicePayloadError(`line ${i + 1}: taxScheme must be ZERO, MARGIN or VAT_10`);
+    return { lineId: l.lineId.trim(), taxScheme: l.taxScheme as VatFixLine['taxScheme'] };
+  });
+  if (typeof raw.reason !== 'string') throw new InvoicePayloadError('reason is required');
+  if (!isRev(raw.expectedRevision)) throw new InvoicePayloadError('expectedRevision is required');
+  return { invoiceId: raw.invoiceId.trim(), lines, reason: raw.reason, expectedRevision: raw.expectedRevision };
+}
+
+export function runVatCorrection(deps: EngineDeps, identity: CommandIdentity, raw: unknown): Promise<CommandOutcome> {
+  const req = parseVatCorrection(raw);
+  return runRemoteCommand(deps, identity, () => {
+    try {
+      const r = correctInvoiceVatInHouse(
+        { invoiceId: req.invoiceId, lines: req.lines, reason: req.reason, expectedRevision: req.expectedRevision },
+        { branchId: identity.branchId, userId: identity.userId, now: deps.now(), role: (identity as CommandIdentity & { role?: string }).role },
+      );
+      return { ...stateOf(req.invoiceId), ...r } as unknown as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof InvoiceActionRejected) throw new CommandRejected(err.code, err.message);
+      throw err;
+    }
+  });
+}
+
+registerCommand(OP_INVOICES_CORRECT_VAT, {
+  kind: 'mutation',
+  handler: (payload, actor?: CommandActor) => execute(runVatCorrection, OP_INVOICES_CORRECT_VAT, payload, actor),
 });

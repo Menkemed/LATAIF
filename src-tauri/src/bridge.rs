@@ -320,6 +320,9 @@ pub const OP_TRANSFERS_REMOVE: &str = "transfers.remove";
 // Owner 19.11.2026 — „Correct final invoice date" (nur ADMIN): abschliessende Zahlung und festes Endrechnungsdatum
 // gemeinsam berichtigen, die Nummer bleibt; geprueft und gespeichert am Primary.
 pub const OP_INVOICES_CORRECT_FINAL_DATE: &str = "invoices.correct_final_date";
+// Owner 10.12.2026 — „Correct VAT" (nur ADMIN): die Steuerart je Rechnungszeile berichtigen; Brutto, Zahlungen,
+// Nummer und Datum bleiben; geprueft und gespeichert am Primary (Storno + Neubuchung), Primary == PC2.
+pub const OP_INVOICES_CORRECT_VAT: &str = "invoices.correct_vat";
 // Owner 23.11.2026 — Artikelvarianten (Loesung E): Artikel zu einem Modell verbinden, aus dem Modell nehmen bzw. die
 // Gruppierung aufheben, und „Merge Photos" (gemeinsames bestehendes Bild, Rueckgaengig). Nur die Zuordnung bzw. die
 // Bildverweise; geprueft und gespeichert am Primary, Primary == PC2.
@@ -617,6 +620,8 @@ pub const REMOTE_OPS: &[&str] = &[
     OP_TRANSFERS_REMOVE,
     // Owner 19.11.2026 — das Endrechnungsdatum berichtigen (nur ADMIN, Primary == PC2).
     OP_INVOICES_CORRECT_FINAL_DATE,
+    // Owner 10.12.2026 — die Steuerart je Rechnungszeile berichtigen (nur ADMIN, Primary == PC2).
+    OP_INVOICES_CORRECT_VAT,
     // Owner 23.11.2026 — Artikelvarianten: Modellgruppen und gemeinsame Bilder (Primary == PC2).
     OP_PRODUCT_MODELS_GROUP,
     OP_PRODUCT_MODELS_UNGROUP,

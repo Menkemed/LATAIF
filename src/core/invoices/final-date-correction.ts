@@ -83,7 +83,7 @@ function quarterLabel(key: string): string {
 }
 
 /** ADMIN — aus der Sitzung UND aus `user_branches` (dieselbe Regel wie der Buchungsstichtag). */
-function istAdmin(ctx: FinalDateCtx): boolean {
+export function istAdmin(ctx: { role?: string; userId: string; branchId: string }): boolean {
   if (!isAdminRole(ctx.role)) return false;
   const r = query('SELECT role FROM user_branches WHERE user_id = ? AND branch_id = ?', [ctx.userId, ctx.branchId])[0]?.role;
   return isAdminRole(typeof r === 'string' ? r : null);

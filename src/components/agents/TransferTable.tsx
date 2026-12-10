@@ -23,7 +23,9 @@ import { useSharedWrites, nichtAmClient, fehlertext } from '@/core/data/shared-w
 import { WriteError } from '@/components/shared/WriteError';
 import {
   canCombineTransfer, canConvertTransfer, transferBillTo, transferConvertBody, transferConvertManyBody, transferICollectedBlocker,
+  transferTaxSchemesIssue, type TransferTaxScheme,
 } from '@/core/agents/transfer-rules';
+import { TransferTaxSchemeFields } from '@/components/agents/TransferTaxSchemeFields';
 import { computeAgentShare } from '@/core/agents/agent-share';
 import { AgentCollectionChoice, AgentDeductCheckboxes, deductFlagsBody, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 import {
@@ -168,6 +170,9 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
   const [convertCollection, setConvertCollection] = useState<'AGENT' | 'CUSTOMER'>('AGENT');
   const [convertFlags, setConvertFlags] = useState<DeductFlags>({ deductVat: false, deductCardFees: false });
   const [convertAgentCustomerId, setConvertAgentCustomerId] = useState('');
+  // Owner 10.12.2026 — gewählte Steuerart je Transfer (keine Vorauswahl).
+  const [convertSchemes, setConvertSchemes] = useState<Record<string, TransferTaxScheme>>({});
+  const [bulkSchemes, setBulkSchemes] = useState<Record<string, TransferTaxScheme>>({});
 
   // Bulk Convert (Combined Invoice — User-Spec)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -258,6 +263,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     setBulkCustomerId(initialCustomerId);
     setBulkMode('existing');
     setBulkError('');
+    setBulkSchemes({});
     setBulkModal(true);
   }
 
@@ -274,13 +280,16 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     // Jeder Transfer mit SEINER gesehenen Fassung, in der Reihenfolge der Auswahl — dieselbe
     // Reihenfolge wie am Primary, sonst stuenden die Zeilen der Rechnung anders.
     const auswahl = ids.map((id) => allTransfers.find((x) => x.id === id)).filter((x): x is AgentTransfer => !!x);
+    const schemeIssue = transferTaxSchemesIssue(ids, bulkSchemes);
+    if (schemeIssue) { setBulkError(schemeIssue); return; }
+    const gewaehlt = Object.fromEntries(ids.map((id) => [id, bulkSchemes[id]])) as Record<string, TransferTaxScheme>;
     if (w.remote && auswahl.some((x) => !x.revision)) {
       setBulkError(fehlertext(nichtAmClient('creating this invoice (no revision loaded)')));
       return;
     }
     const r = await w.save('transfers.convert_many_to_invoice', {
-      local: () => convertTransfersOnPrimary(ids, billTo),
-      remote: () => transferConvertManyBody(auswahl, billTo),
+      local: () => convertTransfersOnPrimary(ids, billTo, gewaehlt),
+      remote: () => transferConvertManyBody(auswahl, billTo, gewaehlt),
     });
     if (r.kind !== 'ok') { setBulkError(fehlertext(r)); return; }
     setBulkModal(false);
@@ -321,6 +330,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     setConvertCollection(t.collectionPlan === 'CUSTOMER' ? 'CUSTOMER' : 'AGENT');
     setConvertFlags({ deductVat: t.deductVat === true, deductCardFees: t.deductCardFees === true });
     setInvDay(t.soldAt ? t.soldAt.slice(0, 10) : heuteJetzt());
+    setConvertSchemes({});
     setConvertModal(transferId);
   }
 
@@ -337,13 +347,16 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     if (iCollected && agent.customerId && convertCustomerId === agent.customerId) {
       setConvertError('"I collected from customer" bills the END customer — not the agent. Pick the buyer.'); return;
     }
+    const schemeIssue = transferTaxSchemesIssue([t.id], convertSchemes);
+    if (schemeIssue) { setConvertError(schemeIssue); return; }
+    const taxScheme = convertSchemes[t.id];
     const fassung = fassungVon(t.id, 'creating this invoice');
     if (fassung === null) return;
     const collection = iCollected ? { mode: 'CUSTOMER' as const, ...convertFlags } : undefined;
     const r = await w.save('transfers.convert_to_invoice', {
-      local: () => convertTransferOnPrimary(t.id, billTo, collection, invDay && invDay !== heuteJetzt() ? invDay : undefined),
+      local: () => convertTransferOnPrimary(t.id, billTo, taxScheme, collection, invDay && invDay !== heuteJetzt() ? invDay : undefined),
       remote: () => ({
-        ...transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection),
+        ...transferConvertBody({ id: t.id, revision: fassung, deductVat: t.deductVat, deductCardFees: t.deductCardFees, collectionPlan: t.collectionPlan }, billTo, collection, taxScheme),
         ...(invDay && invDay !== heuteJetzt() ? { invoiceDate: invDay } : {}),
       }),
     });
@@ -669,6 +682,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   Pick an existing customer or have one auto-created from the agent's data.
                 </p>
                 </>)}
+                <TransferTaxSchemeFields items={[{ id: t.id, label: t.transferNumber }]} value={convertSchemes}
+                  onChange={(v) => { setConvertSchemes(v); setConvertError(''); }} />
                 <div>
                   <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>{iCollected ? 'END CUSTOMER' : 'BILL TO'}</span>
                   {!iCollected && <div className="flex gap-2" style={{ marginBottom: 10 }}>
@@ -707,7 +722,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
           })()}
           <div className="flex justify-end gap-3" style={{ paddingTop: 12, borderTop: '1px solid #E5E9EE' }}>
             <Button variant="ghost" onClick={() => setConvertModal(null)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void handleConvertConfirm()} disabled={w.busy} data-transfer-convert-confirm>
+            <Button variant="primary" onClick={() => void handleConvertConfirm()} data-transfer-convert-confirm
+              disabled={w.busy || !convertModal || !!transferTaxSchemesIssue([convertModal], convertSchemes)}>
               <FileText size={14} /> Create Invoice
             </Button>
           </div>
@@ -766,6 +782,9 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   })}
                 </div>
 
+                <TransferTaxSchemeFields items={selectedTransfers.map((x) => ({ id: x.id, label: x.transferNumber }))} value={bulkSchemes}
+                  onChange={(v) => { setBulkSchemes(v); setBulkError(''); }} />
+
                 <p style={{ fontSize: 12, color: '#6B7280' }}>
                   Diese {selectedTransfers.length} Items werden zu EINER Multi-Line-Invoice zusammengefasst.
                   Each transfer is linked to the new invoice — no double conversion possible.
@@ -812,7 +831,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
           <div className="flex justify-end gap-3" style={{ paddingTop: 12, borderTop: '1px solid #E5E9EE' }}>
             <Button variant="ghost" onClick={() => setBulkModal(false)}>Cancel</Button>
             <Button variant="primary" onClick={() => void handleBulkConfirm()} data-transfer-bulk-confirm
-              disabled={!sameAgent || validSelectedIds.size === 0 || w.busy}>
+              disabled={!sameAgent || validSelectedIds.size === 0 || w.busy || !!transferTaxSchemesIssue(Array.from(validSelectedIds), bulkSchemes)}>
               <FileText size={14} /> Create Invoice
             </Button>
           </div>

@@ -35,6 +35,8 @@ import { fetchFromPrimary, readsFromPrimary } from '@/core/data/primary-source';
 import { useSharedRead } from '@/core/data/shared-read';
 import { invoiceDocumentDate } from '@/core/invoices/invoice-document-date';
 import { correctFinalInvoiceDateOnPrimary } from '@/core/invoices/final-date-correction';
+import { correctInvoiceVatOnPrimary, vatSplitKeepingGross, VAT_SCHEMES } from '@/core/invoices/vat-correction';
+import type { LineScheme } from '@/core/invoices/line-derivation';
 import { usePartyBalances } from '@/core/parties/use-party-balances';
 import { localReadContext } from '@/core/data/read-context';
 import { invoiceA5Logos } from '@/core/pdf/invoice-a5-logos';
@@ -163,6 +165,10 @@ export function InvoiceDetail() {
   const [finalDateOpen, setFinalDateOpen] = useState(false);
   const [finalDateValue, setFinalDateValue] = useState('');
   const [finalDateReason, setFinalDateReason] = useState('');
+  // Owner 10.12.2026 — „Correct VAT" (ADMIN): Steuerart je Zeile, Pflichtgrund.
+  const [vatFixOpen, setVatFixOpen] = useState(false);
+  const [vatFixSchemes, setVatFixSchemes] = useState<Record<string, LineScheme>>({});
+  const [vatFixReason, setVatFixReason] = useState('');
   const [cancelRefundMethod, setCancelRefundMethod] = useState<'cash' | 'bank' | 'benefit'>('bank');
 
   useEffect(() => { loadInvoices(); loadCustomers(); loadProducts(); loadCategories(); loadSalesReturns(); loadCreditNotes(); loadRepairs(); loadEmployees(); }, [loadInvoices, loadCustomers, loadProducts, loadCategories, loadSalesReturns, loadCreditNotes, loadRepairs, loadEmployees]);
@@ -490,6 +496,25 @@ export function InvoiceDetail() {
     loadInvoices();
   }
 
+  // Owner 10.12.2026 — „Correct VAT": am Primary die Hausfolge, am PC2 derselbe geprüfte Auftrag (invoices.correct_vat).
+  // Geprüft und gespeichert am Primary (ADMIN, Grund, Fassung, Sperren); Brutto, Zahlungen, Nummer und Datum bleiben.
+  async function vatKorrigieren() {
+    if (!id || !invoice) return;
+    const fassung = invoice.revision;
+    if (w.remote && !fassung) { alert(fehlertext(nichtAmClient('correcting the VAT (no revision loaded)'))); return; }
+    const lines = invoice.lines
+      .filter((l) => vatFixSchemes[l.id] && vatFixSchemes[l.id] !== l.taxScheme)
+      .map((l) => ({ lineId: l.id, taxScheme: vatFixSchemes[l.id] }));
+    const eingabe = { invoiceId: id, lines, reason: vatFixReason, expectedRevision: fassung ?? 0 };
+    if (!await w.ok('invoices.correct_vat', {
+      local: () => correctInvoiceVatOnPrimary(eingabe, () => loadInvoices()),
+      remote: () => eingabe,
+    })) return;
+    setVatFixOpen(false);
+    setVatFixReason('');
+    loadInvoices();
+  }
+
   async function zahlungLoeschen(paymentId: string) {
     if (!id || !invoice) return;
     const fassung = invoice.revision;
@@ -708,6 +733,17 @@ export function InvoiceDetail() {
                     onClick={() => { w.clear(); setFinalDateValue(String(belegDatum.date || '').slice(0, 10)); setFinalDateReason(''); setFinalDateOpen(true); }}
                     title="Only if the date of the completing payment was recorded wrongly">
                     Correct final date
+                  </Button>
+                )}
+                {perm.isOwner && (invoice.status === 'FINAL' || invoice.status === 'PARTIAL') && (
+                  <Button variant="ghost" data-invoice-correct-vat disabled={w.busy}
+                    onClick={() => {
+                      w.clear(); setVatFixReason('');
+                      setVatFixSchemes(Object.fromEntries(invoice.lines.map((l) => [l.id, l.taxScheme as LineScheme])));
+                      setVatFixOpen(true);
+                    }}
+                    title="Only if the tax scheme of a line was chosen wrongly — the invoice amount stays the same">
+                    Correct VAT
                   </Button>
                 )}
                 {perm.canExportData && <Button variant="ghost" onClick={handleExportVat}><Table size={14} /> VAT Export</Button>}
@@ -1574,6 +1610,57 @@ export function InvoiceDetail() {
           <Button variant="ghost" onClick={() => { setFinalDateOpen(false); w.clear(); }}>Close</Button>
           <Button variant="primary" data-final-date-save disabled={w.busy || !finalDateValue || finalDateReason.trim().length < 3}
             onClick={() => void finalDatumKorrigieren()}>Correct date</Button>
+        </div>
+      </Modal>
+
+      {/* Owner 10.12.2026 — Correct VAT (ADMIN) */}
+      <Modal open={vatFixOpen} onClose={() => { setVatFixOpen(false); w.clear(); }} title="Correct VAT" width={600}>
+        <p style={{ fontSize: 13, color: '#4B5563', marginBottom: 12 }}>
+          Only when the tax scheme of a line of <strong style={{ color: '#0F0F10' }}>{formatInvoiceDisplayShort(invoice)}</strong> was
+          chosen wrongly. The invoice amount, the customer balance, payments, number and date stay the same; only the VAT split, net
+          revenue and profit follow the new scheme. No credit or debit note is created.
+        </p>
+        <div data-vat-fix-lines style={{ marginBottom: 12 }}>
+          {invoice.lines.map((l) => {
+            const p = products.find((x) => x.id === l.productId);
+            const label = l.description || (p ? [p.brand, p.name].filter(Boolean).join(' ') : l.productId);
+            const neu = vatFixSchemes[l.id] ?? (l.taxScheme as LineScheme);
+            const split = vatSplitKeepingGross(l.lineTotal, l.purchasePriceSnapshot || 0, l.quantity || 1, neu);
+            return (
+              <div key={l.id} data-vat-fix-line={l.id} style={{ padding: '8px 0', borderBottom: '1px solid #E5E9EE' }}>
+                <div className="flex justify-between" style={{ fontSize: 12, marginBottom: 6 }}>
+                  <span style={{ color: '#0F0F10' }}>{label}</span>
+                  <span className="font-mono" style={{ color: '#4B5563' }}>
+                    <Bhd v={l.lineTotal} /> BHD · VAT <Bhd v={l.vatAmount} />{neu !== l.taxScheme && <> → <strong><Bhd v={split.vatAmount} /></strong></>}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  {VAT_SCHEMES.map((s) => (
+                    <button key={s} type="button" data-vat-fix-scheme={`${l.id}:${s}`} aria-pressed={neu === s}
+                      onClick={() => setVatFixSchemes({ ...vatFixSchemes, [l.id]: s })}
+                      style={{ padding: '5px 10px', fontSize: 12, borderRadius: 6, cursor: 'pointer',
+                        border: `1px solid ${neu === s ? '#0F0F10' : '#D5D9DE'}`, color: neu === s ? '#0F0F10' : '#6B7280',
+                        background: neu === s ? 'rgba(15,15,16,0.06)' : 'transparent' }}>
+                      {s === 'ZERO' ? 'Zero-rated (0 %)' : s === 'MARGIN' ? 'Margin scheme' : 'VAT 10 %'}{s === l.taxScheme ? ' (current)' : ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <Input label="REASON *" placeholder="why the tax scheme was wrong" value={vatFixReason}
+          data-vat-fix-reason onChange={e => setVatFixReason(e.target.value)} />
+        <div style={{ fontSize: 11, color: '#6B7280', margin: '10px 0 16px' }}>
+          Refused (nothing changes) for a cancelled invoice, an invoice with a return or credit note, an agent share already paid or
+          offset, a booking day before the accounting opening date or an invoice in a filed/paid VAT quarter.
+        </div>
+        <WriteError text={w.fehler} />
+        <div className="flex justify-end gap-3">
+          <Button variant="ghost" onClick={() => { setVatFixOpen(false); w.clear(); }}>Close</Button>
+          <Button variant="primary" data-vat-fix-save
+            disabled={w.busy || vatFixReason.trim().length < 3 || !invoice.lines.some((l) => vatFixSchemes[l.id] && vatFixSchemes[l.id] !== l.taxScheme)}
+            onClick={() => void vatKorrigieren()}>Correct VAT</Button>
         </div>
       </Modal>
 

@@ -301,6 +301,8 @@ export const OPERATION_PERMISSIONS: Readonly<Record<string, PermissionRule | nul
   'purchases.correct_payment_date': owner('PurchaseDetail: perm.isOwner (correct a payment date)'),
   // Owner 19.11.2026 — das Endrechnungsdatum berichtigen: nur ADMIN (die Hausfolge prüft zusätzlich user_branches).
   'invoices.correct_final_date': owner('InvoiceDetail: perm.isOwner (correct the final invoice date)'),
+  // Owner 10.12.2026 — „Correct VAT": nur ADMIN (die Hausfolge prüft zusätzlich user_branches).
+  'invoices.correct_vat': owner('InvoiceDetail: perm.isOwner (correct the VAT of an invoice)'),
   // CUSTOMER ACCOUNT C — „Settle Balance" und „Undo settlement" im Kundenkonto: dasselbe Recht wie „Record Payment"
   // (und wie „Remove offset" auf der Rechnung, `invoices.delete_payment`). Keine neue Rolle.
   'customers.settle_balance': RECORD_PAYMENTS,

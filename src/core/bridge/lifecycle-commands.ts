@@ -33,7 +33,10 @@ import { nextOrderStatus, isAllowedOrderAdvance } from '@/core/orders/order-stat
 import { repairStatusTargetsOfRow as statusTargetsOfRow } from '@/core/repairs/repair-transition-row';
 import { RepairActionRejected, isRepairTaxScheme, repairInvoiceBlocker } from '@/core/repairs/repair-rules';
 import { REPAIR_LINE_COST_MESSAGE, repairLineCostIssue } from '@/core/repairs/repair-work-source';
-import { TransferActionRejected, transferConvertBlocker, type TransferBillTo, type TransferCollectionChoice } from '@/core/agents/transfer-rules';
+import {
+  TRANSFER_TAX_SCHEMES, TransferActionRejected, transferConvertBlocker, type TransferBillTo, type TransferCollectionChoice,
+  type TransferTaxScheme, type TransferTaxSchemes,
+} from '@/core/agents/transfer-rules';
 import { convertTransferInHouse, convertTransfersInHouse, type TransferConversion } from '@/core/agents/transfer-house';
 import { VatPeriodFiled } from '@/core/tax/vat-period-lock';
 import { assertHouseBranch } from './remote-create-support';
@@ -1244,6 +1247,8 @@ export interface ConvertTransferRequest extends BillToFields {
   agentChosen?: true;
   /** v0.8.122 — gewähltes Rechnungsdatum (JJJJ-MM-TT); fehlt = heute (alter PC2). */
   invoiceDate?: string;
+  /** Owner 10.12.2026 — die gewählte Steuerart der Rechnungszeile; fehlt sie (alter PC2), lehnt die Hausfolge ab. */
+  taxScheme?: TransferTaxScheme;
 }
 
 /**
@@ -1284,7 +1289,10 @@ function parseCollection(raw: Record<string, unknown>): TransferCollectionChoice
 
 export function parseConvertTransfer(raw: unknown): ConvertTransferRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transferId', 'customerId', 'autoCustomer', 'expectedRevision', 'collection', 'deductVat', 'deductCardFees', 'invoiceDate']);
+  onlyKnownFields(raw, ['transferId', 'customerId', 'autoCustomer', 'expectedRevision', 'collection', 'deductVat', 'deductCardFees', 'invoiceDate', 'taxScheme']);
+  if (raw.taxScheme !== undefined && !(TRANSFER_TAX_SCHEMES as readonly unknown[]).includes(raw.taxScheme)) {
+    throw new FinancialPayloadError('taxScheme must be ZERO, MARGIN or VAT_10');
+  }
   if (raw.invoiceDate !== undefined && (typeof raw.invoiceDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.invoiceDate))) {
     throw new FinancialPayloadError('invoiceDate must be a day (YYYY-MM-DD)');
   }
@@ -1296,6 +1304,7 @@ export function parseConvertTransfer(raw: unknown): ConvertTransferRequest {
     ...(collection ? { collection } : {}),
     ...(raw.collection === 'AGENT' ? { agentChosen: true as const } : {}),
     ...(typeof raw.invoiceDate === 'string' ? { invoiceDate: raw.invoiceDate } : {}),
+    ...(raw.taxScheme !== undefined ? { taxScheme: raw.taxScheme as TransferTaxScheme } : {}),
   };
 }
 
@@ -1351,7 +1360,7 @@ export function runConvertTransfer(deps: EngineDeps, identity: CommandIdentity, 
       // Kunde aus dem Agenten, dann der Weg des Hauses — eine Rechnung über den Abrechnungsbetrag,
       // die alte Forderung aus dem Verkauf zurückgenommen, bereits gezahlte Abrechnungsbeträge in
       // die Rechnung umgezogen. Alles in DIESER Transaktion.
-      out = convertTransferInHouse(req.transferId, billToOf(req), identity.branchId, req.collection, req.invoiceDate);
+      out = convertTransferInHouse(req.transferId, billToOf(req), identity.branchId, req.taxScheme, req.collection, req.invoiceDate);
     } catch (err) {
       throw alsUrteil(err);
     }
@@ -1371,11 +1380,17 @@ export interface ConvertTransfersRequest extends BillToFields {
   transfers: TransferRef[];
   /** v0.8.121 — `collection: 'AGENT'` ausdrücklich (eine Sammelrechnung ist immer „Agent collected"). */
   agentChosen?: true;
+  /** Owner 10.12.2026 — die gewählte Steuerart je Transfer (vollständig; prüft die Hausfolge). */
+  taxSchemes: TransferTaxSchemes;
 }
 
 export function parseConvertTransfers(raw: unknown): ConvertTransfersRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transfers', 'customerId', 'autoCustomer', 'collection']);
+  onlyKnownFields(raw, ['transfers', 'customerId', 'autoCustomer', 'collection', 'taxSchemes']);
+  if (raw.taxSchemes !== undefined && (!isPlain(raw.taxSchemes)
+    || Object.values(raw.taxSchemes).some((v) => !(TRANSFER_TAX_SCHEMES as readonly unknown[]).includes(v)))) {
+    throw new FinancialPayloadError('taxSchemes must map each transfer to ZERO, MARGIN or VAT_10');
+  }
   if (raw.collection !== undefined && raw.collection !== 'AGENT') {
     throw new FinancialPayloadError('a combined invoice is always "Agent collected" — collection must be AGENT');
   }
@@ -1383,6 +1398,7 @@ export function parseConvertTransfers(raw: unknown): ConvertTransfersRequest {
     transfers: parseTransferRefs(raw, 'transfers'),
     ...parseBillTo(raw),
     ...(raw.collection === 'AGENT' ? { agentChosen: true as const } : {}),
+    taxSchemes: (isPlain(raw.taxSchemes) ? raw.taxSchemes : {}) as TransferTaxSchemes,
   };
 }
 
@@ -1401,7 +1417,7 @@ export function runConvertTransfers(deps: EngineDeps, identity: CommandIdentity,
     }
     let out: TransferConversion;
     try {
-      out = convertTransfersInHouse(req.transfers.map((t) => t.id), billToOf(req), identity.branchId);
+      out = convertTransfersInHouse(req.transfers.map((t) => t.id), billToOf(req), identity.branchId, req.taxSchemes);
     } catch (err) {
       throw alsUrteil(err);
     }
