@@ -1623,7 +1623,7 @@ export function InvoiceDetail() {
         <div data-vat-fix-lines style={{ marginBottom: 12 }}>
           {invoice.lines.map((l) => {
             const p = products.find((x) => x.id === l.productId);
-            const label = l.description || (p ? [p.brand, p.name].filter(Boolean).join(' ') : l.productId);
+            const label = l.description || (p ? productDisplayName(p) : l.productId);
             const neu = vatFixSchemes[l.id] ?? (l.taxScheme as LineScheme);
             const split = vatSplitKeepingGross(l.lineTotal, l.purchasePriceSnapshot || 0, l.quantity || 1, neu);
             return (
