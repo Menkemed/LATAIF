@@ -15,7 +15,7 @@ import { applySyncChange, assertSyncIdentifier, SyncPoisonError } from './apply-
 import { changelogPayload } from './changelog-payload';
 import { prepareRecordImages, syncMediaGovernance, SYNC_RECORD_IMAGE_REJECTED } from './pulled-record-images';
 import { planPush, pushBody } from './push-batch';
-import { claimOwnEcho, MARK_PUSHED_SQL } from './own-echo';
+import { decideOwnEcho, MARK_PUSHED_SQL } from './own-echo';
 import { v4 as newChangeId } from 'uuid';
 // M6-B3A §9/§11 — the client's durable quarantine writer + status reader (node-safe, driven by the
 // b3a gate too).
@@ -472,7 +472,7 @@ async function pullChanges(): Promise<number> {
           // B2.1a — ein eigenes Echo, dessen Datensatz hier danach weiter geändert wurde, wird nicht
           // angewendet: der neuere Stand steht schon in dieser Datenbank. Entschieden IN dieser Transaktion
           // (Markierung, Anwenden und Stand teilen ein Schicksal); nach der Foto-Prüfung (PP-12 unverändert). Fremdes und Unbelegtes: wie bisher.
-          if (claimOwnEcho(db, change, rawData.get(String(change.id))) === 'own-superseded') { ownSuperseded++; return; }
+          if (decideOwnEcho(db, change, rawData.get(String(change.id))) === 'own-superseded') { ownSuperseded++; return; }
           // M6-B2DE4 §5 / M6-B3A §4/§5 — the REAL apply dispatcher (control-plane denylist, canonical
           // table name, business allowlist, allowed operation, then the payload field/shape/limit
           // contract, then applyUpsert / DELETE). Every guard throws a SyncPoisonError BEFORE any SQL

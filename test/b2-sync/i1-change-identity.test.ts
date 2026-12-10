@@ -78,7 +78,7 @@ const server = {
   if (u.includes('/api/sync/pull')) {
     if (server.pullFails) { server.pullFails = false; throw new TypeError('fetch failed (Pull)'); }
     const since = Number(new URL(u).searchParams.get('since') ?? 0);
-    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: _cid, ...r }) => ({ ...r }));
+    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: cid, ...r }) => (cid ? { ...r, change_id: cid } : { ...r }));
     const hook = server.onPull; server.onPull = null; if (hook) hook();   // Speichern WÄHREND des Laufs
     return { ok: true, status: 200, json: async () => ({ server_fingerprint: server.fp, changes,
       last_sync_id: changes.length ? changes[changes.length - 1].id : since, log_head: server.log.length }) };
@@ -375,8 +375,7 @@ const srvZeilen = (cid: string): number => server.log.filter((r) => r.change_id 
   const schreiber = alleSchreiber('src').map((f) => f.slice(resolvePath(repo, 'src').length + 1).replace(/\\/g, '/')).sort();
   ok(JSON.stringify(schreiber) === JSON.stringify(['core/media/coordinator.ts', 'core/sync/sync-service.ts']), `WIRE keine weiteren Changelog-Schreiber (${schreiber.join(', ')})`);
   ok(/if \(isTransactionActive\(\)\) throw new Error\('\[Sync\] push darf nicht in einer aktiven Transaktion laufen'\);/.test(svc), 'WIRE der G0-Schutz bleibt');
-  ok(/claimOwnEcho\(db, change, rawData\.get\(String\(change\.id\)\)\) === 'own-superseded'/.test(svc) && /MARK_PUSHED_SQL, \[id\]/.test(svc), 'WIRE die B2.1a-Echo-Regel bleibt unverändert (I2 ersetzt sie erst)');
-  ok(!/change_id/.test(src('src/core/sync/own-echo.ts')) && !/change_id/.test(src('src/core/sync/cursor-store.ts')), 'WIRE I2 nicht vorweggenommen: Echo und Erstkontakt noch ohne Kennung');
+  ok(/decideOwnEcho\(db, change, rawData\.get\(String\(change\.id\)\)\) === 'own-superseded'/.test(svc) && /MARK_PUSHED_SQL, \[id\]/.test(svc), 'WIRE seit I2: Echo-Entscheidung über decideOwnEcho (Kennung; B2.1a nur historisch)');
 }
 
 const rot = schutz.filter((s) => !s.c);

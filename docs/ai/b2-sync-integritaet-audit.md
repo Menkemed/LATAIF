@@ -643,3 +643,85 @@ Mögliche Erweiterung „Sync pausieren / fortsetzen“:
 | F-B2-5 (Schreibvorgang ohne Changelog-Eintrag ungeschützt; 8.4: Vorlagen, Agenten-Zähler, Trigger-Fassungen) | offen, von I1 nicht berührt | Laufzeit-Inventar; Wartung darf Zeilen mit Kennung nie löschen (7.2 Punkt 5) |
 | Laufzeit-Inventar der ~95 Store-Aktionen ohne eigene Klammer | offen, **Voraussetzung für G1** | eigener Schritt vor G1 |
 | Sichere Sync-Pause/-Fortsetzung (8.6) | dokumentiert, nicht umgesetzt | eigene Erweiterung; „Trennen“ nicht für Primary-only-Betrieb verwenden (F-B2-7) |
+
+## 10. B2-I2: Pull mit Kennung, Eigenecho nach Kennung (umgesetzt, Basis `8eac8270`)
+
+**Umfang** (I2 aus 7.6):
+- Der Server-Pull liefert `operation_id` als `change_id` mit. Historische Zeilen haben keinen Schlüssel; es wird nichts erfunden.
+- Der Primary erkennt eigene Echos nur noch an der Kennung.
+- B2.1a (Inhalt + `echo_pending`) gilt ausschließlich für Einträge ohne Kennung.
+
+G1/G2 bleiben unberührt; Single-Writer-, Revisions- und G0-Verträge sind unverändert.
+
+### 10.1 Code
+
+| Stelle | Änderung |
+|---|---|
+| `models.rs` `SyncChange` | `change_id: Option<String>`, `skip_serializing_if = None` |
+| `routes.rs` Pull | `SELECT … operation_id` |
+| `own-echo.ts` | `MARK_PUSHED_SQL` setzt `echo_pending` nur bei `change_id IS NULL`. `claimOwnEcho` sucht nur unter Einträgen ohne Kennung. Neu `decideOwnEcho`: Mit Kennung ist ein Eintrag eigen genau dann, wenn die Kennung im eigenen Ausgangskorb **für denselben Datensatz** steht; ohne Kennung → `claimOwnEcho`. |
+| `sync-service.ts` | Das Anwenden ruft `decideOwnEcho` auf, unverändert in der Anwende-Transaktion. |
+| `cursor-store.ts` | `provenOwnPrefix` belegt Einträge mit Kennung über `ownChangeIds` und nie über den Inhalt; jede Kennung belegt höchstens einen Eintrag. Für historische Einträge des übersprungenen Anfangs wird beim Neuaufbau je Kopie die älteste passende Markierung verbraucht. Spalten-tolerant für Datenbanken vor I1 (`hasChangeIdColumn`). |
+
+### 10.2 Apply- und Recovery-Vertrag
+
+Eine bekannte Kennung allein führt **nicht** zum Überspringen.
+- Übersprungen wird nur `own-superseded`: die Kennung ist eigen und derselbe Datensatz wurde hier danach weiter geändert.
+- `own-current` wird angewendet (R1).
+
+| Fall | Ergebnis | Nachweis |
+|---|---|---|
+| bereits enthaltene eigene Änderung | erkannt per Kennung | K1, E2E S1 |
+| überholte eigene Änderung | überschreibt keinen neueren Stand, auch nicht bei Speichern während des Laufs; Fassung unverändert | R2, K4, E2E S1 |
+| Restore: fehlende neuere Änderungen | Kennung lokal unbekannt → angewendet | R3, E2E S6 |
+| verworfene Zeitlinie nach Restore | gesendete Änderungen kommen vom Server zurück; neue Arbeit bekommt neue Kennungen (lokale Laufnummer wiederholt sich), kein Konflikt | R4, E2E S6 |
+| unbekannte Kennung / eigene Kennung für anderen Datensatz | nie „verarbeitet“ → angewendet | R5 |
+| gleicher Inhalt, verschiedene Änderungen | unterscheidbar (zwei Kennungen) | R6 |
+| Löschen und Neuanlage | Neuanlage überlebt die Echos, spätere Löschung bleibt | R7 |
+| verlorene Antwort / doppelte Übertragung | eine Server-Zeile, eindeutiges Echo | K4, E2E S2 |
+| Konsistenz | Entscheidung zustandslos aus dem Ausgangskorb, ohne Markierung bei Kennung. Cursor und Anwenden in derselben Transaktion; Abbruch → nichts halb, Neustart → gleiches Ergebnis | R8 |
+
+### 10.3 B2.1a-Lücken
+
+| Lücke | neue Einträge (mit UUID) | historische Einträge (ohne UUID) |
+|---|---|---|
+| 1 fremder Eintrag mit identischem Inhalt | **geschlossen**: Ein fremder Eintrag (andere oder keine Kennung) verbraucht nichts und gilt als fremd (K2) | **bleibt**: Ein fremder historischer Eintrag gleichen Inhalts kann die Markierung eines eigenen historischen Eintrags verbrauchen. Er kann aber keine Markierung eines Eintrags mit Kennung mehr verbrauchen. |
+| 2 verbliebene Markierungen bei Erstkontakt/Serverwechsel | **geschlossen**: Einträge mit Kennung tragen keine Markierung (K3); ein fremder Anfang führt zu `recovery-required` statt zum Überspringen | **verkleinert**: Beim Neuaufbau werden die Markierungen des übersprungenen Anfangs verbraucht (K3h). **Bleibt**: Markierungen historischer Einträge, deren Echo von einem Server nie kommt (Wechsel auf einen Server ohne diese Einträge), bleiben stehen und können von gleichem fremdem Inhalt verbraucht werden. |
+| 3 doppelte Übertragung nach verlorener Antwort | **geschlossen** seit I1 (Server-Idempotenz), Echo jetzt eindeutig | **bleibt**: Ein historischer Eintrag wird bei Wiederholung weiter doppelt angelegt (Rust `…gemischter_bestand…`). Der Zähler in `ownPushedCounts` deckt das wie bisher ab. |
+
+Historische Einträge laufen aus: Jeder neue Eintrag trägt seit I1 eine Kennung, ungesendete Altzeilen gibt es nur bis zum ersten Abgleich nach dem Update.
+
+### 10.4 Nachweise
+
+- **Rust**:
+  - `cargo test --lib` 1130/0.
+  - Neu `i2_pull_liefert_die_kennung_historisch_ohne_schluessel` (echter Router: Kennung im Pull, historische Zeile ohne Schlüssel).
+- **Client** `test/b2-sync/i2-identity-pull.test.ts`:
+  - 42/0 (K1–K4, R1–R9, Verdrahtung).
+  - Negativkontrolle mit altem Code (`own-echo`, `cursor-store`, `sync-service`, `durable-cursor` aus `8eac8270`, `I2_NEG=1`): **6 von 6** Schutzprüfungen rot.
+- **B2.1a-Suite** (`self-echo-protection`): 36/0. Sie prüft jetzt ausdrücklich den **historischen Weg**: Ein temporärer Trigger nimmt neuen Einträgen die Kennung. E5 läuft über den Kennungsweg.
+- **Nachbartests grün**: g0 34/0, i1 42/0, Vorgangsgruppen 12/0, Audit 28/0, Cursor-Sicherheit 120/0, a2 Echo/Neuaufbau, m6b3a, Verschlankung, Retention, r5b, r6f 233/0, purchase-inbox. TS-Gate grün.
+- **Zwei-App-E2E** `test/e2e/i1-i2-change-identity.e2e.mjs`: echter Test-Primary (Port 3011) und Test-Client als zweites Gerät, isoliert.
+  - Ergebnis: **48/0, 13/13 Schutzprüfungen grün**.
+  - H: historischer Eintrag ohne Kennung.
+  - S1: Rückstand 112 > 100, Kennung je Eintrag, eine Server-Zeile je Kennung, Protokoll 3, Echo ohne Markierung, kein Zurücksetzen von Stand/Fassung, PC2-Fassungsprüfung lehnt ab.
+  - S2: verlorene Antwort und Neustart.
+  - S3: Antwort ohne bzw. mit falscher Einzelbestätigung markiert nichts.
+  - S4: gleiche Kennung, anderer Inhalt → 409, nichts überschrieben, Eintrag `synced = 2`.
+  - S6: ältere Sicherung zurückgespielt (Testordner), verworfene Zeitlinie zurückgeholt, neue Arbeit ohne Konflikt.
+  - Gesamt: keine Doppelzeilen. Isolation geprüft, Produktion unberührt.
+- **E2E-Negativkontrolle**: Primary aus `ebf3ea72` (vor I1), `I2_ALT=1 LATAIF_E2E_MIXED_VERSION=1`: **10 von 13** Schutzprüfungen rot.
+  - keine Kennungen;
+  - Doppelzeile nach Neustart;
+  - Antwort ohne/falsche Bestätigung markiert;
+  - Konflikt überschreibt/legt an;
+  - Inhalt doppelt.
+- Die alten E2E-Binärdateien wurden danach durch die aktuellen ersetzt.
+- **Nicht gelaufen**: die übrigen E2E-Suiten, auch `self-echo-b21a.e2e.mjs`.
+
+### 10.5 Offen (unverändert, nicht Teil von I2)
+
+- Alle Punkte aus 9.4.
+- Die historischen Restlücken aus 10.3.
+- F-B2-3: Fremde Einträge werden weiterhin wie bisher angewendet.
+- G1/G2.

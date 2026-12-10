@@ -26,6 +26,10 @@ pub struct SyncChange {
     pub action: String,
     pub data: String,
     pub created_at: String,
+    /// B2-I2 — die dauerhafte Kennung der Änderung (`sync_changelog.operation_id`, I1). Fehlt bei historischen Zeilen;
+    /// dann wird der Schlüssel gar nicht gesendet und der Empfänger fällt auf B2.1a zurück.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -77,7 +77,7 @@ const server = {
   if (u.includes('/api/sync/pull')) {
     if (server.pullFails) { server.pullFails = false; throw new TypeError('fetch failed (Pull)'); }
     const since = Number(new URL(u).searchParams.get('since') ?? 0);
-    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: _cid, ...r }) => ({ ...r }));
+    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: cid, ...r }) => (cid ? { ...r, change_id: cid } : { ...r }));
     const hook = server.onPull; server.onPull = null; if (hook) hook();   // Speichern WÄHREND des Laufs
     return { ok: true, status: 200, json: async () => ({ server_fingerprint: server.fp, changes,
       last_sync_id: changes.length ? changes[changes.length - 1].id : since, log_head: server.log.length }) };
@@ -285,8 +285,9 @@ async function miss(vorgang: string, f: () => Promise<unknown> | unknown): Promi
   ok(/ADD COLUMN record_revision INTEGER;\s*ALTER TABLE sync_changelog ADD COLUMN operation_id TEXT;\s*ALTER TABLE sync_changelog ADD COLUMN protocol_version INTEGER;/.test(MIG)
     && /CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changelog_change_identity\s*ON sync_changelog \(tenant_id, operation_id\) WHERE operation_id IS NOT NULL;/.test(MIG),
     'I1 operation_id trägt die Kennung, je Mandant eindeutig (Teilindex v0021); record_revision bleibt unbefüllt');
-  ok(/pub struct SyncChange \{\s*pub id: i64,\s*pub table_name: String,\s*pub record_id: String,\s*pub branch_id: String,\s*pub action: String,\s*pub data: String,\s*pub created_at: String,\s*\}/.test(M),
-    'IST der Pull liefert keine Kennung/Gruppe — Zuordnung eigener Einträge nur über Inhalt (B2.1a: + Echo-Markierung)');
+  ok(/pub created_at: String,[\s\S]{0,400}?skip_serializing_if = "Option::is_none"\)\]\s*pub change_id: Option<String>,\s*\}/.test(M)
+    && /SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id/.test(R),
+    'I2 der Pull liefert die Kennung (operation_id) — keine Gruppe; historische Einträge ohne Schlüssel');
   ok(/\[c\.table_name, c\.record_id, c\.action, c\.data \?\? ''\]\.join/.test(CUR), 'IST der Nachweis „eigener Anfang" beim Erstkontakt ist inhaltsbasiert (ownKey)');
   ok(/if \(!isSyncConfigured\(\)\) return;/.test(SVC.slice(SVC.indexOf('export function trackChange'))) && /sync\.clearSyncConfig\(\);\s*sync\.stopAutoSync\(\);/.test(src('src/pages/settings/SettingsPage.tsx')),
     'IST BEFUND „Trennen" löscht die Sync-Konfiguration — danach schreibt trackChange KEINE Changelog-Einträge mehr (Lücke beim Wiederanschluss)');

@@ -25,11 +25,20 @@ export interface OwnEchoDb {
 // Spalte `sync_changelog.echo_pending` und Index `idx_sync_changelog_record`: schema.sql + Migrationen in database.ts.
 
 /** Nach der Annahme durch den Server: geschoben, Echo ausstehend. */
-export const MARK_PUSHED_SQL = `UPDATE sync_changelog SET synced = 1, echo_pending = 1 WHERE id = ?`;
+// B2-I2 — die Echo-Markierung gilt nur noch für historische Einträge ohne Kennung; ein Eintrag mit Kennung wird beim
+// Pull an seiner Kennung erkannt (`decideOwnEcho`) und braucht keine Markierung, die ein fremder Inhalt verbrauchen könnte.
+export const MARK_PUSHED_SQL = `UPDATE sync_changelog SET synced = 1, echo_pending = CASE WHEN change_id IS NULL THEN 1 ELSE 0 END WHERE id = ?`;
 
 export type OwnEcho = 'unproven' | 'own-current' | 'own-superseded';
 
-export interface EchoCandidate { table_name: string; record_id: string; action: string; data?: string | null }
+/** B2-I2 — hat der Ausgangskorb die Kennungsspalte (I1)? Vor der Migration nicht; dann ist jeder Eintrag historisch. */
+export function hasChangeIdColumn(db: Pick<OwnEchoDb, 'exec'>): boolean {
+  try {
+    return (db.exec('PRAGMA table_info(sync_changelog)')[0]?.values ?? []).some((v) => String(v[1]) === 'change_id');
+  } catch { return false; }
+}
+
+export interface EchoCandidate { table_name: string; record_id: string; action: string; data?: string | null; change_id?: string | null }
 
 /**
  * Entscheidet für EINEN abgeholten Eintrag (in der Anwende-Transaktion aufrufen — die Markierung wird mit
@@ -41,9 +50,11 @@ export interface EchoCandidate { table_name: string; record_id: string; action: 
  */
 export function claimOwnEcho(db: OwnEchoDb, c: EchoCandidate, rawData?: string | null): OwnEcho {
   const data = rawData ?? c.data ?? '';
+  // B2-I2 — nur eigene Einträge OHNE Kennung können per Inhalt belegt werden (B2.1a bleibt der Weg für den Altbestand).
+  const nurHistorisch = hasChangeIdColumn(db) ? 'AND change_id IS NULL ' : '';
   const hit = db.exec(
     `SELECT id FROM sync_changelog
-      WHERE echo_pending = 1 AND synced = 1 AND table_name = ? AND record_id = ? AND action = ? AND data = ?
+      WHERE echo_pending = 1 AND synced = 1 ${nurHistorisch}AND table_name = ? AND record_id = ? AND action = ? AND data = ?
       ORDER BY id ASC LIMIT 1`,
     [c.table_name, c.record_id, c.action, data],
   );
@@ -53,6 +64,28 @@ export function claimOwnEcho(db: OwnEchoDb, c: EchoCandidate, rawData?: string |
   const later = db.exec(
     `SELECT 1 FROM sync_changelog WHERE table_name = ? AND record_id = ? AND id > ? LIMIT 1`,
     [c.table_name, c.record_id, own],
+  );
+  return later.length > 0 && later[0].values.length > 0 ? 'own-superseded' : 'own-current';
+}
+
+/**
+ * B2-I2 — die Entscheidung für EINEN abgeholten Eintrag, nach seiner Kennung (in der Anwende-Transaktion aufrufen).
+ *  - Mit Kennung: eigen ist er genau dann, wenn diese Kennung im eigenen Ausgangskorb steht — für DENSELBEN Datensatz
+ *    (sonst wird nichts übersprungen). Kein Inhaltsvergleich, keine Markierung. Eine bekannte Kennung allein überspringt
+ *    NICHT: nur wenn der Datensatz hier danach weiter geändert wurde ('own-superseded'), sonst wird angewendet.
+ *    Eine unbekannte Kennung (fremd, oder aus einer nach einer Wiederherstellung verworfenen Zeitlinie) wird angewendet.
+ *  - Ohne Kennung (historisch): unverändert B2.1a (`claimOwnEcho`), nur gegen eigene Einträge ohne Kennung.
+ */
+export function decideOwnEcho(db: OwnEchoDb, c: EchoCandidate, rawData?: string | null): OwnEcho {
+  const cid = typeof c.change_id === 'string' && c.change_id ? c.change_id : null;
+  if (cid === null || !hasChangeIdColumn(db)) return claimOwnEcho(db, c, rawData);
+  const hit = db.exec(`SELECT id, table_name, record_id FROM sync_changelog WHERE change_id = ? LIMIT 1`, [cid]);
+  const row = hit[0]?.values?.[0];
+  if (!row) return 'unproven';
+  if (String(row[1]) !== c.table_name || String(row[2]) !== c.record_id) return 'unproven';
+  const later = db.exec(
+    `SELECT 1 FROM sync_changelog WHERE table_name = ? AND record_id = ? AND id > ? LIMIT 1`,
+    [c.table_name, c.record_id, row[0]],
   );
   return later.length > 0 && later[0].values.length > 0 ? 'own-superseded' : 'own-current';
 }

@@ -1375,7 +1375,8 @@ async fn sync_pull_read(
     let filtered = {
         let mut stmt = db
             .prepare(
-                "SELECT id, table_name, record_id, branch_id, action, data, created_at
+                // B2-I2 — die Kennung reist mit (`operation_id`, NULL bei historischen Zeilen).
+                "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id
                  FROM sync_changelog
                  WHERE tenant_id = ?1 AND id > ?2
                  ORDER BY id ASC LIMIT 1000",
@@ -1392,6 +1393,7 @@ async fn sync_pull_read(
                     action: row.get(4)?,
                     data: row.get(5)?,
                     created_at: row.get(6)?,
+                    change_id: row.get(7)?,
                 })
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -2202,6 +2204,7 @@ mod legacy_push_tests {
             action: "update".into(),
             data: "{}".into(),
             created_at: "n".into(),
+            change_id: None,
         }
     }
 
@@ -2781,6 +2784,7 @@ mod legacy_push_tests {
             action: action.into(),
             data: data.into(),
             created_at: "n".into(),
+            change_id: None,
         }
     }
     fn pull_d(id: i64, table: &str, action: &str, data: &str) -> SyncChange {
@@ -3396,6 +3400,31 @@ mod legacy_push_tests {
             assert_eq!(vorher, nachher, "der Konfliktstapel schreibt nichts");
             let (s, _) = post(&st, &body(&[(Some("NICHT-UUID"), "p4", "d")])).await;
             assert_eq!(s, 400);
+        }
+
+        // B2-I2 — der Pull liefert die Kennung (operation_id) mit; historische Zeilen ohne den Schlüssel.
+        #[tokio::test]
+        async fn i2_pull_liefert_die_kennung_historisch_ohne_schluessel() {
+            let st = state();
+            let (s, _) = post(&st, &body(&[(Some(A), "p1", "a"), (None, "h1", "h")])).await;
+            assert_eq!(s, 200);
+            let app = axum::Router::new()
+                .nest("/api", routes::build_api_router(st.clone(), routes::MAX_SYNC_PUSH_BODY_BYTES))
+                .with_state(st.clone());
+            let req = Request::builder()
+                .method("GET")
+                .uri("/api/sync/pull?since=0")
+                .header("authorization", format!("Bearer {}", self_token()))
+                .body(Body::empty())
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status().as_u16(), 200);
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let ch = v["changes"].as_array().unwrap();
+            assert_eq!(ch.len(), 2);
+            assert_eq!(ch[0]["change_id"], A);
+            assert!(ch[1].get("change_id").is_none(), "historisch: kein Schlüssel, keine erfundene Kennung");
         }
     }
 

@@ -82,7 +82,7 @@ const server = {
   if (u.includes('/api/sync/pull')) {
     if (server.pullFails) { server.pullFails = false; throw new TypeError('fetch failed (Pull)'); }
     const since = Number(new URL(u).searchParams.get('since') ?? 0);
-    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: _cid, ...r }) => ({ ...r }));
+    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: cid, ...r }) => (cid ? { ...r, change_id: cid } : { ...r }));
     const hook = server.onPull; server.onPull = null; if (hook) hook();   // Speichern WÄHREND des Laufs
     return { ok: true, status: 200, json: async () => ({ server_fingerprint: server.fp, changes,
       last_sync_id: changes.length ? changes[changes.length - 1].id : since, log_head: server.log.length }) };
@@ -143,8 +143,14 @@ const SCHEMA = JSON.parse(src('src/core/sync/sync-business-schema.json')) as { t
 const SYNC_TABLES = Object.keys(SCHEMA.tables).sort();
 
 let db: Db;
+// B2-I2 — B2.1a gilt seit I2 nur noch für historische Einträge OHNE Kennung. Diese Suite prüft genau diesen Weg:
+// ein temporärer Trigger nimmt jedem neuen Eintrag die Kennung (wie vor I1). E5 schaltet ihn ab (Kennungsweg).
+const HIST_TRIGGER = `CREATE TEMP TRIGGER IF NOT EXISTS b21a_historisch AFTER INSERT ON sync_changelog WHEN NEW.change_id IS NOT NULL
+  BEGIN UPDATE sync_changelog SET change_id = NULL WHERE id = NEW.id; END`;
+let historisch = true;
 function use(next: Db): Db {
   db = next; setTestDatabase(db as never); installWriteGuard(db as never);
+  if (historisch) { try { db.run(HIST_TRIGGER); } catch { /* vor dem Schema: frisch() legt ihn nach */ } }
   useProductStore.getState().loadProducts(); useCustomerStore.getState().loadCustomers();
   useInvoiceStore.getState().loadInvoices(); useConsignmentStore.getState().loadConsignments();
   usePurchaseStore.getState().loadPurchases();
@@ -180,7 +186,8 @@ function freshDb(): Db {
 }
 /** Wie am Primary im Betrieb: ein Stand für diesen Server existiert (erster, leerer Lauf → „fresh", Stand 0). */
 async function frisch(): Promise<Db> {
-  freshDb(); await sync.syncNow();
+  freshDb(); if (historisch) db.run(HIST_TRIGGER); else db.run('DROP TRIGGER IF EXISTS temp.b21a_historisch');
+  await sync.syncNow();
   if (n(db, 'SELECT COUNT(*) FROM sync_cursor') !== 1) throw new Error('kein Stand angelegt');
   return db;
 }
@@ -209,9 +216,9 @@ const abweichend = (a: Record<string, string>, b: Record<string, string>): strin
 // ── Verdrahtung im echten Code ────────────────────────────────────────────────────────────────────────────────────
 {
   const svc = src('src/core/sync/sync-service.ts');
-  ok(/for \(const id of ids\) \{\s*db\.run\(MARK_PUSHED_SQL, \[id\]\);/.test(svc) && /SET synced = 1, echo_pending = 1 WHERE id = \?/.test(src('src/core/sync/own-echo.ts')),
+  ok(/for \(const id of ids\) \{\s*db\.run\(MARK_PUSHED_SQL, \[id\]\);/.test(svc) && /SET synced = 1, echo_pending = CASE WHEN change_id IS NULL THEN 1 ELSE 0 END WHERE id = \?/.test(src('src/core/sync/own-echo.ts')),
     'WIRE der Push markiert das Echo erst NACH der Annahme durch den Server als ausstehend');
-  ok(/applyChange: \(change\) => \{\s*const photo = prepared\.rejected\.get\(change\);[\s\S]{0,900}?if \(claimOwnEcho\(db, change, rawData\.get\(String\(change\.id\)\)\) === 'own-superseded'\) \{ ownSuperseded\+\+; return; \}\s*\/\/ M6-B2DE4[\s\S]{0,400}?applySyncChange\(db, change/.test(svc),
+  ok(/applyChange: \(change\) => \{\s*const photo = prepared\.rejected\.get\(change\);[\s\S]{0,900}?if \(decideOwnEcho\(db, change, rawData\.get\(String\(change\.id\)\)\) === 'own-superseded'\) \{ ownSuperseded\+\+; return; \}\s*\/\/ M6-B2DE4[\s\S]{0,400}?applySyncChange\(db, change/.test(svc),
     'WIRE die Entscheidung fällt im Anwende-Schritt (nach der Foto-Prüfung, vor applySyncChange), also IN der Transaktion mit Quarantäne und Stand');
   ok(/const rawData = new Map\(changes\.map[\s\S]{0,120}\);\s*const prepared = await prepareRecordImages/.test(svc), 'WIRE verglichen wird der Inhalt, wie ihn der Server lieferte (vor der Bildvorbereitung)');
   ok(/ADD COLUMN echo_pending INTEGER NOT NULL DEFAULT 0/.test(src('src/core/db/database.ts')) && /echo_pending INTEGER NOT NULL DEFAULT 0/.test(src('src/core/db/schema.sql')),
@@ -302,6 +309,7 @@ let vorgangZeilen = 0; let tabellen = '';
 }
 // ── E5 verlorene Push-Antwort, doppelte Einträge: keine Doppelwirkung ─────────────────────────────────────────────
 {
+  historisch = false;                                        // E5: der Kennungsweg (I1/I2)
   await frisch(); await vorgaenge();
   const vorher = stand();
   server.ackLost = true;                                     // der Server hat alles, die Antwort geht verloren
@@ -312,6 +320,7 @@ let vorgangZeilen = 0; let tabellen = '';
   // B2-I1: die Wiederholung derselben Kennung legt keine zweite Server-Zeile mehr an (vorher: doppelt).
   ok(doppelt === 0, `E5 seit I1: der Server hat die Einträge NICHT doppelt (${doppelt} zusätzliche)`);
   ok(abweichend(vorher, stand()).length === 0, `E5 kein doppelter Beleg, keine doppelte Buchung, Bestand und Zahlungen unverändert (${abweichend(vorher, stand()).join(',')})`);
+  historisch = true;
 }
 // ── E6 unterbrochener Pull, Neustart, abgebrochene Anwende-Transaktion ───────────────────────────────────────────
 {

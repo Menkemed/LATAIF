@@ -71,6 +71,8 @@ export interface SyncChangeRef {
   // M6-B3A — the raw payload, present on pulled changes. Only ever HASHED for a quarantine record,
   // never stored raw. Optional so the strict M2 callers (which never quarantine) need not carry it.
   data?: string;
+  /** B2-I2 — die dauerhafte Kennung (I1), wenn der Server sie hat; fehlt bei historischen Einträgen. */
+  change_id?: string;
 }
 
 // Fehler mit genau dem Kontext, der zum Nachvollziehen noetig ist — OHNE Payload/sensible Daten.

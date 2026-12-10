@@ -18,6 +18,7 @@
 // einen fremden Wasserstand untergeschoben.
 
 import type { SqlDb } from './apply-change';
+import { hasChangeIdColumn } from './own-echo.ts';
 
 export const CURSOR_DDL = `CREATE TABLE IF NOT EXISTS sync_cursor (
   server_fingerprint TEXT PRIMARY KEY,
@@ -108,6 +109,8 @@ export interface PulledChange {
   record_id: string;
   action: string;
   data?: string;
+  /** B2-I2 — die dauerhafte Kennung; fehlt bei historischen Einträgen. */
+  change_id?: string;
 }
 
 const ownKey = (c: { table_name: string; record_id: string; action: string; data?: string }): string =>
@@ -133,7 +136,9 @@ const ownKey = (c: { table_name: string; record_id: string; action: string; data
 export function ownPushedCounts(db: SqlDb): Map<string, number> {
   const out = new Map<string, number>();
   try {
-    const r = db.exec('SELECT table_name, record_id, action, data FROM sync_changelog');
+    // B2-I2 — der Inhaltsbeleg gilt nur noch für historische Einträge ohne Kennung; Einträge mit Kennung belegt `ownChangeIds`.
+    const r = db.exec('SELECT table_name, record_id, action, data FROM sync_changelog'
+      + (hasChangeIdColumn(db as never) ? ' WHERE change_id IS NULL' : ''));
     if (r.length > 0) {
       for (const v of r[0].values) {
         const k = ownKey({
@@ -153,21 +158,43 @@ export function ownPushedCounts(db: SqlDb): Map<string, number> {
  * kann, beendet die Reihe. Alles danach wird ganz normal angewendet — hier wird nichts
  * uebersprungen, was fremd sein koennte.
  */
-export function provenOwnPrefix(changes: PulledChange[], own: Map<string, number>): { count: number; lastId: number } {
+/** B2-I2 — die Kennungen aller eigenen Einträge (mit Tabelle und Datensatz, damit eine Kennung nur ihren Datensatz belegt). */
+export function ownChangeIds(db: SqlDb): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const r = db.exec('SELECT change_id, table_name, record_id FROM sync_changelog WHERE change_id IS NOT NULL');
+    for (const v of r[0]?.values ?? []) out.set(String(v[0]), String(v[1]) + '\u0000' + String(v[2]));
+  } catch { /* Spalte fehlt (vor I1) → keine Kennungsbelege */ }
+  return out;
+}
+export function provenOwnPrefix(changes: PulledChange[], own: Map<string, number>, ownIds: Map<string, string> = new Map()): { count: number; lastId: number; historic: PulledChange[] } {
   // Auf einer Kopie gearbeitet: der Aufrufer bekommt seine Belege unveraendert zurueck.
   const left = new Map(own);
   let count = 0;
   let lastId = 0;
+  const historic: PulledChange[] = [];
+  const usedIds = new Set<string>();
   for (const c of changes) {
+    // B2-I2 — mit Kennung: belegt allein durch die eigene Kennung desselben Datensatzes, nie durch den Inhalt.
+    if (typeof c.change_id === 'string' && c.change_id) {
+      const rec = ownIds.get(c.change_id);
+      if (rec !== c.table_name + '\u0000' + c.record_id || usedIds.has(c.change_id)) break;
+      usedIds.add(c.change_id);
+      count++;
+      const idn = Number(c.id ?? 0);
+      if (Number.isFinite(idn) && idn > lastId) lastId = idn;
+      continue;
+    }
     const k = ownKey(c);
     const n = left.get(k) ?? 0;
     if (n <= 0) break;
     left.set(k, n - 1);
+    historic.push(c);
     count++;
     const id = Number(c.id ?? 0);
     if (Number.isFinite(id) && id > lastId) lastId = id;
   }
-  return { count, lastId };
+  return { count, lastId, historic };
 }
 /**
  * Den Startpunkt bestimmen — die eine Stelle, an der ueber Wiedereinspielen entschieden wird.
@@ -203,8 +230,18 @@ export function resolveCursorStart(
     return { kind: 'fresh', cursor };
   }
 
-  const prefix = provenOwnPrefix(changes, ownPushedCounts(db));
+  const prefix = provenOwnPrefix(changes, ownPushedCounts(db), ownChangeIds(db));
   if (prefix.count > 0) {
+    // B2-I2 (B2.1a-Lücke 2) — die übersprungenen historischen Echos kommen nie mehr an: ihre Markierungen werden hier
+    // verbraucht (je übersprungener Kopie die älteste passende), damit kein späterer fremder Eintrag gleichen Inhalts
+    // sie aufbraucht. Einträge mit Kennung tragen keine Markierung.
+    for (const h of prefix.historic) {
+      try {
+        db.run(`UPDATE sync_changelog SET echo_pending = 0 WHERE id = (SELECT id FROM sync_changelog
+                  WHERE echo_pending = 1 ${hasChangeIdColumn(db as never) ? 'AND change_id IS NULL ' : ''}AND table_name = ? AND record_id = ? AND action = ? AND data = ?
+                  ORDER BY id ASC LIMIT 1)`, [h.table_name, h.record_id, h.action, h.data ?? '']);
+      } catch { /* Spalte fehlt (vor B2.1a) → nichts zu verbrauchen */ }
+    }
     const cursor = writeCursor(db, fingerprint, prefix.lastId, now);
     return { kind: 'reconstructed', cursor, ownPrefix: prefix.count };
   }

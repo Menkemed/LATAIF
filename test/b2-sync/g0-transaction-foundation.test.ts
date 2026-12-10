@@ -78,7 +78,7 @@ const server = {
   if (u.includes('/api/sync/pull')) {
     if (server.pullFails) { server.pullFails = false; throw new TypeError('fetch failed (Pull)'); }
     const since = Number(new URL(u).searchParams.get('since') ?? 0);
-    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: _cid, ...r }) => ({ ...r }));
+    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: cid, ...r }) => (cid ? { ...r, change_id: cid } : { ...r }));
     const hook = server.onPull; server.onPull = null; if (hook) hook();   // Speichern WÄHREND des Laufs
     return { ok: true, status: 200, json: async () => ({ server_fingerprint: server.fp, changes,
       last_sync_id: changes.length ? changes[changes.length - 1].id : since, log_head: server.log.length }) };
