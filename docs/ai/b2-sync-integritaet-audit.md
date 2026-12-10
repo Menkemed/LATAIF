@@ -1006,3 +1006,8 @@ Scope: §11.3 bis §11.5, ohne G1/G2. Keine neue Architektur; genutzt werden die
   - Keine historische Bereinigung (Changelog, Audit, Server-Changelog byte-gleich).
 - **Mobile:** Kurzprüfung mit dem Owner, ohne Buchung. Anmeldung, Suche und Artikel mit Fotos funktionieren.
 - **Offen** wie in 11.8 und 12.3, unverändert.
+- **Sicherung `2026-12-10_nach-v0.8.131`:**
+  - Erstellt bei regulär geschlossener App.
+  - Ablage auf E: und F:, je 2623 Dateien, Manifest byte-gleich.
+  - Beide Sicherungen geprüft (`pruefen` ok), beide Datenbanken `integrity_check` ok.
+  - Diese Sicherung ist der Ausgangsstand nach Release B.
