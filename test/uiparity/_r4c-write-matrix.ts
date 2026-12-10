@@ -96,7 +96,7 @@ export const R4C_MATRIX: readonly MatrixZeile[] = [
     grund: 'Ein Aufruf je geaendertem Feld — Betrag, Weg, Datum, Notiz.',
   },
   {
-    op: 'invoices.delete_payment', handlung: 'Zahlung loeschen', ort: 'pages/invoices/InvoiceDetail.tsx',
+    op: 'invoices.delete_payment', handlung: 'Zahlung loeschen', ort: 'pages/invoices/InvoiceDetail.tsx', anschluss: 'core/data/store-actions-on-primary.ts',
     lokal: 'deletePayment', paritaet: 'exakt', verdrahtet: true, luecke: null,
     grund: 'Ein Aufruf; die Umkehr im Hauptbuch macht das Haus.',
   },
@@ -118,7 +118,7 @@ export const R4C_MATRIX: readonly MatrixZeile[] = [
     grund: 'R5F.1 — ebenso: kein Knopf ruft nur die Erstattung; sie ist Teilwirkung von „Confirm Return & Refund" (sofort, `returns.create`) und „Cancel Invoice" (`invoices.cancel`). Das spaetere Auszahlen einer offenen Erstattung ist `returns.record_refund_payment` (verdrahtet).',
   },
   {
-    op: 'returns.record_refund_payment', handlung: 'Erstattung auszahlen', ort: 'pages/invoices/InvoiceDetail.tsx',
+    op: 'returns.record_refund_payment', handlung: 'Erstattung auszahlen', ort: 'pages/invoices/InvoiceDetail.tsx', anschluss: 'core/data/store-actions-on-primary.ts',
     lokal: 'recordRefundPayment', paritaet: 'exakt', verdrahtet: true, luecke: null,
     grund: 'Ein Aufruf mit Betrag, Weg und Gebuehrenabzug — fassungsbasiert.',
   },
@@ -177,12 +177,12 @@ export const R4C_MATRIX: readonly MatrixZeile[] = [
     grund: 'Ein Aufruf; der Bestand folgt im Haus.',
   },
   {
-    op: 'orders.add_payment', handlung: 'Anzahlung erfassen', ort: 'pages/orders/OrderDetail.tsx',
+    op: 'orders.add_payment', handlung: 'Anzahlung erfassen', ort: 'pages/orders/OrderDetail.tsx', anschluss: 'core/data/store-actions-on-primary.ts',
     lokal: 'addPayment', paritaet: 'exakt', verdrahtet: true, luecke: null,
     grund: 'R5A — die Fernbuchung nimmt jetzt die Kartenart entgegen; gerechnet wird die Gebuehr weiterhin ausschliesslich im Haus (bookCardFee in addPayment). Ein Aufruf, dieselben Werte.',
   },
   {
-    op: 'orders.delete_payment', handlung: 'Anzahlung loeschen', ort: 'pages/orders/OrderDetail.tsx',
+    op: 'orders.delete_payment', handlung: 'Anzahlung loeschen', ort: 'pages/orders/OrderDetail.tsx', anschluss: 'core/data/store-actions-on-primary.ts',
     lokal: 'deletePayment', paritaet: 'exakt', verdrahtet: true, luecke: null,
     grund: 'Ein Aufruf — fassungsbasiert.',
   },

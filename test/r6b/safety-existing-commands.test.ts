@@ -166,7 +166,8 @@ const koerper = (code: string, kopf: RegExp, ind = 2): string => {
   const c = codeOf(src('src/pages/orders/OrderList.tsx'));
   ok(/w\.ok\('orders\.add_payment'/.test(c) && /remote: \(\) => \(\{ orderId, amount, method, expectedRevision: fassung, paidAt \}\)/.test(c),
     'WIRE OrderList: „Pay" fährt `orders.add_payment` mit der gesehenen Fassung');
-  ok((c.match(/addPayment\(/g) ?? []).length === 1 && /local: \(\) => \{ addPayment\(\{ orderId, amount, paidAt, method \}\)/.test(c),
+  // RELEASE B — der lokale Anschluss ruft die Store-Aktion über die eine Klammer (addOrderPaymentOnPrimary).
+  ok((c.match(/addOrderPaymentOnPrimary\(/g) ?? []).length === 1 && /local: async \(\) => \{ await addOrderPaymentOnPrimary\(\{ orderId, amount, paidAt, method \}\)/.test(c),
     'WIRE OrderList: addPayment NUR im lokalen Anschluss');
 }
 for (const f of ['src/pages/consignments/ConsignmentList.tsx', 'src/pages/consignors/ConsignorDetail.tsx']) {

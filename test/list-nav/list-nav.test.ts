@@ -105,14 +105,14 @@ const S = JSON.stringify;
   // V8 — nach dem Löschen: Reparaturen, Rechnungen, Collection, Clients nehmen den sicheren Rückweg; Sperren und
   // Löschaufruf bleiben unverändert davor (nur am Primary, Store-Sperren).
   const del: Array<[string, string, RegExp]> = [
-    ['src/pages/repairs/RepairDetail.tsx', '/repairs', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}[\s\S]{0,200}try \{ deleteRepair\(id\); \} catch[\s\S]{0,120}\n {4}returnToList\(\);/],
-    ['src/pages/invoices/InvoiceDetail.tsx', '/invoices', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n {4}try \{\n {6}deleteInvoice\(id\);[\s\S]{0,260}return;\n {4}\}\n {4}returnToList\(\);/],
+    ['src/pages/repairs/RepairDetail.tsx', '/repairs', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}[\s\S]{0,260}try \{ await deleteRepairOnPrimary\(id\); \} catch[\s\S]{0,120}\n {4}returnToList\(\);/],
+    ['src/pages/invoices/InvoiceDetail.tsx', '/invoices', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n {4}try \{\n[^\n]*\n {6}await deleteInvoiceOnPrimary\(id\);[\s\S]{0,260}return;\n {4}\}\n {4}returnToList\(\);/],
     ['src/pages/watches/ProductDetail.tsx', '/collection', /if \(blockDeleteOnClient\(\)\) return;\n {4}try \{\n {6}deleteProduct\(id\);\n {6}returnToList\(\);/],
     ['src/pages/customers/CustomerDetail.tsx', '/clients', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n {4}deleteCustomer\(id\);\n {4}returnToList\(\);/],
     // Aufträge: Sperren davor unverändert (nur Primary; bezahlt → Storno-Assistent statt Löschen; Gold/Kosten → Sperre).
     ['src/pages/orders/OrderDetail.tsx', '/orders', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}[\s\S]{0,260}if \(totalPaid > 0\.005\) \{[\s\S]{0,220}setCancelFromDelete\(true\);\n {6}return;\n {4}\}[\s\S]{0,200}const blocked = orderDeleteBlocker\(id\);\n {4}if \(blocked\) \{ setConfirmDelete\(false\); alert\(blocked\.message\); return; \}\n {4}deleteOrder\(id\);\n {4}returnToList\(\);/],
-    ['src/pages/consignments/ConsignmentDetail.tsx', '/consignments', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n {4}deleteConsignment\(id\);\n {4}returnToList\(\);/],
-    ['src/pages/credit-notes/CreditNoteDetail.tsx', '/credit-notes', /if \(blockDeleteOnClient\(\)\) return;\n {4}if \(!\(await window\.confirm\([^\n]*\)\)\) return;\n {4}deleteCreditNote\(cn\.id\);\n {4}returnToList\(\);/],
+    ['src/pages/consignments/ConsignmentDetail.tsx', '/consignments', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n[^\n]*\n {4}try \{ await deleteConsignmentOnPrimary\(id\); \} catch [^\n]*return; \}\n {4}returnToList\(\);/],
+    ['src/pages/credit-notes/CreditNoteDetail.tsx', '/credit-notes', /if \(blockDeleteOnClient\(\)\) return;\n {4}if \(!\(await window\.confirm\([^\n]*\)\)\) return;\n[^\n]*\n {4}try \{ await deleteCreditNoteOnPrimary\(cn\.id\); \} catch [^\n]*return; \}\n {4}returnToList\(\);/],
     ['src/pages/offers/OfferDetail.tsx', '/offers', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n {4}deleteOffer\(id\);\n {4}returnToList\(\);/],
     ['src/pages/production/ProductionDetail.tsx', '/production', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}[\s\S]{0,140}try \{ if \(record\) await deleteRecord\(record\.id\); \} catch \(e\) \{ setConfirmDelete\(false\); alert\([^\n]*\); return; \}\n {12}returnToList\(\);/],
     ['src/pages/scrap-trades/ScrapTradeDetail.tsx', '/scrap-trades', /if \(blockDeleteOnClient\(\)\) \{ setConfirmDelete\(false\); return; \}\n {14}deleteTrade\(trade\.id\);\n {14}setConfirmDelete\(false\);\n {14}returnToList\(\);/],

@@ -202,15 +202,14 @@ function stand(): Record<string, string> {
 }
 const abweichend = (a: Record<string, string>, b: Record<string, string>): string[] => Object.keys(a).filter((t) => a[t] !== b[t]);
 
-// ══ B2-G1.0 — bestätigte Transaktions- und Changelog-Lücken, als Verhalten (Fehler mitten im Vorgang) ══════════════
-// Jeder Fall: (1) der Vorgang so, wie die Primary-Maske ihn aufruft (`useSharedWrites().ok(…, { local })` bzw. direkt
-// im Klick — OHNE Klammer), mit einem Fehler am zweiten Schreibschritt → ein Teilstand bleibt; (2) derselbe Vorgang in
-// einer äußeren Ledger-Transaktion → nichts bleibt. Die Inventur (g1-0-inventory.mjs) belegt den Aufrufweg.
+// ══ B2-G1.0 → RELEASE B — die Lücken aus §11.3, jetzt als SOLL ═══════════════════════════════════════════════
+// Jeder Fall geht den Weg der Primary-Maske (`…OnPrimary` aus store-actions-on-primary.ts) und prüft Geschäftsdaten,
+// Hauptbuch und Changelog gemeinsam: Erfolg vollständig; Fehler mitten im Vorgang → nichts bleibt, die Maske sieht
+// das Nein. Der IST-Zustand vor dem Fix ist im Commit d353a21e belegt (10 Befunde).
 const { useRecurringExpenseStore } = await import('../../src/stores/recurringExpenseStore.ts');
 const { useOrderPaymentStore } = await import('../../src/stores/orderPaymentStore.ts');
-const { getOrCreateOwnShopCustomerId } = await import('../../src/stores/repairStore.ts');
-const BEFUND: string[] = [];
-const befund = (c: unknown, m: string): void => { ok(c, m); if (c) BEFUND.push(m); };
+const { getOrCreateOwnShopCustomerId, getOrCreateRepairServiceProductId } = await import('../../src/stores/repairStore.ts');
+const onP = await import('../../src/core/data/store-actions-on-primary.ts');
 /** Beim n-ten passenden Schreibbefehl einmal scheitern (wie eine Plattenstörung / ein Constraint mitten im Vorgang). */
 function scheitereBei(re: RegExp, nth = 1): () => boolean {
   const orig = db.run.bind(db); let k = 0; let geworfen = false;
@@ -220,12 +219,7 @@ function scheitereBei(re: RegExp, nth = 1): () => boolean {
   };
   return () => { (db as { run: Db['run'] }).run = orig; return geworfen; };
 }
-/** Den Vorgang in einer äußeren Klammer (das, was G1/die Maske bräuchte). */
-function inKlammer(fn: () => void): string {
-  posting.beginLedgerTransaction();
-  try { fn(); posting.commitLedgerTransaction(); return 'commit'; }
-  catch (e) { posting.rollbackLedgerTransaction(); return 'rollback:' + String((e as Error).message).slice(0, 60); }
-}
+async function nein(p: Promise<unknown>): Promise<string> { try { await p; return ''; } catch (e) { return String((e as Error).message); } }
 function einfuegen(t: string, w: Record<string, unknown>): void {
   const sp = (db.exec(`PRAGMA table_info(${t})`)[0]?.values ?? []).map((v) => ({ name: String(v[1]), type: String(v[2]), notnull: Number(v[3]), dflt: v[4], pk: Number(v[5]) }));
   const d: Record<string, unknown> = { ...w };
@@ -237,9 +231,12 @@ function einfuegen(t: string, w: Record<string, unknown>): void {
   db.run(`INSERT INTO ${t} (${k.join(', ')}) VALUES (${k.map(() => '?').join(', ')})`, k.map((x) => d[x]));
 }
 const changelog = (t: string, id: string): number => n(db, 'SELECT COUNT(*) FROM sync_changelog WHERE table_name = ? AND record_id = ?', [t, id]);
+const kasse = (): number => Math.round(n(db, "SELECT COALESCE(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),0) FROM ledger_entries WHERE account = 'CASH'") * 1000) / 1000;
+const ledger = (): number => n(db, 'SELECT COUNT(*) FROM ledger_entries');
+/** Stand für „nichts bleibt“: Changelog, Hauptbuch und die genannten Tabellen. */
+const bild = (tabs: string[]): string => JSON.stringify([outbox(), ledger(), ...tabs.map((t) => db.exec(`SELECT * FROM ${t} ORDER BY 1`)[0]?.values ?? [])]);
 
-// ── C1 Rechnung: Zahlung löschen (InvoiceDetail → w.ok local → invoiceStore.deletePayment) ──────────────────────────
-async function rechnungMitZahlungen(): Promise<{ invoiceId: string; paymentId: string }> {
+async function rechnungMitZahlung(): Promise<{ invoiceId: string; paymentId: string }> {
   const d = deps();
   const kauf = await cmdC.runPurchaseCreate(d, identity('purchases.create'), { supplierId: 'sup-1', taxScheme: 'VAT_10', lines: [{ productId: 'p1', quantity: 2, unitPrice: 100 }] });
   if (kauf.kind !== 'ok') throw new Error('Einkauf');
@@ -251,61 +248,73 @@ async function rechnungMitZahlungen(): Promise<{ invoiceId: string; paymentId: s
   useInvoiceStore.getState().loadInvoices();
   return { invoiceId, paymentId: String(one(db, 'SELECT id FROM payments WHERE invoice_id = ?', [invoiceId])) };
 }
-const kasse = (): number => Math.round(n(db, "SELECT COALESCE(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),0) FROM ledger_entries WHERE account = 'CASH'") * 1000) / 1000;
+const TAB_RECHNUNG = ['payments', 'invoices', 'invoice_lines', 'stock_lots', 'products'];
+
+// ── C1 Rechnung: Zahlung löschen ──────────────────────────────────────────────────────────────────────────────
 {
   await frisch();
-  const { invoiceId, paymentId } = await rechnungMitZahlungen();
-  const k0 = kasse();
+  const { invoiceId, paymentId } = await rechnungMitZahlung();
+  const vorher = bild(TAB_RECHNUNG);
   const aus = scheitereBei(/INSERT INTO ledger_entries/);
-  let fehler = '';
-  try { useInvoiceStore.getState().deletePayment(paymentId, invoiceId); } catch (e) { fehler = String(e); }
+  const m = await nein(onP.deleteInvoicePaymentOnPrimary(paymentId, invoiceId));
   const geworfen = aus();
-  befund(geworfen && fehler === '' && n(db, 'SELECT COUNT(*) FROM payments WHERE id = ?', [paymentId]) === 0 && kasse() === k0,
-    `C1 Zahlung gelöscht, Hauptbuch-Storno gescheitert, KEIN Fehler an die Maske: Kasse bleibt ${k0} (Zahlungen 0) — Teilstand`);
-  befund(changelog('payments', paymentId) >= 2 && n(db, 'SELECT paid_amount FROM invoices WHERE id = ?', [invoiceId]) === 0,
-    'C1 …und der Teilstand steht schon im Changelog (Löschung + Rechnung), würde so gesendet');
+  ok(geworfen && m.includes('G10') && bild(TAB_RECHNUNG) === vorher,
+    `C1 Hauptbuch-Storno scheitert → Fehler an die Maske, Zahlung, Rechnung, Hauptbuch und Changelog unverändert (${m.slice(0, 40)})`);
+  const k0 = kasse(); const log0 = outbox();
+  await onP.deleteInvoicePaymentOnPrimary(paymentId, invoiceId);
+  ok(n(db, 'SELECT COUNT(*) FROM payments WHERE id = ?', [paymentId]) === 0 && kasse() === Math.round((k0 - 50) * 1000) / 1000
+    && n(db, 'SELECT paid_amount FROM invoices WHERE id = ?', [invoiceId]) === 0 && changelog('payments', paymentId) >= 2 && outbox() > log0,
+    `C1 Erfolg: Zahlung weg, Kasse ${k0}→${kasse()}, Rechnung offen, Löschung im Changelog`);
 }
+// ── Rechnung löschen (nur Entwurf; ausgestellt ist gesperrt) ─────────────────────────────────────────────────────
 {
   await frisch();
-  const { invoiceId, paymentId } = await rechnungMitZahlungen();
-  const k0 = kasse(); const log0 = outbox();
-  const aus = scheitereBei(/INSERT INTO ledger_entries/);
-  const r = inKlammer(() => useInvoiceStore.getState().deletePayment(paymentId, invoiceId));
+  const { invoiceId } = await rechnungMitZahlung();
+  const vorher = bild(TAB_RECHNUNG);
+  const m = await nein(onP.deleteInvoiceOnPrimary(invoiceId));
+  ok(m.includes('draft') && bild(TAB_RECHNUNG) === vorher, 'D1 ausgestellte Rechnung: Nein an die Maske, nichts geändert');
+  const did = 'inv-g10-draft';
+  einfuegen('invoices', { id: did, branch_id: 'branch-main', invoice_number: 'DRAFT-G10', customer_id: 'cust-1', status: 'DRAFT', gross_amount: 0, paid_amount: 0, created_at: NOW, updated_at: NOW });
+  einfuegen('invoice_lines', { id: 'il-g10', invoice_id: did, product_id: 'p1', quantity: 1, unit_price: 10, line_total: 10, created_at: NOW });
+  const vorher2 = bild(['invoices', 'invoice_lines']);
+  const aus = scheitereBei(/DELETE FROM invoices/);
+  const m2 = await nein(onP.deleteInvoiceOnPrimary(did));
   aus();
-  // sql.js bricht die Transaktion bei einem gescheiterten Befehl NICHT ab, und safePost verschluckt den Fehler:
-  // die Klammer allein heilt die Lücke nicht — sie committet denselben Teilstand.
-  befund(r === 'commit' && n(db, 'SELECT COUNT(*) FROM payments WHERE id = ?', [paymentId]) === 0 && kasse() === k0 && outbox() > log0,
-    `C1-K auch IN einer Klammer: safePost verschluckt den Fehler → Commit mit Teilstand (Voraussetzung G1: Fehler in Transaktion weiterreichen)`);
+  ok(m2.includes('G10') && bild(['invoices', 'invoice_lines']) === vorher2, 'D1 Entwurf, Fehler beim Löschen → Kopf und Zeilen bleiben, kein Changelog');
+  await onP.deleteInvoiceOnPrimary(did);
+  ok(n(db, 'SELECT COUNT(*) FROM invoices WHERE id = ?', [did]) === 0 && n(db, 'SELECT COUNT(*) FROM invoice_lines WHERE invoice_id = ?', [did]) === 0
+    && changelog('invoices', did) >= 1, 'D1 Entwurf Erfolg: Kopf und Zeilen weg, Löschung im Changelog');
 }
 
-// ── C2 Auftrag: Anzahlung (OrderList → w.ok local → orderPaymentStore.addPayment) ──────────────────────────────────
+// ── C2 Auftrag: Anzahlung buchen / löschen ─────────────────────────────────────────────────────────────────────
 function auftrag(): string {
   const id = 'ord-g10';
   einfuegen('orders', { id, branch_id: 'branch-main', order_number: 'ORD-G10', customer_id: 'cust-1', status: 'pending', agreed_price: 1000, deposit_amount: 0, created_at: NOW, updated_at: NOW });
   return id;
 }
+const TAB_AUFTRAG = ['order_payments', 'orders'];
 {
   await frisch();
   const orderId = auftrag();
+  const vorher = bild(TAB_AUFTRAG);
   const aus = scheitereBei(/INSERT INTO ledger_entries/);
-  let fehler = '';
-  let pay: { id: string } | null = null;
-  try { pay = useOrderPaymentStore.getState().addPayment({ orderId, amount: 100, paidAt: '2026-12-09', method: 'cash' } as never) as { id: string }; } catch (e) { fehler = String(e); }
+  const m = await nein(onP.addOrderPaymentOnPrimary({ orderId, amount: 100, paidAt: '2026-12-09', method: 'cash' } as never));
   aus();
-  befund(fehler === '' && pay !== null && n(db, 'SELECT COUNT(*) FROM order_payments WHERE order_id = ?', [orderId]) === 1 && n(db, "SELECT COUNT(*) FROM ledger_entries WHERE source_id = ?", [pay?.id]) === 0,
-    'C2 Anzahlung gespeichert und gemeldet, Hauptbuch fehlt (Fehler verschluckt) — Teilstand ohne Hinweis');
-}
-{
-  await frisch();
-  const orderId = auftrag();
-  const aus = scheitereBei(/INSERT INTO ledger_entries/);
-  const r = inKlammer(() => { useOrderPaymentStore.getState().addPayment({ orderId, amount: 100, paidAt: '2026-12-09', method: 'cash' } as never); });
-  aus();
-  befund(r === 'commit' && n(db, 'SELECT COUNT(*) FROM order_payments WHERE order_id = ?', [orderId]) === 1,
-    `C2-K auch IN einer Klammer: Commit mit Anzahlung ohne Hauptbuch (safePost)`);
+  ok(m.includes('G10') && bild(TAB_AUFTRAG) === vorher, 'C2 Anzahlung: Hauptbuch scheitert → keine Anzahlung, kein Changelog, Fehler an die Maske');
+  const pay = await onP.addOrderPaymentOnPrimary({ orderId, amount: 100, paidAt: '2026-12-09', method: 'cash' } as never);
+  ok(n(db, 'SELECT COUNT(*) FROM order_payments WHERE id = ?', [pay.id]) === 1 && n(db, 'SELECT COUNT(*) FROM ledger_entries WHERE source_id = ?', [pay.id]) >= 2
+    && changelog('order_payments', pay.id) === 1, 'C2 Erfolg: Anzahlung mit Hauptbuch und Changelog');
+  const vorher2 = bild(TAB_AUFTRAG);
+  const aus2 = scheitereBei(/INSERT INTO ledger_entries/);
+  const m2 = await nein(onP.deleteOrderPaymentOnPrimary(pay.id, orderId));
+  aus2();
+  ok(m2.includes('G10') && bild(TAB_AUFTRAG) === vorher2, 'C2 Anzahlung löschen: Storno scheitert → Anzahlung bleibt, nichts im Changelog');
+  await onP.deleteOrderPaymentOnPrimary(pay.id, orderId);
+  ok(n(db, 'SELECT COUNT(*) FROM order_payments WHERE id = ?', [pay.id]) === 0 && kasse() === 0 && changelog('order_payments', pay.id) === 2,
+    'C2 Anzahlung löschen Erfolg: weg, Kasse 0, Löschung im Changelog');
 }
 
-// ── C3 Kommission löschen (ConsignmentDetail handleDelete → consignmentStore.deleteConsignment) ─────────────────────
+// ── C3 Kommission löschen ─────────────────────────────────────────────────────────────────────────────────────
 async function kommission(): Promise<{ cid: string; pid: string }> {
   const con = await cmdC.runConsignmentCreate(deps(), identity('consignments.create'),
     { consignorId: 'cust-2', product: { brand: 'Patek', name: 'Nautilus', categoryId: 'cat-w' }, agreedPrice: 1000, payout: { model: 'percent', commissionRate: 20 } });
@@ -317,24 +326,18 @@ async function kommission(): Promise<{ cid: string; pid: string }> {
 {
   await frisch();
   const { cid, pid } = await kommission();
+  const vorher = bild(['consignments', 'products']);
   const aus = scheitereBei(/DELETE FROM consignments/);
-  let fehler = '';
-  try { useConsignmentStore.getState().deleteConsignment(cid); } catch (e) { fehler = String(e); }
+  const m = await nein(onP.deleteConsignmentOnPrimary(cid));
   aus();
-  befund(fehler !== '' && one(db, 'SELECT status FROM consignments WHERE id = ?', [cid]) === 'active' && one(db, 'SELECT stock_status FROM products WHERE id = ?', [pid]) === 'in_stock',
-    'C3 Fehler beim Löschen: Kommission bleibt aktiv, der Artikel steht aber schon als eigener Bestand („in_stock“) — doppelt verkaufbar');
-  befund(changelog('products', pid) >= 2, 'C3 …der Teilstand (Artikel in_stock) ist schon im Changelog');
-}
-{
-  await frisch();
-  const { cid, pid } = await kommission();
-  const aus = scheitereBei(/DELETE FROM consignments/);
-  const r = inKlammer(() => useConsignmentStore.getState().deleteConsignment(cid));
-  aus();
-  ok(r.startsWith('rollback') && one(db, 'SELECT stock_status FROM products WHERE id = ?', [pid]) === 'consignment', `C3-K in einer Klammer: Artikel bleibt Kommissionsware (${r})`);
+  ok(m.includes('G10') && bild(['consignments', 'products']) === vorher && one(db, 'SELECT stock_status FROM products WHERE id = ?', [pid]) === 'consignment',
+    'C3 Fehler beim Löschen → Artikel bleibt Kommissionsware, Kommission aktiv, kein Changelog');
+  await onP.deleteConsignmentOnPrimary(cid);
+  ok(n(db, 'SELECT COUNT(*) FROM consignments WHERE id = ?', [cid]) === 0 && one(db, 'SELECT stock_status FROM products WHERE id = ?', [pid]) === 'in_stock'
+    && changelog('consignments', cid) >= 2, 'C3 Erfolg: Kommission weg, Artikel eigener Bestand, beides im Changelog');
 }
 
-// ── C4 + E1 Ausgaben: Vorlage löschen (ExpenseList → recurringExpenseStore.deleteTemplate) ──────────────────────────
+// ── C4 + E1 Ausgabenvorlage löschen ──────────────────────────────────────────────────────────────────────────
 function vorlageMitAusgaben(): string {
   const tid = 'tpl-g10';
   einfuegen('recurring_expense_templates', { id: tid, branch_id: 'branch-main', category: 'Rent', amount: 100, description: 'Miete', active: 1, created_at: NOW, updated_at: NOW });
@@ -345,27 +348,72 @@ function vorlageMitAusgaben(): string {
   await frisch();
   const tid = vorlageMitAusgaben();
   useRecurringExpenseStore.getState().deleteTemplate(tid);
-  befund(n(db, 'SELECT COUNT(*) FROM expenses WHERE recurring_template_id IS NULL') === 2 && changelog('expenses', 'exp-g10-a') + changelog('expenses', 'exp-g10-b') === 0 && changelog('recurring_expense_templates', tid) === 1,
-    'E1 Vorlage gelöscht: die Ausgaben werden geändert (Verweis NULL), ohne Changelog — nur die Löschung der Vorlage reist (Prod 8.4: 10 Ausgaben)');
+  ok(n(db, 'SELECT COUNT(*) FROM expenses WHERE recurring_template_id IS NULL') === 2 && changelog('expenses', 'exp-g10-a') === 1 && changelog('expenses', 'exp-g10-b') === 1
+    && changelog('recurring_expense_templates', tid) === 1, 'E1 Vorlage gelöscht: jede geänderte Ausgabe steht im Changelog');
 }
 {
   await frisch();
   const tid = vorlageMitAusgaben();
+  const vorher = bild(['recurring_expense_templates', 'expenses']);
   const aus = scheitereBei(/UPDATE expenses SET recurring_template_id = NULL/);
-  try { useRecurringExpenseStore.getState().deleteTemplate(tid); } catch { /* erwartet */ }
+  let m = ''; try { useRecurringExpenseStore.getState().deleteTemplate(tid); } catch (e) { m = String(e); }
   aus();
-  befund(n(db, 'SELECT COUNT(*) FROM recurring_expense_templates WHERE id = ?', [tid]) === 0 && n(db, 'SELECT COUNT(*) FROM expenses WHERE recurring_template_id = ?', [tid]) === 2,
-    'C4 Fehler im zweiten Schritt: Vorlage weg, Ausgaben verweisen auf eine gelöschte Vorlage (hängender Verweis)');
+  ok(m.includes('G10') && bild(['recurring_expense_templates', 'expenses']) === vorher, 'C4 Fehler im 2. Schritt → Vorlage bleibt, Ausgaben unverändert, kein Changelog');
 }
 
-// ── E2 Systemkunde „Own Shop“ wird ungetrackt angelegt (Reparatur für Ladenware) ─────────────────────────────────
+// ── E2 Systemkunde / Systemartikel ─────────────────────────────────────────────────────────────────────────────
 {
   await frisch();
   const id = getOrCreateOwnShopCustomerId('branch-main');
-  befund(n(db, 'SELECT COUNT(*) FROM customers WHERE id = ?', [id]) === 1 && changelog('customers', id) === 0,
-    'E2 der Systemkunde entsteht ohne Changelog — auf PC2/Server/Neuaufbau fehlt der Kunde, auf den Reparaturen zeigen');
+  ok(n(db, 'SELECT COUNT(*) FROM customers WHERE id = ?', [id]) === 1 && changelog('customers', id) === 1, 'E2 Systemkunde „Own Shop“ steht im Changelog');
+  getOrCreateOwnShopCustomerId('branch-main');
+  ok(changelog('customers', id) === 1, 'E2 zweiter Aufruf: kein doppelter Eintrag');
+  const pid = getOrCreateRepairServiceProductId('branch-main');
+  ok(n(db, 'SELECT COUNT(*) FROM products WHERE id = ?', [pid]) === 1 && changelog('products', pid) === 1, 'E3 Systemartikel „Repair Service“ steht im Changelog');
 }
 
-console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B2-G1.0 Transaktionslücken (Verhalten): ${PASS} passed, ${fails.length} failed; ${BEFUND.length} Befunde belegt`);
+// ── Reparatur löschen / Gutschrift löschen ─────────────────────────────────────────────────────────────────
+{
+  await frisch();
+  einfuegen('repairs', { id: 'rep-g10', branch_id: 'branch-main', repair_number: 'REP-G10', customer_id: 'cust-1', status: 'RECEIVED', created_at: NOW, updated_at: NOW });
+  einfuegen('repair_lines', { id: 'rl-g10', repair_id: 'rep-g10', description: 'Service', status: 'OPEN', created_at: NOW, updated_at: NOW });
+  const vorher = bild(['repairs', 'repair_lines']);
+  const aus = scheitereBei(/DELETE FROM repairs/);
+  const m = await nein(onP.deleteRepairOnPrimary('rep-g10'));
+  aus();
+  ok(m.includes('G10') && bild(['repairs', 'repair_lines']) === vorher, 'R1 Reparatur löschen, Fehler → Kopf und Zeilen bleiben, kein Changelog');
+  await onP.deleteRepairOnPrimary('rep-g10');
+  ok(n(db, "SELECT COUNT(*) FROM repairs WHERE id = 'rep-g10'") === 0 && n(db, "SELECT COUNT(*) FROM repair_lines WHERE repair_id = 'rep-g10'") === 0
+    && changelog('repairs', 'rep-g10') >= 1, 'R1 Erfolg: Reparatur und Zeilen weg, im Changelog');
+}
+{
+  await frisch();
+  const { invoiceId } = await rechnungMitZahlung();
+  einfuegen('credit_notes', { id: 'cn-g10', branch_id: 'branch-main', credit_note_number: 'CN-G10', invoice_id: invoiceId, customer_id: 'cust-1', amount: 0, total_amount: 0, status: 'ISSUED', issued_at: NOW, created_at: NOW });
+  const { useAuthStore } = await import('../../src/stores/authStore.ts');
+  const alt = useAuthStore.getState().session;
+  useAuthStore.setState({ session: { ...(alt ?? {}), role: 'ADMIN' } as never });
+  const vorher = bild(['credit_notes', 'customer_credits']);
+  const aus = scheitereBei(/DELETE FROM credit_notes|UPDATE credit_notes/);
+  const m = await nein(onP.deleteCreditNoteOnPrimary('cn-g10'));
+  aus();
+  ok(m.includes('G10') && bild(['credit_notes', 'customer_credits']) === vorher, `G1 Gutschrift löschen, Fehler → nichts geändert, kein Changelog (${m.slice(0, 50)})`);
+  await onP.deleteCreditNoteOnPrimary('cn-g10');
+  ok(n(db, "SELECT COUNT(*) FROM credit_notes WHERE id = 'cn-g10' AND status != 'CANCELLED'") === 0 && changelog('credit_notes', 'cn-g10') >= 1, 'G1 Erfolg: Gutschrift entfernt, im Changelog');
+  useAuthStore.setState({ session: alt });
+}
+
+// ── Pflichtbuchung außerhalb einer Transaktion: alter Weg bleibt unverändert (nur Protokoll) ──────────────────────
+{
+  let lief = false;
+  posting.ledgerPostOrLog('probe', () => { lief = true; throw new Error('x'); });
+  let inTx = '';
+  posting.beginLedgerTransaction();
+  try { posting.ledgerPostOrLog('probe', () => { throw new Error('in-tx'); }); } catch (e) { inTx = String((e as Error).message); }
+  posting.rollbackLedgerTransaction();
+  ok(lief && inTx.includes('a ledger posting failed inside this action') && inTx.includes('in-tx'), 'S1 ledgerPostOrLog: außerhalb protokolliert, in einer Transaktion weitergereicht');
+}
+
+console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — RELEASE B Transaktions-/Changelog-Lücken (SOLL): ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  x ' + f); process.exit(1); }
 process.exit(0);
