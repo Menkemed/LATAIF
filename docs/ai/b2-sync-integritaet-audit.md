@@ -1060,6 +1060,9 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
 - **F-132-2 Test-PC2 legt offene Speichervorgänge unter dem echten `%LOCALAPPDATA%\com.lataif.app.e2e.client`** ab
   (Tauri `AppLocalData` folgt nicht der Umgebungsvariable). Ein Rest aus einem früheren Lauf löst „An earlier save of
   this kind" aus. Der Correct-VAT-E2E räumt genau diesen Test-Ordner beim Start; ältere E2E nicht.
+- **F-132-4 Mobile: bei einem Artikel mit mehreren Fotos lassen sich die weiteren Fotos nicht ansehen** (Owner,
+  Produktionsprüfung 10.12.). Keine Regression von v0.8.132: seit v0.8.131 keine Änderung an Mobile, Server oder Medien.
+  Ob es vorher anders war, ist offen. Nicht behoben.
 - **F-132-3 `test/e2e/stock-lot-ui.e2e.mjs` veraltet (Stand 23.09.):** 4 Prüfungen scheitern unabhängig von v0.8.132
   (Altzeile `legacy_stock`, „Undo" der Umwandlung, Transfer löschen) — der Test bestätigt Rückfragen noch als natives
   `window.confirm`, seit 28.09. kommt der App-Dialog. Die übrigen 55 Prüfungen (inkl. Umwandlung mit Steuerart) grün.
@@ -1068,3 +1071,24 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
 
 - Wie §12.3, ohne die hier geschlossenen Löschwege und Agenten-Transfers. Weiter offen: Kommissionsrückgabe
   (`consignmentStore.markReturned`), `recordSales`, unbestätigte C-Aktionen (Medienpfade, `updateProduct`, `authStore`).
+
+### 13.5 Produktionsabschluss v0.8.132 (10.12.2026)
+
+- **Veröffentlicht:** origin/main FF d9831309..ad94b6b9, annotierter Tag `v0.8.132` (9f7ac232) → ad94b6b9, GitHub
+  Release Public Latest. Setup SHA-256 `d63e1225…` (18 079 898 B), Signatur 6C3EE2144C0C6F91 gültig, Endpunkt 200 ohne BOM.
+  F-132-3 vor dem Veröffentlichen als Altfehler bestätigt (Codepfade seit v0.8.131 unverändert); F-132-1 bestand schon
+  bei d9831309, offen für G1/G2.
+- **Sicherung `2026-12-10_vor-v0.8.132`:** App regulär geschlossen, E: und F: je 2629 Dateien, Manifest gleich, beide
+  geprüft, beide Datenbanken `integrity_check` ok.
+- **Installation:** nur das öffentliche Setup (byte-gleich), `/S /UPDATE`, ExitCode 0, App 0.8.132 in `E:\LATAIF\App`,
+  Datenbanken danach byte-gleich mit der Sicherung.
+- **Erststart** durch den Owner, danach nur lesender Vergleich (`nach-install-0132`) 22/24. Die 2 Abweichungen sind die 2
+  bei der Sicherung noch offenen Artikeländerungen (Changelog 7897/7898), die der Erststart zugestellt hat: `synced` 0→1,
+  am Server mit derselben Kennung (7954/7955), Cursor 7955 = Server-Ende, Ausgangskorb leer. Sonst: Datenbanken heil, kein
+  neues Schema, keine fachliche Zeile neu/weg, Hauptbuch gleich und ausgeglichen, Medien gleich, kein Wartungslauf.
+- **Oberfläche:** Correct VAT mit dem Owner geprüft (Knopf, Steuerart je Zeile, Grund; ohne Speichern). Mobile: Anmeldung,
+  Suche, Artikel ok; weitere Fotos nicht ansehbar → F-132-4.
+- **PC2** bleibt aus und muss vor dem nächsten Einsatz auf 0.8.132.
+- **Sicherung `2026-12-10_nach-v0.8.132`:** E: und F: je 2629 Dateien, Manifest gleich, beide geprüft, Datenbanken ok.
+  Ausgangsstand nach v0.8.132.
+- **Offen** unverändert: §13.3 (F-132-1..4), §13.4, G1/G2.
