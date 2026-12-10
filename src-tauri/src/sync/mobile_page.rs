@@ -43,6 +43,7 @@ pub const MOBILE_HTML: &str = concat!(r##"<!DOCTYPE html>
   .photo-strip { display: flex; gap: 8px; overflow-x: auto; padding: 10px 2px 2px; }
   .photo-thumb { position: relative; flex: 0 0 auto; width: 78px; height: 78px; border-radius: 8px; overflow: hidden; border: 2px solid #2A2A32; background: #08080A; }
   .photo-thumb.is-primary { border-color: #C6A36D; }
+  .photo-thumb.is-selected { border-color: #EAEAEA; }
   .photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .photo-thumb .rm { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; line-height: 20px; padding: 0; border-radius: 999px; background: rgba(0,0,0,.72); border: 1px solid #2A2A32; color: #EAEAEA; font-size: 13px; text-align: center; }
   .photo-thumb .cover { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(198,163,109,.92); color: #14140F; font-size: 10px; letter-spacing: .06em; text-align: center; padding: 2px 0; }
@@ -818,6 +819,24 @@ window.__MOBILE_FIELD_SCHEMA__ = "##, include_str!("mobile_field_schema.json"), 
     const gal = Array.isArray(p.gallery) ? p.gallery : [];
     for (let i = 0; i < galEls.length && i < gal.length; i++) {
       paintMedia(galEls[i].querySelector('img'), gal[i].thumb_key || gal[i].image_key);
+    }
+    // F-132-4 — jede Kachel ist antippbar: ihr Bild wird das grosse Hauptbild. Das Bild wird erst
+    // nebenher geladen und nur uebernommen, wenn danach keine andere Kachel angetippt wurde.
+    let galWahl = 0;
+    for (let i = 0; i < galEls.length && i < gal.length; i++) {
+      if (gal[i].image_key === p.image_key) galEls[i].classList.add('is-selected');
+      galEls[i].style.cursor = 'pointer';
+      galEls[i].onclick = async () => {
+        const nr = ++galWahl;
+        galEls.forEach((t, j) => t.classList.toggle('is-selected', j === i));
+        const gross = $('pdPhoto');
+        if (!gross) return;
+        const neu = new Image();
+        await paintMedia(neu, gal[i].image_key || gal[i].thumb_key);
+        if (nr !== galWahl || !neu.src) return;
+        gross.src = neu.src;
+        gross.style.display = 'block';
+      };
     }
     if ($('pdRetryRead')) $('pdRetryRead').onclick = async () => {
       const btn = $('pdRetryRead'); btn.disabled = true; btn.textContent = 'Loading…';

@@ -295,6 +295,30 @@ async function main() {
   const thumbs = await edge.ev(`return document.querySelectorAll('#pdGallery .photo-thumb').length;`);
   ok(thumbs === 4, `S1 …and now all four photos (${thumbs})`);
 
+  // F-132-4 — jede Kachel ist antippbar und zeigt ihr Bild gross; Wechsel zwischen allen Bildern, zurück zum Titelbild.
+  {
+    const hashVon = (ausdruck) => edge.ev(`const u = ${ausdruck}; if (!u) return ''; const b = await (await fetch(u.url || u, u.url ? { headers: u.h } : undefined)).arrayBuffer();
+      return [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');`);
+    const soll = [];
+    for (const g of read1.gallery) soll.push(await hashVon(`({ url: '/api/media?key=' + encodeURIComponent(${JSON.stringify(g.image_key)}), h: { Authorization: 'Bearer ' + localStorage.getItem('lataif_mobile_token') } })`));
+    const gross = () => hashVon(`document.querySelector('#pdPhoto')?.src`);
+    const gewaehlt = () => edge.ev(`return [...document.querySelectorAll('#pdGallery .photo-thumb')].map((t, i) => t.classList.contains('is-selected') ? i : -1).filter((i) => i >= 0).join(',');`);
+    ok(await gewaehlt() === '0' && await gross() === soll[0], 'F-132-4 Start: Titelbild gross und als gewählt markiert');
+    const ergebnis = [];
+    for (const i of [1, 2, 3, 0, 2]) {
+      await edge.ev(`document.querySelectorAll('#pdGallery .photo-thumb')[${i}].click(); return 1;`);
+      let h = ''; const ende = Date.now() + 8000;
+      while (Date.now() < ende) { await sleep(200); h = await gross(); if (h === soll[i]) break; }
+      ergebnis.push(`${i}:${h === soll[i] && (await gewaehlt()) === String(i) ? 'ok' : 'NEIN'}`);
+    }
+    ok(ergebnis.every((x) => x.endsWith('ok')), `F-132-4 Antippen zeigt das jeweilige Bild gross, Auswahl folgt (${ergebnis.join(' ')})`);
+    ok(new Set(soll).size === 4, `F-132-4 die vier Testbilder sind verschieden (${new Set(soll).size}) — der Vergleich trennt sie`);
+    // Schnell hintereinander: das zuletzt angetippte Bild gewinnt.
+    await edge.ev(`const t = document.querySelectorAll('#pdGallery .photo-thumb'); t[1].click(); t[3].click(); return 1;`);
+    await sleep(2500);
+    ok(await gross() === soll[3] && await gewaehlt() === '3', 'F-132-4 zwei schnelle Tipps: das zuletzt angetippte Bild bleibt stehen');
+  }
+
   // ════════════════════════════════════════════════════════════════════════
   // S2 — Text-Edit: Cancel schreibt nichts
   // ════════════════════════════════════════════════════════════════════════

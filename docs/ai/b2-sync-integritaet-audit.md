@@ -1062,7 +1062,13 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
   this kind" aus. Der Correct-VAT-E2E räumt genau diesen Test-Ordner beim Start; ältere E2E nicht.
 - **F-132-4 Mobile: bei einem Artikel mit mehreren Fotos lassen sich die weiteren Fotos nicht ansehen** (Owner,
   Produktionsprüfung 10.12.). Keine Regression von v0.8.132: seit v0.8.131 keine Änderung an Mobile, Server oder Medien.
-  Ob es vorher anders war, ist offen. Nicht behoben.
+  Ob es vorher anders war, ist offen. Präzisiert (Owner): alle Fotos erscheinen als Vorschaubilder, aber keines ist
+  antippbar. Ursache: die Kacheln der Detailansicht (`mobile_page.rs`, `#pdGallery`) waren rein anzeigend. **Behoben
+  lokal (nicht released):** jede Kachel ist antippbar, ihr Bild wird das große Hauptbild (Auswahl markiert, der letzte
+  Tipp gewinnt). Upload, Medien und Sync unverändert. Nachweis `mobile-item-edit` 78/0 (4 neue F-132-4-Prüfungen).
+- **F-132-5 Anzeige-Konvention im Correct-VAT-Fenster** (`InvoiceDetail.tsx`): Zeilenname ohne Beschreibung als
+  `[brand, name].join` statt über den gemeinsamen Anzeigenamen; Pin `test/display-name` 54/1. Kosmetisch, in v0.8.132
+  enthalten, nicht behoben.
 - **F-132-3 `test/e2e/stock-lot-ui.e2e.mjs` veraltet (Stand 23.09.):** 4 Prüfungen scheitern unabhängig von v0.8.132
   (Altzeile `legacy_stock`, „Undo" der Umwandlung, Transfer löschen) — der Test bestätigt Rückfragen noch als natives
   `window.confirm`, seit 28.09. kommt der App-Dialog. Die übrigen 55 Prüfungen (inkl. Umwandlung mit Steuerart) grün.
