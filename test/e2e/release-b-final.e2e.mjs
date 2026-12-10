@@ -264,6 +264,8 @@ try {
     const PID = one('SELECT id FROM payments WHERE invoice_id = ?', [RID]).id;
     ok(!!RID && !!PID && netto('PAYMENT', PID) > 0, `A1 Rechnung über /invoices/new mit Barzahlung (${m}; Kasse ${netto('PAYMENT', PID)})`);
     await gehFrisch(c, `/invoices/${RID}`);
+    await warteBis(c, `[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Manage payments'))`, 15000);
+    await c.ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Manage payments'))?.click(); return 1;`);
     await warteBis(c, `[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='×')`, 15000);
     const k = await c.ev(`const b=[...document.querySelectorAll('button')].filter(b=>b.textContent.trim()==='×').pop(); if(!b) return 'NO'; b.click(); return 'OK';`);
     ok(await warteAuf(() => zahl('SELECT COUNT(*) AS n FROM payments WHERE id = ?', [PID]) === 0, 20000),
