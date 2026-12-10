@@ -983,3 +983,26 @@ Scope: §11.3 bis §11.5, ohne G1/G2. Keine neue Architektur; genutzt werden die
   - weitere C-Löschwege (Kunde, Schuld, Goldverbindlichkeit, Angebot, Artikel, Agenten-Transfer, Kommissionsrückgabe);
   - Start- und Migrationswege ohne Changelog;
   - `recordSales`.
+
+### 12.4 Produktionsabschluss v0.8.131 (10.12.2026)
+
+- **App geschlossen:** Der Owner hat die Produktions-App normal geschlossen. PC2 bleibt aus.
+- **Sicherung `2026-12-10_vor-v0.8.131`:**
+  - Ablage auf E: (`E:\LATAIF\Manual-Backups`) und F: (`F:\LATAIF-Backups`), je 2623 Dateien, mit gleichem Manifest.
+  - Beide Sicherungen geprüft (`pruefen` ok), beide Datenbanken `integrity_check` ok.
+- **Installation:**
+  - Nur das öffentliche, signierte Setup (SHA-256 `61aed8d4…`, byte-gleich mit dem Download).
+  - Installer mit `/S /UPDATE`, ExitCode 0, App 0.8.131 in `E:\LATAIF\App`.
+  - Die Datenbanken nach der Installation sind byte-gleich mit der Sicherung.
+- **Erststart** durch den Owner. Danach nur lesender Vergleich mit der Sicherung (`nach-install-0131`), 24/0:
+  - Beide Datenbanken heil.
+  - Schema: genau `sync_changelog.change_id` und `echo_pending` neu; der Server hat `record_revision`, `operation_id` und `protocol_version`, jeweils mit Kennungsindex.
+  - Die 7830 historischen Changelog-Zeilen bleiben ohne nachträgliche Kennung.
+  - Keine fachliche Zeile neu, weg oder geändert.
+  - Hauptbuch: Kontensalden gleich und ausgeglichen.
+  - Medien: 2048 Dateien, gleich wie in der Sicherung, keine Migration.
+  - Kein Wartungslauf.
+  - Sync: Ausgangskorb leer, Cursor 7887 = Server-Ende.
+  - Keine historische Bereinigung (Changelog, Audit, Server-Changelog byte-gleich).
+- **Mobile:** Kurzprüfung mit dem Owner, ohne Buchung. Anmeldung, Suche und Artikel mit Fotos funktionieren.
+- **Offen** wie in 11.8 und 12.3, unverändert.
