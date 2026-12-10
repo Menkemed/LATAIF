@@ -738,7 +738,7 @@ for (const [name, mitLos, vorher, aenderung] of [
     'M Duplikate: „Alle in Master mergen" nimmt nur die sichtbaren Mitglieder und fragt vorher nach');
   const delFn = sp.slice(sp.indexOf('function handleDeleteAllExceptMaster'), sp.indexOf('const visibleGroups', sp.indexOf('function handleDeleteAllExceptMaster')));
   ok(!/for \(const m of group\.members\)/.test(delFn) && /memberIds\.includes/.test(delFn), 'M Duplikate: „Alle außer Master löschen" nimmt nur die sichtbaren Mitglieder');
-  ok(/deleteProduct\(m\.id\)/.test(delFn) && /failed\.push/.test(delFn) && /if \(failed\.length === 0\) setGroups/.test(delFn),
+  ok(/await deleteProductOnPrimary\(m\.id\)/.test(delFn) && /failed\.push/.test(delFn) && /if \(failed\.length === 0\) setGroups/.test(delFn),
     'M Duplikate: „Alle außer Master löschen" läuft über die Löschprüfung des Stores und meldet Abgewiesene, statt die Gruppe als erledigt zu entfernen');
   ok(/onMergeAllIntoMaster\(masterProduct\.id, visibleMembers\.map/.test(sp) && /onDeleteAllExceptMaster\(masterProduct\.id, visibleMembers\.map/.test(sp),
     'M Duplikate: die Karte übergibt den sichtbaren Master und die sichtbaren Mitglieder');

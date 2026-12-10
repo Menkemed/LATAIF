@@ -705,7 +705,12 @@ try {
       `F Vormerkung geändert, Audit-Eintrag (${S(sammlung(f6.id))})`);
     await syncRuhe();
     f6 = transferVon('aic-p6');
-    const r = String(await altPc2(client, 'transfers.convert_to_invoice', { transferId: f6.id, customerId: 'aic-agent', expectedRevision: Number(f6.revision) }));
+    // v0.8.132 (Correct VAT): ohne Steuerart lehnt der Primary ab, nichts entsteht; mit der Steuerart des Artikels wie bisher.
+    const r0 = String(await altPc2(client, 'transfers.convert_to_invoice', { transferId: f6.id, customerId: 'aic-agent', expectedRevision: Number(f6.revision) }));
+    await sleep(1500);
+    ok(/TAX_SCHEME_REQUIRED/.test(r0) && !transferVon('aic-p6')?.inv, `F ohne Steuerart: Nein (TAX_SCHEME_REQUIRED), keine Rechnung (${r0.slice(0, 60)})`);
+    const sc = dbQ(BIZ_DB, 'SELECT tax_scheme AS s FROM products WHERE id = ?', ['aic-p6'])[0]?.s;
+    const r = String(await altPc2(client, 'transfers.convert_to_invoice', { transferId: f6.id, customerId: 'aic-agent', expectedRevision: Number(f6.revision), taxScheme: sc === 'ZERO' || sc === 'VAT_10' ? sc : 'MARGIN' }));
     await dateiBis(() => !!transferVon('aic-p6')?.inv, 30000);
     f6 = transferVon('aic-p6');
     const inv = f6.inv ? rechnung(f6.inv) : null;

@@ -403,6 +403,113 @@ function vorlageMitAusgaben(): string {
   useAuthStore.setState({ session: alt });
 }
 
+// ══ v0.8.132 — die übrigen C-Wege aus §11.3 / §12.3: Kunde, Schuld, Goldverbindlichkeit, Angebot, Artikel, Agenten-Transfer ══
+// Derselbe Vertrag: Fehler mitten im Vorgang → nichts bleibt (Geschäftsdaten, Hauptbuch, Changelog), die Maske sieht das Nein;
+// Erfolg → vollständig, im Changelog.
+const { useAgentStore } = await import('../../src/stores/agentStore.ts');
+const { useGoldStore } = await import('../../src/stores/goldStore.ts');
+const S = (v: unknown): string => JSON.stringify(v);
+{
+  await frisch();
+  einfuegen('customers', { id: 'cust-del', branch_id: 'branch-main', first_name: 'Del', last_name: 'X', phone: '9', country: 'BH', language: 'en',
+    vip_level: 0, preferences: '[]', customer_type: 'collector', sales_stage: 'active', created_at: NOW, updated_at: NOW });
+  db.run("UPDATE suppliers SET linked_customer_id = 'cust-del' WHERE id = 'sup-1'");
+  useCustomerStore.getState().loadCustomers();
+  const vorher = bild(['customers', 'suppliers']);
+  const aus = scheitereBei(/DELETE FROM customers/);
+  const m = await nein(onP.deleteCustomerOnPrimary('cust-del'));
+  aus();
+  ok(m.includes('G10') && bild(['customers', 'suppliers']) === vorher, 'K1 Kunde löschen, Fehler → Kunde und Lieferanten-Verweis bleiben, kein Changelog');
+  await onP.deleteCustomerOnPrimary('cust-del');
+  ok(n(db, "SELECT COUNT(*) FROM customers WHERE id = 'cust-del'") === 0 && one(db, "SELECT linked_customer_id FROM suppliers WHERE id = 'sup-1'") === null
+    && changelog('customers', 'cust-del') >= 1 && changelog('suppliers', 'sup-1') >= 1, 'K1 Erfolg: Kunde weg, Verweis gelöst, beides im Changelog');
+}
+{
+  await frisch();
+  einfuegen('debts', { id: 'debt-1', branch_id: 'branch-main', customer_id: 'cust-1', amount: 300, status: 'open', direction: 'we_lent', created_at: NOW, updated_at: NOW });
+  einfuegen('debt_payments', { id: 'dp-1', debt_id: 'debt-1', amount: 100, paid_at: NOW, created_at: NOW });
+  const vorher = bild(['debts', 'debt_payments']);
+  const aus = scheitereBei(/DELETE FROM debts WHERE/);
+  const m = await nein(onP.deleteDebtOnPrimary('debt-1'));
+  aus();
+  ok(m.includes('G10') && bild(['debts', 'debt_payments']) === vorher, 'S1 Schuld löschen, Fehler nach den Zahlungen → Schuld und Zahlungen bleiben, Hauptbuch und Changelog unverändert');
+  await onP.deleteDebtOnPrimary('debt-1');
+  ok(n(db, "SELECT COUNT(*) FROM debts WHERE id = 'debt-1'") + n(db, "SELECT COUNT(*) FROM debt_payments WHERE debt_id = 'debt-1'") === 0
+    && changelog('debts', 'debt-1') >= 1, 'S1 Erfolg: Schuld und Zahlungen weg, im Changelog');
+}
+{
+  await frisch();
+  einfuegen('gold_payables', { id: 'gp-1', branch_id: 'branch-main', status: 'OPEN', grams: 5, fulfilled_grams: 0, created_at: NOW, updated_at: NOW });
+  useGoldStore.getState().loadGoldPayables();
+  const vorher = bild(['gold_payables']);
+  const aus = scheitereBei(/DELETE FROM gold_payables/);
+  const m = await nein(onP.deleteGoldPayableOnPrimary('gp-1'));
+  aus();
+  ok(m.includes('G10') && bild(['gold_payables']) === vorher, `GV1 Goldverbindlichkeit löschen, Fehler → Verbindlichkeit bleibt, Nein an der Maske, nichts gebucht (${m.slice(0, 40)})`);
+  await onP.deleteGoldPayableOnPrimary('gp-1');
+  ok(n(db, "SELECT COUNT(*) FROM gold_payables WHERE id = 'gp-1'") === 0 && changelog('gold_payables', 'gp-1') >= 1, 'GV1 Erfolg: Verbindlichkeit weg, im Changelog');
+}
+{
+  await frisch();
+  einfuegen('offers', { id: 'off-1', branch_id: 'branch-main', offer_number: 'OFF-1', customer_id: 'cust-1', status: 'draft', created_at: NOW, updated_at: NOW });
+  einfuegen('offer_lines', { id: 'ol-1', offer_id: 'off-1', product_id: 'p1', quantity: 1, unit_price: 150, position: 1 });
+  db.run("UPDATE products SET stock_status = 'offered' WHERE id = 'p1'");
+  const vorher = bild(['offers', 'offer_lines', 'products']);
+  const aus = scheitereBei(/DELETE FROM offers WHERE/);
+  const m = await nein(onP.deleteOfferOnPrimary('off-1'));
+  aus();
+  ok(m.includes('G10') && bild(['offers', 'offer_lines', 'products']) === vorher, 'A1 Angebot löschen, Fehler nach den Zeilen → Angebot, Zeilen und „offered" bleiben, kein Changelog');
+  await onP.deleteOfferOnPrimary('off-1');
+  ok(n(db, "SELECT COUNT(*) FROM offers WHERE id = 'off-1'") + n(db, "SELECT COUNT(*) FROM offer_lines WHERE offer_id = 'off-1'") === 0
+    && one(db, "SELECT stock_status FROM products WHERE id = 'p1'") === 'in_stock' && changelog('offers', 'off-1') >= 1 && changelog('offer_lines', 'ol-1') >= 1,
+  'A1 Erfolg: Angebot und Zeilen weg, Artikel zurück auf Lager, alles im Changelog');
+}
+{
+  await frisch();
+  for (const id of ['pd-1', 'pd-2']) {
+    einfuegen('products', { id, branch_id: 'branch-main', category_id: 'cat-w', brand: 'X', name: id, sku: id.toUpperCase(), quantity: 1, condition: 'Pre-Owned',
+      scope_of_delivery: '[]', purchase_price: 0, purchase_currency: 'BHD', stock_status: 'in_stock', tax_scheme: 'MARGIN', images: '[]', attributes: '{}', source_type: 'OWN', created_at: NOW, updated_at: NOW });
+  }
+  useProductStore.getState().loadProducts();
+  const vorher = bild(['products']);
+  let aus = scheitereBei(/DELETE FROM products WHERE/);
+  const m = await nein(onP.deleteProductOnPrimary('pd-1'));
+  aus();
+  ok(m.includes('G10') && bild(['products']) === vorher, `P1 Artikel löschen, Fehler → Artikel bleibt, kein Changelog (${m.slice(0, 40)})`);
+  aus = scheitereBei(/DELETE FROM products WHERE/, 2);
+  const m2 = await nein(onP.deleteProductsOnPrimary(['pd-1', 'pd-2']));
+  aus();
+  ok(m2.includes('G10') && bild(['products']) === vorher, 'P2 mehrere Artikel löschen, Fehler beim zweiten → auch der erste bleibt, kein Changelog');
+  const r = await onP.deleteProductsOnPrimary(['pd-1', 'pd-2', 'p1']);
+  ok(S(r.deleted) === S(['pd-1', 'pd-2']) && r.blocked.length === 1 && r.blocked[0].id === 'p1' && changelog('products', 'pd-1') >= 1 && changelog('products', 'pd-2') >= 1,
+    `P2 Erfolg: die freien gelöscht und im Changelog, der verknüpfte bleibt gesperrt (${S(r)})`);
+  await nein(onP.deleteProductOnPrimary('p1'));
+  ok(n(db, "SELECT COUNT(*) FROM products WHERE id = 'p1'") === 1, 'P1 Löschregel unverändert (Artikel mit Los bleibt)');
+}
+{
+  await frisch();
+  useAgentStore.getState().loadAgents(); useAgentStore.getState().loadTransfers();
+  const t = useAgentStore.getState().createTransferForCustomer({ customerId: 'cust-2', productId: 'p1', ourPrice: 200 });
+  useAgentStore.getState().loadAgents(); useAgentStore.getState().loadTransfers();
+  const tabs = ['agent_transfers', 'products', 'agents', 'stock_lots'];
+  const vorher = bild(tabs);
+  let aus = scheitereBei(/UPDATE agent_transfers SET stock_lot_id/);
+  const m = await nein(onP.markTransferSoldOnPrimary(t.id, 300, undefined, false));
+  aus();
+  ok(m.includes('G10') && bild(tabs) === vorher, `T1 Transfer verkauft, Fehler nach Status und Artikel → Status, Artikel, Los, Forderung, Changelog unverändert (${m.slice(0, 40)})`);
+  await onP.markTransferSoldOnPrimary(t.id, 300, undefined, false);
+  ok(one(db, 'SELECT status FROM agent_transfers WHERE id = ?', [t.id]) === 'sold' && changelog('agent_transfers', t.id) >= 2, 'T1 Erfolg: verkauft, im Changelog');
+  const t2 = useAgentStore.getState().createTransferForCustomer({ customerId: 'cust-2', productId: 'p1', ourPrice: 200 });
+  useAgentStore.getState().loadTransfers();
+  const vorher2 = bild(tabs);
+  aus = scheitereBei(/UPDATE products SET stock_status/);
+  const m2 = await nein(onP.markTransferReturnedOnPrimary(t2.id));
+  aus();
+  ok(m2.includes('G10') && bild(tabs) === vorher2, 'T2 Transfer zurück, Fehler am Artikel → Transfer bleibt draußen, kein Changelog');
+  await onP.markTransferReturnedOnPrimary(t2.id);
+  ok(one(db, 'SELECT status FROM agent_transfers WHERE id = ?', [t2.id]) === 'returned' && changelog('agent_transfers', t2.id) >= 2, 'T2 Erfolg: zurück, im Changelog');
+}
+
 // ── Pflichtbuchung außerhalb einer Transaktion: alter Weg bleibt unverändert (nur Protokoll) ──────────────────────
 {
   let lief = false;

@@ -244,13 +244,13 @@ export const R4C_MATRIX: readonly MatrixZeile[] = [
   },
   {
     op: 'transfers.mark_returned', handlung: 'Transfer zurueckgenommen', ort: 'components/agents/TransferTable.tsx',
-    lokal: 'markTransferReturned', paritaet: 'exakt', verdrahtet: true, luecke: null,
-    grund: 'Ein Aufruf; der Bestand folgt im Haus.',
+    lokal: 'markTransferReturnedOnPrimary', paritaet: 'exakt', verdrahtet: true, luecke: null,
+    grund: 'Ein Aufruf; der Bestand folgt im Haus. v0.8.132: am Primary in runOnPrimary (eine Transaktion).',
   },
   {
     op: 'transfers.mark_sold', handlung: 'Transfer verkauft', ort: 'components/agents/TransferTable.tsx',
-    lokal: 'markTransferSold', paritaet: 'exakt', verdrahtet: true, luecke: null,
-    grund: 'Ein Aufruf mit dem Verkaufspreis.',
+    lokal: 'markTransferSoldOnPrimary', paritaet: 'exakt', verdrahtet: true, luecke: null,
+    grund: 'Ein Aufruf mit dem Verkaufspreis. v0.8.132: am Primary in runOnPrimary (eine Transaktion).',
   },
   {
     op: 'transfers.mark_settled', handlung: 'Transfer abgerechnet', ort: '(keine)',

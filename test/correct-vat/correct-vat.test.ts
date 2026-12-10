@@ -504,5 +504,29 @@ const r3 = (x: number): number => Math.round(x * 1000) / 1000;
     'V11 Maske: Primary-Hausfolge und PC2-Auftrag über denselben Schalter, nur für ADMIN sichtbar');
 }
 
+// ── V12 (v0.8.132) VAT-Export, Periodensperre, Consignor-Betrag ───────────────────────────────────────────────────
+// Der NBR-/VAT-Export liest die Zeilen der Rechnung — nach Correct VAT führt er die berichtigte Aufteilung (keine eigene
+// Exportlogik). Kommissionsdaten (Consignor-Betrag) berührt die Berichtigung nicht.
+{
+  const { liveVatQuarters } = await import('../../src/core/tax/vat-quarter-overview.ts');
+  const F = rechnung([['VAT_10', 2200]]);
+  const [L] = zeilenIds(F);
+  zahle(F, 2200);
+  const summe = () => { let std = 0, mar = 0; for (const q of liveVatQuarters('branch-main').values()) { std += q.standardVat; mar += q.marginVat; } return { std: r3(std), mar: r3(mar) }; };
+  const kom = (): string => JSON.stringify(['consignments', 'consignment_payouts', 'consignment_sales'].map((t) => {
+    try { return db.exec(`SELECT * FROM ${t} ORDER BY 1`)[0]?.values ?? []; } catch { return 'n/a'; }
+  }));
+  const vor = summe(), komVor = kom();
+  korrigiere(F, [[L, 'MARGIN']]);
+  reload();
+  const nach = summe();
+  const soll = vatEngine.marginVatOfLine(2200, 100, 1, 10);
+  ok(r3(vor.std - nach.std) === 200 && r3(nach.mar - vor.mar) === soll,
+    `V12 VAT-Export (liveVatQuarters = NBR-Export) führt die berichtigte Aufteilung: Standard −200, Margin +${soll} (${JSON.stringify([vor, nach])})`);
+  ok(kom() === komVor, 'V12 Kommissionsdaten (Consignor-Betrag) unverändert');
+  ok(!/consignment/i.test(src('src/core/invoices/vat-correction.ts').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')),
+    'V12 die Hausfolge schreibt keine Kommissionstabelle');
+}
+
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — correct-vat: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  - ' + f); process.exit(1); }

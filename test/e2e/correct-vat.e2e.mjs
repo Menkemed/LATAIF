@@ -270,8 +270,8 @@ async function umwandeln(c, tid, nr, scheme) {
   r.push(await maus(c, '[data-transfer-convert-confirm]'));
   // Ein offener Vorgang aus einem früheren Lauf (die Ablage des Test-PC2 liegt fest unter %LOCALAPPDATA%): die Maske
   // fragt nach — „press save again" ist die vorgesehene Antwort des Benutzers (wie im r5d-Abnahmelauf).
-  if (await warteBis(c, "/An earlier save of this kind/.test(document.body.innerText)", 4000)) { await sleep(300); r.push(await maus(c, '[data-transfer-convert-confirm]')); }
-  return { r: alleOk(r), gesperrt, vorgewaehlt };
+  const nachfrage = await warteBis(c, "/An earlier save of this kind/.test(document.body.innerText)", 4000);
+  return { r: alleOk(r), gesperrt, vorgewaehlt, nachfrage };
 }
 let primary = null, client = null;
 try {
@@ -279,6 +279,10 @@ try {
   aufraeumen(); await waitTestImageGone('lataif.exe'); await waitTestImageGone('lataif-e2e-client.exe');
   for (const d of [RUN, CLIENT_APPDATA, join(CLIENT_HOME, 'Local'), join(CLIENT_HOME, 'tmp'), join(RUN, 'tmp')]) mkdirSync(d, { recursive: true });
   if (existsSync(APP_DATA_DIR)) rmSync(APP_DATA_DIR, { recursive: true, force: true });
+  // Sauberes PC2-Testprofil: offene Speichervorgänge des TEST-PC2 liegen fest unter dem echten %LOCALAPPDATA%\com.lataif.app.e2e.client
+  // (nicht unter dem Lauf-Ordner) und überlebten sonst frühere Läufe. Nur genau dieser Test-Ordner.
+  { const pend = join(process.env.LOCALAPPDATA || join(os.homedir(), 'AppData', 'Local'), CLIENT_IDENT, 'pending-saves');
+    if (/com\.lataif\.app\.e2e\.client[\\/]pending-saves$/.test(pend) && existsSync(pend)) rmSync(pend, { recursive: true, force: true }); }
   console.log(e2ePreflight({ appPath: APP, appDataDir: APP_DATA_DIR, port: PORT, env: appEnv() }));
 
   // ── Einrichten ───────────────────────────────────────────────────────────
@@ -354,7 +358,12 @@ try {
       `1 Rechnung mit der GEWÄHLTEN Steuerart VAT 10 % (Artikel: MARGIN), Brutto = Abrechnungsbetrag (${S(z)})`);
     if (!inv) console.log('      Maske: ' + await client.ev("return JSON.stringify({ f: [...document.querySelectorAll('[data-save-error]')].map((e) => e.textContent).join(' | '), a: window.__alerts, t: document.body.innerText.slice(0, 1500), cmds: window.__cmds });"));
     const ops = (await befehle(client)).filter((x) => x.op === 'transfers.convert_to_invoice');
-    ok(ops.length === 1, `1 genau ein Auftrag transfers.convert_to_invoice (${ops.length})`);
+    ok(ops.length === 1 && !u.nachfrage, `1 genau ein Auftrag transfers.convert_to_invoice, keine Nachfrage nach einem alten Vorgang (${ops.length}, ${u.nachfrage})`);
+    // Ein zweiter Klick auf denselben Vorgang (Save-Retry) legt keine zweite Rechnung an.
+    const r2 = await client.ev("const b=document.querySelector('[data-transfer-convert-confirm]'); if (b && !b.disabled) { b.click(); return 'geklickt'; } return 'zu';");
+    await sleep(2500); await spuelen(primary).catch(() => null);
+    const anzahl = dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM invoices WHERE notes LIKE ?', ['%' + nr + '%'])[0]?.n;
+    ok(anzahl === 1, `1 keine doppelte Rechnung durch Save-Retry (${anzahl} Rechnung, Maske ${r2})`);
   }
   // ── 2 Primary: Create Invoice, Zero-rated gewählt ──────────────────────────────────────────────────────────────────
   {
