@@ -98,6 +98,7 @@ import {
   hasReversalFor,
   reverseSource,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 // CENTRAL-UI-PARITY — auf einem Rechner ohne Datenbank holt derselbe Aufruf den Stand vom Primary.
 import { hydrateFromPrimary } from '@/core/data/primary-source';
 // CENTRAL-UI-PARITY R1 — der Ausweis der Leseanfrage reist als Parameter, nicht als globaler
@@ -247,9 +248,7 @@ export function saleDayIso(day: string | undefined, notBefore: string, what: 'sa
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 interface AgentStore {

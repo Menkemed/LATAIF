@@ -309,6 +309,29 @@ export function inLedgerTransaction(): boolean {
   return isTransactionActive();
 }
 
+/**
+ * RELEASE B — eine Pflichtbuchung im Hauptbuch. In einer offenen Transaktion wird ein Fehler
+ * WEITERGEREICHT: die äußere Klammer rollt den ganzen Vorgang zurück, die Maske sieht das Nein.
+ * Außerhalb einer Transaktion (alte, noch ungeklammerte Wege) bleibt es beim Protokollieren.
+ */
+export function ledgerPostOrLog(label: string, fn: () => void): void {
+  if (inLedgerTransaction()) {
+    // Dieselbe Meldung wie der Wächter (watchLedgerPosts): die Maske sieht ein klares Nein, die Ursache steht dabei.
+    try { fn(); } catch (err) {
+      throw new Error(`${label}: a ledger posting failed inside this action — the whole action is undone (${err instanceof Error ? err.message : String(err)})`, { cause: err });
+    }
+    return;
+  }
+  try { fn(); } catch (err) {
+    console.error(`[ledger] ${label} failed:`, err);
+  }
+}
+
+/** RELEASE B — in einem `catch` um eine Pflichtbuchung: in einer Transaktion nicht verschlucken. */
+export function rethrowInLedgerTx(err: unknown): void {
+  if (inLedgerTransaction()) throw err;
+}
+
 export function beginLedgerTransaction(): void {
   // P1a — in einer gescheiterten Transaktion beginnt keine neue Ebene (enterTransaction wirft).
   const outermost = enterTransaction();

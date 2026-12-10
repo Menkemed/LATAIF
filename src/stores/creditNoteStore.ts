@@ -11,6 +11,7 @@ import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query, currentBranchId, currentUserId, getNextDocumentNumber } from '@/core/db/helpers';
 import { trackInsert, trackDelete } from '@/core/sync/track';
 import { postCreditNote, hasLedgerEntries, reverseSource } from '@/core/ledger/posting';
+import { rethrowInLedgerTx } from '@/core/ledger/posting';
 import { planCreditNoteCreditTeardown } from '@/core/credit/overpayment-teardown';
 // CENTRAL-UI-PARITY — auf einem Rechner ohne Datenbank holt derselbe Aufruf den Stand vom Primary.
 import { hydrateFromPrimary } from '@/core/data/primary-source';
@@ -205,6 +206,7 @@ export const useCreditNoteStore = create<CreditNoteStore>((set, get) => ({
     try {
       if (!hasLedgerEntries('CREDIT_NOTE', id)) postCreditNote(cn);
     } catch (err) {
+      rethrowInLedgerTx(err);   // RELEASE B
       console.error(`[ledger] postCreditNote(${id}) failed:`, err);
     }
 

@@ -41,6 +41,7 @@ import {
   hasLedgerEntries,
   hasReversalFor,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 import { expenseHasActiveCreditSettlement, SUPPLIER_CREDIT_LOCK_MESSAGE } from '@/core/finance/expenseSettlement';
 import type { Expense } from '@/core/models/types';
 import { bookCardFee, reverseCardFees } from '@/core/finance/card-fee-booking';
@@ -55,9 +56,7 @@ import { localReadContext, type BusinessReadContext } from '@/core/data/read-con
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 // ── SSOT: Repair-Kundenzahlung ↔ Ledger (Slice 4 / v0.7.26) ──────────────────
@@ -477,6 +476,7 @@ export function getOrCreateOwnShopCustomerId(branchId: string): string {
                'Internal sentinel — never shown in UI.', ?, ?)`,
       [id, branchId, now, now]
     );
+    trackInsert('customers', id, { customerType: 'SYSTEM' });   // RELEASE B — vorher ungetrackt (B2-G1.0 E2)
     saveDatabase();
   }
   return id;
@@ -511,6 +511,7 @@ export function getOrCreateRepairServiceProductId(branchId: string): string {
                NULL, 'Internal service item — used for Repair invoices.', '[]', '{}', 'OWN', ?, ?, NULL)`,
       [prodId, branchId, catId, now, now]
     );
+    trackProductRow(prodId);   // RELEASE B — Systemartikel vorher ungetrackt (categories ist keine Sync-Tabelle)
   }
   saveDatabase();
   return prodId;

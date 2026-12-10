@@ -16,6 +16,7 @@ import {
   hasLedgerEntries,
   hasReversalFor,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 // Slice 4a — generische Ueberzahlungs-Credit-Teardown-Helfer (sourceType, sourceId),
 // wiederverwendet aus invoiceStore (Slice 3a/3b) statt Duplikat. Keine Store-Kopplung:
 // reine Funktionen, invoiceStore importiert orderStore/orderPaymentStore nicht zurueck.
@@ -30,9 +31,7 @@ import { OPEN_DEPOSIT_TOTAL_SQL, openDepositSql } from '@/core/orders/order-depo
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 // Plan §Order §Payment-Sync: Order-Summary (depositAmount/remaining/fullyPaid/status) immer

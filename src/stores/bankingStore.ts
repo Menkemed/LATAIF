@@ -25,13 +25,12 @@ import {
   hasLedgerEntries,
   hasReversalFor,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 // Buchungsfehler blockieren den operativen Domain-Insert NICHT.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 export type BankAccount = 'cash' | 'bank' | 'benefit';

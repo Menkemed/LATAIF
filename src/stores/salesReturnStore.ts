@@ -32,6 +32,7 @@ import {
   hasLedgerEntries,
   hasReversalFor,
 } from '@/core/ledger/posting';
+import { rethrowInLedgerTx } from '@/core/ledger/posting';
 import { giveBackStock, hasLotHistory, isServiceProduct, isWholePieceQuantity, movesPieceStock, PIECE_QUANTITY_NOT_WHOLE } from '@/core/lots/stock-contract';
 import { ReturnActionRejected } from '@/core/returns/return-create';
 import { remainingSellableStock, restoreLot, syncProductQuantity, trackLotRow, trackProductRow } from '@/core/lots/lot-queries';
@@ -94,6 +95,7 @@ function repostCreditNoteFromCnId(cnId: string, occurredAt: string): void {
     };
     postCreditNote(cn);
   } catch (err) {
+    rethrowInLedgerTx(err);   // RELEASE B
     console.error('[ledger] repostCreditNote failed:', err);
   }
 }
@@ -501,7 +503,7 @@ export const useSalesReturnStore = create<SalesReturnStore>((set, get) => ({
           input.lines.map(l => ({ invoiceLineId: l.invoiceLineId, productId: l.productId, quantity: l.quantity })),
           now
         );
-      } catch (err) { console.error('[ledger] postSalesReturnCogs failed:', err); }
+      } catch (err) { rethrowInLedgerTx(err); console.error('[ledger] postSalesReturnCogs failed:', err); }
     }
 
     saveDatabase();
@@ -750,6 +752,7 @@ export const useSalesReturnStore = create<SalesReturnStore>((set, get) => ({
         repostCreditNoteFromCnId(cnId, now);
       }
     } catch (e) {
+      rethrowInLedgerTx(e);   // RELEASE B — Gutschrift-Neubuchung ist Pflicht
       console.warn('[Return] credit note update failed:', e);
     }
 
@@ -786,6 +789,7 @@ export const useSalesReturnStore = create<SalesReturnStore>((set, get) => ({
         }
       }
     } catch (e) {
+      rethrowInLedgerTx(e);   // RELEASE B — Kartengebühr-Rückbuchung ist Pflicht
       console.warn('[Return] card-fee refund handling failed:', e);
     }
 

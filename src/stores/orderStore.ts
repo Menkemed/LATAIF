@@ -33,6 +33,7 @@ import {
   commitLedgerTransaction,
   rollbackLedgerTransaction,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 import { watchSyncTracks } from '@/core/sync/sync-service';
 // Slice 4a — gemeinsamer Order-Ueberzahlungs-Teardown (assert-unused → reverse ORDER_OVERPAY
 // → clawback). Runtime-Funktionsimport; der orderPaymentStore↔orderStore-Zyklus ist sicher
@@ -51,9 +52,7 @@ export const ORDER_LINE_ALREADY_INVOICED_MESSAGE =
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 // v0.3.1 — Eine Order-Line-A/P-Expense stornieren: Status → CANCELLED + Ledger-

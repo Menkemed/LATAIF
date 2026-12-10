@@ -24,11 +24,12 @@ import { getDatabase } from '@/core/db/database';
 import { query, getNextDocumentNumber } from '@/core/db/helpers';
 import { trackInsert, trackUpdate } from '@/core/sync/track';
 import { postEntries, postExpenseCancelled, hasLedgerEntries, hasReversalFor } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 import type { Expense } from '@/core/models/types';
 import { cardFeeRate, computeCardFee, type CardBrand } from './card-fees';
 
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) { console.error(`[ledger] ${label} failed:`, err); }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 /** v0.8.90 — die Belege, an denen eine automatische Kartengebühr hängt (bookCardFee). */

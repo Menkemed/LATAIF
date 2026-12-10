@@ -20,8 +20,8 @@ import { create } from 'zustand';
 import type { RecurringExpenseTemplate, ExpenseCategory } from '@/core/models/types';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query } from '@/core/db/helpers';
-import { trackDelete } from '@/core/sync/track';
-import { inLedgerTransaction } from '@/core/ledger/posting';
+import { trackDelete, trackUpdate } from '@/core/sync/track';
+import { inLedgerTransaction, beginLedgerTransaction, commitLedgerTransaction, rollbackLedgerTransaction } from '@/core/ledger/posting';
 import { useExpenseStore } from '@/stores/expenseStore';
 // CENTRAL-UI-PARITY — auf einem Rechner ohne Datenbank holt derselbe Aufruf den Stand vom Primary.
 import { hydrateFromPrimary, readsFromPrimary } from '@/core/data/primary-source';
@@ -127,11 +127,22 @@ export const useRecurringExpenseStore = create<RecurringExpenseStore>((set, get)
 
   deleteTemplate: (id) => {
     const db = getDatabase();
-    db.run(`DELETE FROM recurring_expense_templates WHERE id = ?`, [id]);
-    // Generierte Expenses bleiben bestehen (Buchhaltung) — recurring_template_id auf NULL setzen.
-    db.run(`UPDATE expenses SET recurring_template_id = NULL WHERE recurring_template_id = ?`, [id]);
+    // RELEASE B — EINE Transaktion, und jede geänderte Ausgabe reist mit (vorher ungetrackt, B2-G1.0 E1/C4).
+    beginLedgerTransaction();
+    try {
+      const betroffen = query(`SELECT id FROM expenses WHERE recurring_template_id = ?`, [id]).map((r) => String(r.id));
+      db.run(`DELETE FROM recurring_expense_templates WHERE id = ?`, [id]);
+      // Generierte Expenses bleiben bestehen (Buchhaltung) — recurring_template_id auf NULL setzen.
+      db.run(`UPDATE expenses SET recurring_template_id = NULL WHERE recurring_template_id = ?`, [id]);
+      for (const e of betroffen) trackUpdate('expenses', e, { recurringTemplateId: null });
+      trackDelete('recurring_expense_templates', id);
+      commitLedgerTransaction();
+    } catch (e) {
+      rollbackLedgerTransaction();
+      get().loadTemplates();
+      throw e;
+    }
     saveDatabase();
-    trackDelete('recurring_expense_templates', id);
     get().loadTemplates();
   },
 

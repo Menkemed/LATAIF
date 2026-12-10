@@ -21,6 +21,7 @@ import {
   hasLedgerEntries,
   hasReversalFor,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 // CENTRAL-UI-PARITY R6D — Einlage, Entnahme und Gewinnausschüttung sind EINE Hausfolge.
 import { moneyAction, recordPartnerTxInHouse } from '@/core/finance/money-house';
 // PARTNER-ITEMS — Beteiligungen an gemeinsam gekauften Artikeln (eigenes Ausgleichskonto).
@@ -28,9 +29,7 @@ import { partnerItemsOverview, type PartnerItemsOfPartner } from '@/core/partner
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 interface PartnerStore {

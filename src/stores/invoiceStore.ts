@@ -67,6 +67,7 @@ import {
   computePaymentSplit,
   assertKnownInvoicePaymentMethod,
 } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 import { logAudit } from '@/core/audit/audit-log';
 import { runAtOuterCommit, isPendingAtOuterCommit } from '@/core/db/transaction-context';
 import { planEditOverpayment } from '@/core/credit/overpayment-teardown';
@@ -99,9 +100,7 @@ function marginVatFromHeldCost(
 // loggend an die Konsole gemeldet, damit ein Bilanz-Bug nicht den Verkaufsfluss
 // blockiert; Reconciliation-View zeigt Diskrepanzen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 // Slice 2 (Zahlungsmodell-Bundle) — Gegenstueck zu applyCreditToInvoice: beim Reverse

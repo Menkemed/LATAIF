@@ -12,6 +12,7 @@ import { trackInsert, trackUpdate, trackDelete } from '@/core/sync/track';
 import { trackProductRow } from '@/core/lots/lot-queries';
 import { consignorMirrorNote } from '@/core/masterdata/masterdata-rules';
 import { postConsignmentPayout, hasLedgerEntries, reverseConsignmentPayouts } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 // CENTRAL-UI-PARITY R6F — Rückgabe nach dem Verkauf und Verkaufsstorno wohnen in EINER Hausfolge
 // (dieselbe für PC2); der Store ist nur noch der Anschluss, in der Klammer des Hauses.
 import { atomar } from '@/core/payables/payables-house';
@@ -37,9 +38,7 @@ import { localReadContext, type BusinessReadContext } from '@/core/data/read-con
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 // Plan 2026-05 §Consignment: Consignor lebt in customers (für Customer-Facing-Use),

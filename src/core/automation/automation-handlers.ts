@@ -387,6 +387,7 @@ eventBus.on('agent_transfer.sold', (event: DomainEvent) => {
     `UPDATE agents SET total_sales = total_sales + ?, total_commission = total_commission + ?, updated_at = ? WHERE id = ?`,
     [actualPrice || 0, commission || 0, now, agentId]
   );
+  trackChange('agents', agentId, 'update', {});   // RELEASE B — Verkaufszähler vorher ungetrackt
   saveDatabase();
 });
 

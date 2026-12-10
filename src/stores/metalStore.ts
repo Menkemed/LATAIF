@@ -5,6 +5,7 @@ import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query, currentBranchId } from '@/core/db/helpers';
 import { trackInsert, trackUpdate, trackDelete } from '@/core/sync/track';
 import { postMetalPayment, postMetalPaymentReversed, hasLedgerEntries, hasReversalFor } from '@/core/ledger/posting';
+import { ledgerPostOrLog } from '@/core/ledger/posting';
 // CENTRAL-UI-PARITY R6D — Anlegen, Status und Spotpreis laufen durch DIESELBE Hausfolge wie die
 // Maske und der Fernbefehl (`core/metals/metal-house`). Die Store-Einstiege bleiben für ihre
 // synchronen Aufrufer, halten aber keine eigene Logik mehr.
@@ -21,9 +22,7 @@ import { localReadContext, type BusinessReadContext } from '@/core/data/read-con
 
 // ZIEL.md §3a — Posting-Service ist der einzige Schreibpfad für Finanzbuchungen.
 function safePost(label: string, fn: () => void): void {
-  try { fn(); } catch (err) {
-    console.error(`[ledger] ${label} failed:`, err);
-  }
+  ledgerPostOrLog(label, fn);   // RELEASE B — in einer Transaktion weiterreichen
 }
 
 interface MetalStore {
