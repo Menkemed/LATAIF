@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { deleteProductOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Edit3, Package, Trash2, Save, Tag, Sparkles, AlertTriangle, ChevronDown, BarChart3, PieChart, Receipt, Factory } from 'lucide-react';
 import { useGoBack } from '@/hooks/useGoBack';
@@ -74,7 +75,7 @@ function ProductDetailPage() {
   // LIST NAVIGATION UX (v0.8.98) — nach dem Löschen: kam man direkt aus der Liste, zurück dorthin (Suche, Filter,
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/collection');
-  const { products, categories, loadProducts, loadCategories, editProductWithMedia, editProductTextDurably, deleteProduct, isSkuTaken, getProductLinks } = useProductStore();
+  const { products, categories, loadProducts, loadCategories, editProductWithMedia, editProductTextDurably, isSkuTaken, getProductLinks } = useProductStore();
   const { invoices, loadInvoices } = useInvoiceStore();
   const { purchases, loadPurchases } = usePurchaseStore();
   const { repairs, loadRepairs } = useRepairStore();
@@ -711,11 +712,11 @@ function ProductDetailPage() {
     return key;
   }
 
-  function handleDelete() {
+  async function handleDelete() {
     if (!id) return;
     if (blockDeleteOnClient()) return;
     try {
-      deleteProduct(id);
+      await deleteProductOnPrimary(id);
       returnToList();
     } catch (e) {
       // Sollte nicht passieren — der Delete-Button ist bei verknuepften Produkten

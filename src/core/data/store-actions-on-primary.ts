@@ -17,6 +17,11 @@ import { useCreditNoteStore } from '@/stores/creditNoteStore';
 import { useRepairStore } from '@/stores/repairStore';
 import { useConsignmentStore } from '@/stores/consignmentStore';
 import { useProductStore } from '@/stores/productStore';
+import { useCustomerStore } from '@/stores/customerStore';
+import { useDebtStore } from '@/stores/debtStore';
+import { useGoldStore } from '@/stores/goldStore';
+import { useOfferStore } from '@/stores/offerStore';
+import { useAgentStore } from '@/stores/agentStore';
 
 const leise = (fn: () => void): void => { try { fn(); } catch { /* Neuladen darf das Ergebnis nicht ändern */ } };
 
@@ -81,6 +86,68 @@ export function deleteRepairOnPrimary(repairId: string): Promise<void> {
 export function deleteConsignmentOnPrimary(consignmentId: string): Promise<void> {
   return runOnPrimary(() => { useConsignmentStore.getState().deleteConsignment(consignmentId); }, () => leise(() => {
     useConsignmentStore.getState().loadConsignments();
+    useProductStore.getState().loadProducts();
+  }));
+}
+
+// ── v0.8.132 — die übrigen C-Löschwege und die Agenten-Transfers aus B2-G1.0 §11.3 / §12.3 ──────────────────────
+// Dieselbe Klammer wie oben: die Store-Aktion bleibt die eine Hausfolge (Prüfungen, Löschregeln, Changelog);
+// `runOnPrimary` macht sie zu EINER Handlung — ein Fehler mitten im Vorgang nimmt alles zurück, die Maske sieht das Nein.
+
+/** Kunde löschen (Verweise der Lieferanten-/Partnerrolle werden gelöst, der Kunde gelöscht). */
+export function deleteCustomerOnPrimary(customerId: string): Promise<void> {
+  return runOnPrimary(() => { useCustomerStore.getState().deleteCustomer(customerId); },
+    () => leise(() => useCustomerStore.getState().loadCustomers()));
+}
+
+/** Schuld/Darlehen löschen (Rückbuchungen der Zahlungen und des Darlehens, Zahlungen und Kopf). */
+export function deleteDebtOnPrimary(debtId: string): Promise<void> {
+  return runOnPrimary(() => { useDebtStore.getState().deleteDebt(debtId); },
+    () => leise(() => useDebtStore.getState().loadDebts()));
+}
+
+/** Goldverbindlichkeit löschen (gebuchter Wert geht mit). */
+export function deleteGoldPayableOnPrimary(payableId: string): Promise<void> {
+  return runOnPrimary(() => { useGoldStore.getState().deleteGoldPayable(payableId); },
+    () => leise(() => useGoldStore.getState().loadGoldPayables()));
+}
+
+/** Angebot löschen (Zeilen, Artikel zurück auf Lager, sofern kein anderes offenes Angebot sie führt). */
+export function deleteOfferOnPrimary(offerId: string): Promise<void> {
+  return runOnPrimary(() => { useOfferStore.getState().deleteOffer(offerId); }, () => leise(() => {
+    useOfferStore.getState().loadOffers();
+    useProductStore.getState().loadProducts();
+  }));
+}
+
+/** Artikel löschen (nur ohne Verknüpfungen; Upload-Beleg und Foto-Verknüpfungen gehen mit). */
+export function deleteProductOnPrimary(productId: string): Promise<void> {
+  return runOnPrimary(() => { useProductStore.getState().deleteProduct(productId); },
+    () => leise(() => useProductStore.getState().loadProducts()));
+}
+
+/** Mehrere Artikel löschen — die verknüpften bleiben und werden gemeldet; die übrigen in EINER Handlung. */
+export function deleteProductsOnPrimary(productIds: string[]): Promise<{ deleted: string[]; blocked: { id: string; reason: string }[] }> {
+  return runOnPrimary(() => useProductStore.getState().deleteProducts(productIds),
+    () => leise(() => useProductStore.getState().loadProducts()));
+}
+
+/** Agenten-Transfer: verkauft (Status, Forderung, Artikel, Agentenzähler). */
+export function markTransferSoldOnPrimary(
+  ...args: Parameters<ReturnType<typeof useAgentStore.getState>['markTransferSold']>
+): Promise<void> {
+  return runOnPrimary(() => { useAgentStore.getState().markTransferSold(...args); }, () => leise(() => {
+    useAgentStore.getState().loadTransfers();
+    useAgentStore.getState().loadAgents();
+    useProductStore.getState().loadProducts();
+  }));
+}
+
+/** Agenten-Transfer: zurück (Status, Artikel zurück ins Lager, etwaige Forderung zurückgenommen). */
+export function markTransferReturnedOnPrimary(transferId: string): Promise<void> {
+  return runOnPrimary(() => { useAgentStore.getState().markTransferReturned(transferId); }, () => leise(() => {
+    useAgentStore.getState().loadTransfers();
+    useAgentStore.getState().loadAgents();
     useProductStore.getState().loadProducts();
   }));
 }

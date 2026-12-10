@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { deleteCustomerOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useRecordDraft } from '@/core/forms/useRecordDraft';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
@@ -114,7 +115,7 @@ function CustomerDetailPage() {
   // LIST NAVIGATION UX (v0.8.98) — nach dem Löschen: kam man direkt aus der Liste, zurück dorthin (Suche, Filter,
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/clients');
-  const { customers, loadCustomers, updateCustomer, deleteCustomer } = useCustomerStore();
+  const { customers, loadCustomers, updateCustomer } = useCustomerStore();
   const { loadReturns: loadSalesReturns, getCustomerRefundPayable } = useSalesReturnStore();
   const { products, loadProducts } = useProductStore();
   const { debts, loadDebts } = useDebtStore();
@@ -293,10 +294,11 @@ function CustomerDetailPage() {
     loadCustomers();
   }
 
-  function handleDelete() {
+  async function handleDelete() {
     if (!id) return;
     if (blockDeleteOnClient()) { setConfirmDelete(false); return; }
-    deleteCustomer(id);
+    // v0.8.132 — EINE Handlung am Primary: ganz oder gar nicht, ein Nein wird gezeigt.
+    try { await deleteCustomerOnPrimary(id); } catch (e) { setConfirmDelete(false); alert(e instanceof Error ? e.message : String(e)); return; }
     returnToList();
   }
 

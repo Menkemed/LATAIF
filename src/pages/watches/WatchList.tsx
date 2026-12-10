@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { deleteProductsOnPrimary } from '@/core/data/store-actions-on-primary';
 import { applyChoiceSelection } from '@/core/products/choice-value';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Package, Trash2, X, Check, Link2, Tag } from 'lucide-react';
@@ -163,7 +164,7 @@ export function WatchList() {
   const {
     products, productModels, categories, loadProducts, loadCategories, createProductWithMedia,
     allocateSkuOnCreate,
-    isSkuTaken, findPossibleDuplicates, getProductLinks, deleteProducts,
+    isSkuTaken, findPossibleDuplicates, getProductLinks,
   } = useProductStore();
   // LIST NAVIGATION UX (v0.8.98) — Suche, Kategorie und Status je Verlaufsschritt (gemeinsame Lösung aller Listen):
   // nach „Back" genau wie verlassen und im Suchfeld sichtbar; nach normaler Navigation frisch. Vorher lag die Suche
@@ -284,11 +285,13 @@ export function WatchList() {
     });
   };
 
-  function performDelete() {
+  async function performDelete() {
     if (blockDeleteOnClient()) { setConfirmDelete(false); return; }
     const ids = Array.from(selectedIds);
     if (ids.length === 0) { setConfirmDelete(false); return; }
-    const { deleted, blocked } = deleteProducts(ids);
+    let ergebnis: Awaited<ReturnType<typeof deleteProductsOnPrimary>>;
+    try { ergebnis = await deleteProductsOnPrimary(ids); } catch (e) { setConfirmDelete(false); alert(e instanceof Error ? e.message : String(e)); return; }
+    const { deleted, blocked } = ergebnis;
     setConfirmDelete(false);
     setSelectMode(false);
     setSelectedIds(new Set());

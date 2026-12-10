@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { deleteOfferOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FileText } from 'lucide-react';
 import { PageLayout } from '@/components/layout/PageLayout';
@@ -40,7 +41,7 @@ const OFFER_LIST_COLUMNS = 'minmax(0,1fr) minmax(0,1.6fr) minmax(0,0.7fr) minmax
 
 export function OfferList() {
   const navigate = useNavigate();
-  const { offers, loadOffers, deleteOffer } = useOfferStore();
+  const { offers, loadOffers } = useOfferStore();
   const w = useSharedWrites();
   const [createFehler, setCreateFehler] = useState('');
   const [rowFehler, setRowFehler] = useState('');
@@ -254,7 +255,7 @@ export function OfferList() {
                 </>
               )}
               {(offer.status === 'draft' || offer.status === 'rejected' || offer.status === 'expired') && (
-                <button {...primaryOnlyDeleteProps()} data-offer-row-delete={offer.id} onClick={(e) => { e.stopPropagation(); if (blockDeleteOnClient()) return; deleteOffer(offer.id); }}
+                <button {...primaryOnlyDeleteProps()} data-offer-row-delete={offer.id} onClick={(e) => { e.stopPropagation(); if (blockDeleteOnClient()) return; void deleteOfferOnPrimary(offer.id).catch((e) => alert(e instanceof Error ? e.message : String(e))); }}
                   className="cursor-pointer" style={{ padding: '2px 8px', fontSize: 10, border: '1px solid #6B7280', color: '#6B7280', borderRadius: 4, background: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}>Delete</button>
               )}
             </div>

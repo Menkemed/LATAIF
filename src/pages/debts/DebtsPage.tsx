@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { deleteDebtOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight, ArrowDownLeft, ArrowLeftRight, HandCoins, Plus, Wallet, Building2, Trash2, Smartphone,
@@ -137,7 +138,7 @@ function downloadCsv(rows: DebtRow[]) {
 
 export function DebtsPage() {
   const navigate = useNavigate();
-  const { debts, loadDebts, deleteDebt, paymentsByDebt, loadPaymentsForDebt } = useDebtStore();
+  const { debts, loadDebts, paymentsByDebt, loadPaymentsForDebt } = useDebtStore();
   const w = useSharedWrites();
   const [createFehler, setCreateFehler] = useState('');
   const [payFehler, setPayFehler] = useState('');
@@ -879,11 +880,11 @@ export function DebtsPage() {
           <WriteError text={deleteFehler} />
           <div className="flex justify-end gap-3">
             <Button variant="ghost" onClick={() => setConfirmDelete(null)}>Cancel</Button>
-            <Button variant="danger" onClick={() => {
+            <Button variant="danger" onClick={async () => {
               if (blockDeleteOnClient()) { setConfirmDelete(null); return; }
               if (confirmDelete) {
                 // CUSTOMER ACCOUNT B1 — ein Darlehen mit wirksamer Verrechnung lehnt das Haus ab; der Grund steht im Dialog.
-                try { deleteDebt(confirmDelete); } catch (e) { setDeleteFehler(e instanceof Error ? e.message : String(e)); return; }
+                try { await deleteDebtOnPrimary(confirmDelete); } catch (e) { setDeleteFehler(e instanceof Error ? e.message : String(e)); return; }
                 setDeleteFehler('');
                 if (detailId === confirmDelete) setDetailId(null);
                 setConfirmDelete(null);

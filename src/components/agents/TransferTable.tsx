@@ -2,6 +2,7 @@
 // Wird in AgentList (Tab "Transfers", alle Klienten) und in AgentDetail
 // (gefiltert auf einen Klienten) verwendet — damit beide Ansichten
 // garantiert dieselbe Render- + Action-Logik haben und immer synchron sind.
+import { markTransferReturnedOnPrimary, markTransferSoldOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileText } from 'lucide-react';
@@ -93,7 +94,7 @@ interface TransferTableProps {
 
 export function TransferTable({ transfers, showAgentColumn = true, emptyMessage }: TransferTableProps) {
   const navigate = useNavigate();
-  const { agents, transfers: allTransfers, markTransferSold, markTransferReturned } = useAgentStore();
+  const { agents, transfers: allTransfers } = useAgentStore();
   // CENTRAL-UI-PARITY R4C.2 — dieselbe Tabelle, zwei Anschluesse hinter jeder Handlung.
   const { loadTransfers } = useAgentStore();
   const w = useSharedWrites();
@@ -109,7 +110,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     const fassung = fassungVon(transferId, 'returning this transfer');
     if (fassung === null) return;
     if (!await w.ok('transfers.mark_returned', {
-      local: () => { markTransferReturned(transferId); return {}; },
+      local: async () => { await markTransferReturnedOnPrimary(transferId); return {}; },
       remote: () => ({ id: transferId, expectedRevision: fassung }),
     })) return;
     loadTransfers();
@@ -122,7 +123,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     const fassung = fassungVon(transferId, 'marking this transfer sold');
     if (fassung === null) return false;
     if (!await w.ok('transfers.mark_sold', {
-      local: () => { markTransferSold(transferId, salePrice, undefined, ack, flags, tag ? { soldDate: tag } : undefined); return {}; },
+      local: async () => { await markTransferSoldOnPrimary(transferId, salePrice, undefined, ack, flags, tag ? { soldDate: tag } : undefined); return {}; },
       remote: () => ({ transferId, salePrice, expectedRevision: fassung, ...(ack ? { acknowledgeBelowPrice: true } : {}), ...(tag ? { soldDate: tag } : {}),
         ...(flags ? deductFlagsBody(flags, findTransfer(transferId)?.collectionPlan ?? null) : {}) }),
     })) return false;

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import { deleteProductOnPrimary } from '@/core/data/store-actions-on-primary';
 import { v4 as uuid } from 'uuid';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -2400,7 +2401,7 @@ function StatusCell({ label, value, sub, tone }: {
 }
 
 function DuplicatesTab() {
-  const { products, productModels, deleteProduct, mergeIntoExistingOnPrimary, getLinkedRecordCounts, loadProducts } = useProductStore();
+  const { products, productModels, mergeIntoExistingOnPrimary, getLinkedRecordCounts, loadProducts } = useProductStore();
   const navigate = useNavigate();
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<{ stage: string; current: number; total: number } | null>(null);
@@ -2653,9 +2654,9 @@ function DuplicatesTab() {
     setActionMsg({ text: 'Gruppe als „kein Duplikat" markiert.', ok: true });
   }
 
-  function handleDelete(productId: string, label: string) {
+  async function handleDelete(productId: string, label: string) {
     try {
-      deleteProduct(productId);
+      await deleteProductOnPrimary(productId);
       setActionMsg({ text: `„${label}" gelöscht.`, ok: true });
       loadProducts();
       // Cluster nach Löschung neu bauen — entferntes Item kann ganze Gruppe auflösen.
@@ -2699,7 +2700,7 @@ function DuplicatesTab() {
     if (failed.length === 0) setGroups(prev => prev?.filter(g => g.id !== group.id) || null);
   }
 
-  function handleDeleteAllExceptMaster(group: DuplicateGroup, masterId: string, memberIds: string[]) {
+  async function handleDeleteAllExceptMaster(group: DuplicateGroup, masterId: string, memberIds: string[]) {
     const safe: Product[] = [];
     const unsafe: Product[] = [];
     for (const m of group.members.filter(x => memberIds.includes(x.id))) {
@@ -2719,7 +2720,7 @@ function DuplicatesTab() {
     let deleted = 0;
     const failed: string[] = [];
     for (const m of safe) {
-      try { deleteProduct(m.id); deleted++; }
+      try { await deleteProductOnPrimary(m.id); deleted++; }
       catch (err) {
         failed.push(`${productDisplayName(m)}: ${err instanceof Error ? err.message : String(err)}`);
         console.warn('[duplicates] delete failed:', err);

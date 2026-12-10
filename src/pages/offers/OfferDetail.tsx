@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { deleteOfferOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Edit3, Save, Trash2, Plus, X, FileText, Download, Sparkles } from 'lucide-react';
 import { useGoBack } from '@/hooks/useGoBack';
@@ -47,7 +48,7 @@ export function OfferDetail() {
   // LIST NAVIGATION UX (v0.8.98) — nach dem Löschen: kam man direkt aus der Liste, zurück dorthin (Suche, Filter,
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/offers');
-  const { offers, loadOffers, deleteOffer } = useOfferStore();
+  const { offers, loadOffers } = useOfferStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { products, loadProducts, categories, loadCategories } = useProductStore();
   const w = useSharedWrites();
@@ -122,10 +123,10 @@ export function OfferDetail() {
     setDraft(null);
   }
 
-  function handleDelete() {
+  async function handleDelete() {
     if (!id) return;
     if (blockDeleteOnClient()) { setConfirmDelete(false); return; }
-    deleteOffer(id);
+    try { await deleteOfferOnPrimary(id); } catch (e) { setConfirmDelete(false); alert(e instanceof Error ? e.message : String(e)); return; }
     returnToList();
   }
 

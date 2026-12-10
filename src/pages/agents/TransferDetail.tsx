@@ -4,6 +4,7 @@
 // Diese Page zeigt: Header (Transfer# + Status), KPI-Strip (Our Price / Amount /
 // Paid / Outstanding), Produkt-Card, Agent + Linked-Customer-Info, optional
 // Linked-Invoice, Notes/Meta + Action-Buttons identisch zur TransferTable.
+import { markTransferReturnedOnPrimary, markTransferSoldOnPrimary } from '@/core/data/store-actions-on-primary';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, FileText, History as HistoryIcon, Trash2 } from 'lucide-react';
@@ -63,7 +64,6 @@ export function TransferDetail() {
   const goBack = useGoBack('/agents');
   const {
     agents, transfers, loadAgents, loadTransfers,
-    markTransferSold, markTransferReturned,
   } = useAgentStore();
   const { products, categories, loadProducts, loadCategories } = useProductStore();
   const { customers, loadCustomers } = useCustomerStore();
@@ -209,7 +209,7 @@ export function TransferDetail() {
     const fassung = fassungVon('marking this transfer sold');
     if (fassung === null) return;
     if (!await w.ok('transfers.mark_sold', {
-      local: () => { markTransferSold(t.id, soldPrice, undefined, soldAck, soldFlags, soldDay && soldDay !== heuteJetzt() ? { soldDate: soldDay } : undefined); return {}; },
+      local: async () => { await markTransferSoldOnPrimary(t.id, soldPrice, undefined, soldAck, soldFlags, soldDay && soldDay !== heuteJetzt() ? { soldDate: soldDay } : undefined); return {}; },
       remote: () => ({
         transferId: t.id, salePrice: soldPrice, expectedRevision: fassung,
         ...(soldDay && soldDay !== heuteJetzt() ? { soldDate: soldDay } : {}),
@@ -225,7 +225,7 @@ export function TransferDetail() {
     const fassung = fassungVon('returning this transfer');
     if (fassung === null) return;
     if (!await w.ok('transfers.mark_returned', {
-      local: () => { markTransferReturned(t.id); return {}; },
+      local: async () => { await markTransferReturnedOnPrimary(t.id); return {}; },
       remote: () => ({ id: t.id, expectedRevision: fassung }),
     })) return;
     loadTransfers(); loadProducts();

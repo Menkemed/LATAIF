@@ -1,4 +1,5 @@
 import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
+import { deleteGoldPayableOnPrimary } from '@/core/data/store-actions-on-primary';
 import { SettleOrderGoldModal } from '@/components/gold/SettleOrderGoldModal';
 import { optionsWithStored } from '@/core/products/choice-value';
 import { useEffect, useMemo, useState } from 'react';
@@ -120,7 +121,7 @@ function OrderDetailPage() {
   const { categories, loadCategories } = useProductStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { suppliers, loadSuppliers } = useSupplierStore();
-  const { goldPayables, loadGoldPayables, deleteGoldPayable } = useGoldStore();
+  const { goldPayables, loadGoldPayables } = useGoldStore();
   const { products, loadProducts } = useProductStore();
   // v0.7.7 — expenseStore: A/P-Chip-Klick auf einer Cost-Line oeffnet das Pay-
   // Modal in-place. Cross-Store-Reload triggert nach Submit den lineRefresh-Tick.
@@ -1646,7 +1647,7 @@ function OrderDetailPage() {
                               onClick={async () => {
                                 if (blockDeleteOnClient()) return;
                                 if (!(await window.confirm('Gold-Verbindlichkeit löschen? Nur nutzen wenn sie versehentlich/verwaist ist — die Kostenzeile selbst bleibt unberührt.'))) return;
-                                try { deleteGoldPayable(gp.id); }
+                                try { await deleteGoldPayableOnPrimary(gp.id); }
                                 catch (e) { alert(e instanceof Error ? e.message : String(e)); }
                               }}
                               className="cursor-pointer"
