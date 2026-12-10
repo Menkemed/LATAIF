@@ -14,6 +14,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 import { priceEditVerdict, touchesPriceColumns } from '../products/price-eligibility.ts';
+import { v4 as newChangeId } from 'uuid';
 import { assertSkuChangeFree } from '../products/sku-unique.ts';
 import { enterTransaction, leaveNestedTransaction, resetTransactionContext, isTransactionActive } from '../db/transaction-context.ts';
 import { isTransactionUnhealthy } from '../db/transaction-health.ts';
@@ -1497,9 +1498,10 @@ export class MediaDbCoordinator {
       // changelog entry never carries (SYNC-SLIM: the AI vector), exactly as trackChange does.
       const full = firstRow(this.db, `SELECT * FROM products WHERE id = $id`, { $id: ctx.entityId }) ?? {};
       this.db.run(
-        `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at)
-         VALUES ('products', ?, ?, 'update', ?, 0, ?)`,
-        [ctx.entityId, ctx.branchId, JSON.stringify(changelogPayload('products', full)), now] as unknown[],
+        // B2-I1 — dieselbe dauerhafte Änderungskennung wie trackChange, in derselben Zeile und Transaktion.
+        `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id)
+         VALUES ('products', ?, ?, 'update', ?, 0, ?, ?)`,
+        [ctx.entityId, ctx.branchId, JSON.stringify(changelogPayload('products', full)), now, newChangeId()] as unknown[],
       );
     }
     // Deterministic audit id per batch → a save-loss retry never doubles it.
@@ -1529,9 +1531,9 @@ export class MediaDbCoordinator {
       if (withSync) {
         const full = firstRow(this.db, `SELECT * FROM invoice_lines WHERE id = $id`, { $id: lineId }) ?? {};
         this.db.run(
-          `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at)
-           VALUES ('invoice_lines', ?, ?, 'update', ?, 0, ?)`,
-          [lineId, branchId, JSON.stringify(full), now] as unknown[],
+          `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id)
+           VALUES ('invoice_lines', ?, ?, 'update', ?, 0, ?, ?)`,
+          [lineId, branchId, JSON.stringify(full), now, newChangeId()] as unknown[],
         );
       }
     }

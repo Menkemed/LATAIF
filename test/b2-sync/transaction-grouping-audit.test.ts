@@ -44,7 +44,7 @@ const storage = {
 const leise = console.warn; console.warn = () => {}; console.info = () => {};
 
 // ── Der Server: ein geordnetes Log ohne Herkunft (routes.rs: INSERT … ; SELECT … WHERE id > since ORDER BY id) ──
-type LogRow = { id: number; table_name: string; record_id: string; branch_id: string; action: string; data: string; created_at: string };
+type LogRow = { id: number; table_name: string; record_id: string; branch_id: string; action: string; data: string; created_at: string; change_id?: string };
 const server = {
   log: [] as LogRow[], fp: 'b21a'.repeat(8),
   ackLost: false, pullFails: false,
@@ -54,14 +54,30 @@ const server = {
   const u = String(url);
   if (u.includes('/api/sync/push')) {
     const body = JSON.parse(String(init?.body ?? '{}')) as { changes: Array<Omit<LogRow, 'id' | 'branch_id' | 'created_at'>> };
-    for (const c of body.changes) server.log.push({ id: server.log.length + 1, branch_id: 'branch-main', created_at: 'S', ...c });
+    // B2-I1 — wie der Server (routes.rs apply_legacy_push_batch_acked): dieselbe Kennung mit gleichem Inhalt ist eine
+    // Wiederholung, mit anderem Inhalt ein Konflikt (409, der Stapel schreibt nichts); je Eintrag eine Bestätigung.
+    const neu: LogRow[] = []; const results: unknown[] = []; const conflicts: string[] = [];
+    for (const c of body.changes) {
+      const ex = c.change_id ? [...server.log, ...neu].find((r) => r.change_id === c.change_id) : undefined;
+      if (ex) {
+        if (ex.table_name === c.table_name && ex.record_id === c.record_id && ex.action === c.action && ex.data === c.data) {
+          results.push({ change_id: c.change_id, status: 'duplicate', server_id: ex.id });
+        } else conflicts.push(String(c.change_id));
+        continue;
+      }
+      const row: LogRow = { id: server.log.length + neu.length + 1, branch_id: 'branch-main', created_at: 'S', ...c };
+      neu.push(row);
+      results.push({ change_id: c.change_id ?? null, status: 'committed', server_id: row.id });
+    }
+    if (conflicts.length) return { ok: false, status: 409, json: async () => ({ error: 'SYNC_CHANGE_ID_CONFLICT', conflicts }) };
+    server.log.push(...neu);
     if (server.ackLost) { server.ackLost = false; throw new TypeError('fetch failed (Antwort verloren)'); }
-    return { ok: true, status: 200, json: async () => ({ accepted: body.changes.length }) };
+    return { ok: true, status: 200, json: async () => ({ synced: neu.length, results }) };
   }
   if (u.includes('/api/sync/pull')) {
     if (server.pullFails) { server.pullFails = false; throw new TypeError('fetch failed (Pull)'); }
     const since = Number(new URL(u).searchParams.get('since') ?? 0);
-    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map((r) => ({ ...r }));
+    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: _cid, ...r }) => ({ ...r }));
     const hook = server.onPull; server.onPull = null; if (hook) hook();   // Speichern WÄHREND des Laufs
     return { ok: true, status: 200, json: async () => ({ server_fingerprint: server.fp, changes,
       last_sync_id: changes.length ? changes[changes.length - 1].id : since, log_head: server.log.length }) };
@@ -261,14 +277,14 @@ async function miss(vorgang: string, f: () => Promise<unknown> | unknown): Promi
   ok(/fn legacy_sync_caller_is_self\(claims: &Claims\) -> bool \{\s*claims\.sub == super::reauthorize::SELF_PRINCIPAL_ID/.test(R)
     && /if !legacy_sync_caller_is_self\(&claims\) \{\s*eprintln!\("\[sync\] push refused/.test(R),
     'IST nur der eigene Prozess des Primary darf schieben/holen (seit v0.8.59) — einziger Schreiber des Server-Logs');
-  ok(/pub struct SyncPushChange \{\s*pub table_name: String,\s*pub record_id: String,\s*pub action: String,\s*pub data: String,\s*\}/.test(M),
-    'IST der Push-Eintrag trägt keine Änderungskennung, keine Gruppe, keine Fassung');
-  ok(/Ok\(Json\(serde_json::json!\(\{ "synced": count \}\)\)\)/.test(R), 'IST die Push-Bestätigung ist nur eine Anzahl (keine Zuordnung je Eintrag)');
+  ok(/pub struct SyncPushChange \{\s*pub table_name: String,\s*pub record_id: String,\s*pub action: String,\s*pub data: String,[\s\S]{0,300}?#\[serde\(default\)\]\s*pub change_id: Option<String>,\s*\}/.test(M),
+    'I1 der Push-Eintrag trägt eine optionale Änderungskennung — noch keine Gruppe, keine Fassung (G1/G2)');
+  ok(/Ok\(\(StatusCode::OK, Json\(serde_json::json!\(\{ "synced": count, "results": acks \}\)\)\)\)/.test(R), 'I1 die Push-Bestätigung nennt je Eintrag Kennung, Status und Server-Zeile');
   ok(/let tx = conn\.transaction_with_behavior\(rusqlite::TransactionBehavior::Immediate\)\?;[\s\S]{0,900}?INSERT INTO sync_changelog \(tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at\)/.test(R),
     'IST ein Push-Stapel wird in EINER Server-Transaktion angelegt (Einträge eines Stapels liegen zusammenhängend)');
   ok(/ADD COLUMN record_revision INTEGER;\s*ALTER TABLE sync_changelog ADD COLUMN operation_id TEXT;\s*ALTER TABLE sync_changelog ADD COLUMN protocol_version INTEGER;/.test(MIG)
-    && !/ON sync_changelog\s*\([^)]*operation_id/.test(MIG),
-    'IST die Server-Spalten operation_id/record_revision/protocol_version existieren, ohne Eindeutigkeit, unbefüllt');
+    && /CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changelog_change_identity\s*ON sync_changelog \(tenant_id, operation_id\) WHERE operation_id IS NOT NULL;/.test(MIG),
+    'I1 operation_id trägt die Kennung, je Mandant eindeutig (Teilindex v0021); record_revision bleibt unbefüllt');
   ok(/pub struct SyncChange \{\s*pub id: i64,\s*pub table_name: String,\s*pub record_id: String,\s*pub branch_id: String,\s*pub action: String,\s*pub data: String,\s*pub created_at: String,\s*\}/.test(M),
     'IST der Pull liefert keine Kennung/Gruppe — Zuordnung eigener Einträge nur über Inhalt (B2.1a: + Echo-Markierung)');
   ok(/\[c\.table_name, c\.record_id, c\.action, c\.data \?\? ''\]\.join/.test(CUR), 'IST der Nachweis „eigener Anfang" beim Erstkontakt ist inhaltsbasiert (ownKey)');

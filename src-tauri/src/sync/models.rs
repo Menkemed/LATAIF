@@ -65,6 +65,10 @@ pub struct SyncPushChange {
     pub record_id: String,
     pub action: String,
     pub data: String,
+    /// B2-I1 — die dauerhafte Kennung der Änderung (Zufalls-UUID, beim Mitschreiben am Primary erzeugt). Fehlt bei
+    /// historischen Einträgen — für sie wird nichts erfunden. Abgelegt in `sync_changelog.operation_id`.
+    #[serde(default)]
+    pub change_id: Option<String>,
 }
 
 #[derive(Serialize)]

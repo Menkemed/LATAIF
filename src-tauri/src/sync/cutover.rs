@@ -1348,6 +1348,7 @@ mod tests {
 
     fn business_change(id: &str) -> crate::sync::models::SyncPushChange {
         crate::sync::models::SyncPushChange {
+            change_id: None,
             table_name: "products".into(),
             record_id: id.into(),
             action: "update".into(),

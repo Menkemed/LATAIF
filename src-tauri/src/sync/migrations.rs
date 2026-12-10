@@ -62,7 +62,25 @@ pub const EMBEDDED_MIGRATIONS: &[Migration] = &[
     V0018_MEDIA_GC_RUNS,
     V0019_STOCK_CHECKS,
     V0020_MOBILE_UPLOAD_RETRY,
+    V0021_LEGACY_CHANGE_IDENTITY,
 ];
+
+/// B2-I1 — die dauerhafte Kennung einer Änderung im Legacy-Log. Die Spalte `operation_id` (v0011, bisher unbefüllt)
+/// trägt die Zufalls-UUID, die der Primary beim Mitschreiben vergibt; dieser Index macht sie je Mandant eindeutig.
+/// Teilindex: historische Zeilen (NULL) bleiben unberührt, nichts wird nachgetragen. Rein additiv (nur CREATE).
+/// `reference_sql` ist leer wie bei jeder Änderung an der Bestandstabelle `sync_changelog` (sie gehört zu keinem
+/// Migrationsschnappschuss — das Schema legt `db.rs` an); die Prüfung der Wirkung steht in `b2_i1`.
+pub const V0021_LEGACY_CHANGE_IDENTITY: Migration = Migration {
+    version: 21,
+    name: "legacy_change_identity",
+    up_sql: V0021_SQL,
+    reference_sql: V0021_REFERENCE_SQL,
+};
+const V0021_REFERENCE_SQL: &str = "-- B2-I1: nur ein Index auf sync_changelog (Bestandstabelle, kein Schnappschuss)\n";
+const V0021_SQL: &str = r#"
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changelog_change_identity
+    ON sync_changelog (tenant_id, operation_id) WHERE operation_id IS NOT NULL;
+"#;
 
 /// MOBILE-QUEUE — die Wartezeit eines wiederholbaren Handy-Auftrags.
 ///
@@ -1513,7 +1531,7 @@ mod tests {
     fn migration_applies_and_creates_the_two_new_tables() {
         let conn = base_db();
         let report = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
-        assert_eq!(report.applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(report.applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
         assert!(report.already_current.is_empty());
         // MOBILE-04B2A3 — the canonical runtime-scope binding SSOT (v0014).
         assert!(table_exists(&conn, "mobile_runtime_scope"));
@@ -1549,7 +1567,7 @@ mod tests {
             let rest = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
             assert_eq!(
                 rest.applied,
-                ((stop_at as i64 + 1)..=20).collect::<Vec<_>>(),
+                ((stop_at as i64 + 1)..=21).collect::<Vec<_>>(),
                 "a DB at v000{stop_at} must apply exactly the missing versions"
             );
             assert_eq!(rest.already_current, (1..=stop_at as i64).collect::<Vec<_>>());
@@ -1562,7 +1580,7 @@ mod tests {
     #[test]
     fn migration_versions_are_unique_and_ascending() {
         let versions: Vec<i64> = EMBEDDED_MIGRATIONS.iter().map(|m| m.version).collect();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
         let mut sorted = versions.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -1872,7 +1890,7 @@ mod tests {
         run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         let second = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         assert!(second.applied.is_empty(), "second run must apply nothing");
-        assert_eq!(second.already_current, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(second.already_current, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
         // and a third, to be sure the ALTERs are not retried
         let third = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         assert!(third.applied.is_empty());

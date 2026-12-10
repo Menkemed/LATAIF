@@ -324,7 +324,8 @@ CREATE TABLE IF NOT EXISTS sync_changelog (
   data        TEXT NOT NULL,     -- JSON: full record snapshot
   synced      INTEGER DEFAULT 0,
   echo_pending INTEGER NOT NULL DEFAULT 0, -- B2.1a: geschoben, eigenes Echo steht aus (own-echo.ts)
-  created_at  TEXT NOT NULL
+  created_at  TEXT NOT NULL,
+  change_id   TEXT               -- B2-I1: dauerhafte Kennung (Zufalls-UUID), NULL = historisch
 );
 
 -- ── SYNC CHANGE QUARANTINE (M6-B3A §9) ──

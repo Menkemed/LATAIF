@@ -585,3 +585,61 @@ Mögliche Erweiterung „Sync pausieren / fortsetzen“:
 - **Resume:** Pause-Markierung entfernen, `startAutoSync()`, sofortiger Lauf. Der Rückstand geht mit 100 Einträgen je Lauf, geschützt durch B2.1a (später I1/I2).
 - **Nicht betroffen:** Sicherungen, Wiederherstellung, PC2- und Handy-Befehle (über den eingebetteten Server) und Masken. Eine Wiederherstellung während der Pause behält den Ausgangskorb der Sicherung (Recovery-Vertrag).
 - **Schutz:** „Trennen“ bekommt einen Warnhinweis, dass es das Mitschreiben beendet. Optional schreibt `trackChange` auch ohne Konfiguration, damit ein späterer Anschluss vollständig ist; das ist eine eigene Entscheidung.
+
+## 9. B2-I1: dauerhafte Änderungskennung (umgesetzt, Basis `ebf3ea72`)
+
+**Umfang** (I1 aus 7.6): Kennung lokal und im Push. Der Server speichert, dedupliziert, meldet Konflikte und bestätigt je Eintrag. Der Client markiert nur nach Einzelbestätigung.
+
+**Nicht enthalten (I2):**
+- Der Pull liefert die Kennung **nicht**. Der gestellte Server im Test entfernt sie ausdrücklich.
+- Die Echo-Zuordnung bleibt B2.1a (Inhalt + `echo_pending`).
+- Der Erstkontakt (`provenOwnPrefix`) bleibt inhaltsbasiert.
+- Ein Pin hält fest, dass `own-echo.ts` und `cursor-store.ts` noch ohne Kennung arbeiten.
+- G1/G2 sind unberührt.
+
+### 9.1 Vertrag
+
+| Punkt | Umsetzung |
+|---|---|
+| Vergabe | `trackChange` (`sync-service.ts`) und die zwei Medienkern-Schreiber (`coordinator.ts`) setzen `change_id = uuid v4` (Paket `uuid`, CSPRNG) **im selben INSERT** wie die Änderung. Die Kennung gehört damit zur Transaktion des Vorgangs: Ein Rollback nimmt beide zurück (U2), und ein Phantom ist nicht möglich. Ein Pin verlangt, dass es außer diesen beiden Dateien keinen Changelog-Schreiber gibt. |
+| Lokal | Spalte `sync_changelog.change_id` (Schema und Migration) mit Teil-Unique-Index `idx_sync_changelog_change_id WHERE change_id IS NOT NULL`. Bestand bleibt NULL; für historische Einträge wird nichts erfunden (U9). |
+| Stabil | Die Kennung steht in der Zeile; jedes erneute Senden (Wiederholung, Neustart, verlorene Antwort) schickt dieselbe (U3, U4). |
+| Draht | `SyncPushChange.change_id: Option<String>` (`serde(default)`). Historische Einträge senden den Schlüssel gar nicht (U6). Der Server nimmt nur kanonische UUIDs in Kleinbuchstaben an, sonst 400 und nichts geschrieben. |
+| Server | Ablage in der **vorhandenen** Spalte `operation_id` (v0011), `protocol_version = 3`. Migration **v0021**: `UNIQUE (tenant_id, operation_id) WHERE operation_id IS NOT NULL`. Die Spalte war unbefüllt (Produktion 0/7 817); das inaktive V2-Protokoll nutzt eigene Tabellen (`operations`), es gibt also keinen Vertragskonflikt. |
+| Idempotenz | Gleiche Kennung mit gleichem Inhalt (Tabelle, Datensatz, Aktion, `data`) → `duplicate` mit der vorhandenen `server_id`, keine zweite Zeile. Das gilt auch zweimal im selben Stapel. |
+| Konflikt | Gleiche Kennung mit anderem Inhalt → **409** `SYNC_CHANGE_ID_CONFLICT` mit den Kennungen. Der ganze Stapel schreibt nichts, nichts wird überschrieben. Der Client hält die Einträge (`synced = 2`, wie zu große Einträge), der Lauf endet sichtbar mit Fehler, die übrigen gehen im nächsten Lauf (U5). |
+| Bestätigung | `{"synced": neu, "results": [{change_id, status, server_id}]}` in der Reihenfolge der Anfrage, gebildet in der Transaktion und erst **nach `tx.commit()`** herausgegeben. Bei einem DB-Fehler gibt es keinen Commit und keine Bestätigung (Rust `i1_fehler_im_stapel_bestaetigt_nichts`). |
+| Markieren | Nur Einträge, deren Bestätigung an derselben Stelle **dieselbe Kennung** und `committed`/`duplicate` nennt. Eine Antwort ohne `results` markiert nichts, sobald ein Eintrag eine Kennung trägt; eine fremde Kennung oder ein 500 markiert ebenfalls nichts (U7). Eine Teilbestätigung markiert den bestätigten Teil, der Rest bleibt `synced = 0`, mit Fehler. B2.1a `echo_pending` wird wie bisher erst danach gesetzt. |
+| Wiederherstellung | Die lokale Laufnummer wiederholt sich nach dem Wiederherstellen einer älteren Sicherung, die Kennung nicht: Beide Änderungen stehen je einmal auf dem Server, ohne Konflikt (U8). |
+| Single-Writer | Unverändert; die SW-Pins (G0-Test) sind auf die zwei INSERT-Formen in `apply_legacy_push_batch_acked` gehoben. |
+
+### 9.2 SQL-COMMIT und dauerhafte Speicherung
+
+- Der Push läuft nur außerhalb einer Transaktion (G0) und schickt nur festgeschriebene Zeilen. Er kann Zeilen schicken, deren Speichern auf die Platte noch aussteht (verzögertes Speichern).
+- **Server festgeschrieben, Markierung lokal verloren** (Absturz nach der Antwort): Nach dem Neustart wird dieselbe Kennung erneut gesendet, `duplicate`, keine zweite Zeile (U4, Rust `…wiederholung…`).
+- **Server festgeschrieben, die Zeile selbst lokal verloren:** Der Server hat eine Kennung, die lokal fehlt. Neue Änderungen bekommen neue UUIDs, es gibt also keine Kollision. Der Pull wendet den Eintrag wie bisher als unbewiesen an (Recovery-Vertrag); die Zuordnung per Kennung ist I2.
+- **Verlorene Antwort:** lokal `synced = 0`; der nächste Lauf liefert `duplicate` und markiert.
+
+### 9.3 Nachweise
+
+- **Rust** `cargo test --lib b2_i1`: 9/0. Darin: Ablage in `operation_id`/Protokoll 3; Wiederholung idempotent; Konflikt schreibt nichts; doppelte Kennung im Stapel; gemischter Bestand; ungültige Kennung; Teilindex auch am Schreiber vorbei; Fehler ohne Bestätigung; echter Router mit 200/`results`, Wiederholung, 409 und 400.
+- **Rust gesamt** `cargo test --lib`: 1129/0 (Migrationslisten um v21 ergänzt: `migrations`, `operation_protocol`, `mobile_upload_tests`).
+- **Nachbartests grün** (26 Dateien, u. a. Medien, Kommission/Reparatur Handy, Manifest-Drift 1812/1812, Cursor-Sicherheit 120/0, Verschlankung 63/0, r6f 233/0). Nicht gelaufen: Zwei-App-E2E (kein Exe-Neubau).
+- **Client** `test/b2-sync/i1-change-identity.test.ts`: 43/0 (U1–U9, Verdrahtung). Negativkontrolle mit altem `sync-service.ts` (`I1_NEG=1`): **11 von 11** Schutzprüfungen rot. Darunter: keine Kennungen; verlorene Antwort und Neustart erzeugen Doppelzeilen; Konflikt überschreibt bzw. wird blind markiert; Antwort ohne Einzelbestätigung wird blind markiert.
+- **Server-Gegenprobe:** Ein Eintrag **ohne** Kennung wird bei Wiederholung weiter doppelt angelegt (Rust `…gemischter_bestand…`). Der Schutz hängt an der Kennung.
+- **B2.1a/G0 unverändert grün:**
+  - self-echo 36/0; E5 umgedreht: Seit I1 entsteht keine Doppelzeile mehr, B2.1a-Lücke 3 ist damit für neue Einträge geschlossen.
+  - g0 34/0.
+  - transaction-grouping-audit 12/0; drei Ist-Pins auf den I1-Stand gehoben.
+  - Gestellter Server in den drei b2-Tests auf den neuen Vertrag gehoben.
+
+### 9.4 Offene Produktionsbefunde (unverändert offen, nicht Teil von I1)
+
+| Befund | Stand | Nächster Schritt |
+|---|---|---|
+| Löschen von Ausgabenvorlagen schreibt die Änderung an den Ausgaben nicht mit (`recurringExpenseStore.deleteTemplate`, `UPDATE expenses … recurring_template_id = NULL` ungetrackt; 10 Ausgaben in Produktion) | offen, Code aktiv | Eigener Fix: `trackUpdate` je betroffener Ausgabe in derselben Klammer |
+| 3 historische Ausgabenzahlungen nur im Server-Log (Ausgabe getrackt gelöscht, Zahlungen nicht; vor v0.8.118) | Ursache behoben, Altlast im Log | Ein Neuaufbau aus dem Log würde sie verwaist zurückbringen. Owner-Entscheidung, ob Lösch-Einträge nachgetragen werden; nur als Wartungsweg und nicht in I1 |
+| F-B2-4 (22 aktualisierbare Tabellen ohne Fassung) | offen, von I1 nicht berührt | Fassungen sind kein Teil von I1; die Kennung ersetzt keine Fassung |
+| F-B2-5 (Schreibvorgang ohne Changelog-Eintrag ungeschützt; 8.4: Vorlagen, Agenten-Zähler, Trigger-Fassungen) | offen, von I1 nicht berührt | Laufzeit-Inventar; Wartung darf Zeilen mit Kennung nie löschen (7.2 Punkt 5) |
+| Laufzeit-Inventar der ~95 Store-Aktionen ohne eigene Klammer | offen, **Voraussetzung für G1** | eigener Schritt vor G1 |
+| Sichere Sync-Pause/-Fortsetzung (8.6) | dokumentiert, nicht umgesetzt | eigene Erweiterung; „Trennen“ nicht für Primary-only-Betrieb verwenden (F-B2-7) |

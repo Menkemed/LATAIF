@@ -558,6 +558,12 @@ pub enum PushBatchError {
     /// poisoning is refused here. A malformed request: 400.
     SchemaViolation { code: &'static str, table: String },
     Db(rusqlite::Error),
+    /// B2-I1 — a `change_id` that is not a canonical lower-case UUID. A malformed request: 400.
+    ChangeIdInvalid,
+    /// B2-I1 — a `change_id` the log already holds with DIFFERENT content (or twice in one batch with different
+    /// content). Never overwritten, never silently dropped: the whole batch writes nothing and the conflicting
+    /// kennungen are named in a 409 answer.
+    ChangeIdConflict(Vec<String>),
     /// §11 — the batch committed to the changelog but the legacy-activity invalidation could
     /// not be written. This must fail the whole push: a client landing data while the
     /// "everything is enrolled" flag silently survives is exactly the state §11 forbids.
@@ -570,6 +576,26 @@ impl From<rusqlite::Error> for PushBatchError {
     }
 }
 
+/// B2-I1 — die Bestätigung EINES Eintrags, in der Reihenfolge der Anfrage. `committed`: neu im Log (`server_id`);
+/// `duplicate`: dieselbe Kennung mit demselben Inhalt stand schon dort (`server_id` der vorhandenen Zeile). Erst nach
+/// dem COMMIT des Stapels herausgegeben — keine Bestätigung vor dem dauerhaften Server-Commit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PushAck {
+    pub change_id: Option<String>,
+    pub status: &'static str,
+    pub server_id: i64,
+}
+
+/// B2-I1 — eine Kennung ist eine kanonische UUID in Kleinbuchstaben (36 Zeichen, Bindestriche an 8/13/18/23).
+pub fn is_change_id(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
+/// Der bisherige Vertrag (Anzahl NEU angelegter Zeilen) — für Aufrufer, die keine Einzelbestätigung brauchen.
 pub fn apply_legacy_push_batch(
     conn: &mut rusqlite::Connection,
     tenant_id: &str,
@@ -578,6 +604,18 @@ pub fn apply_legacy_push_batch(
     now: &str,
     changes: &[SyncPushChange],
 ) -> Result<usize, PushBatchError> {
+    apply_legacy_push_batch_acked(conn, tenant_id, branch_id, user_id, now, changes)
+        .map(|acks| acks.iter().filter(|a| a.status == "committed").count())
+}
+
+pub fn apply_legacy_push_batch_acked(
+    conn: &mut rusqlite::Connection,
+    tenant_id: &str,
+    branch_id: &str,
+    user_id: &str,
+    now: &str,
+    changes: &[SyncPushChange],
+) -> Result<Vec<PushAck>, PushBatchError> {
     // M6-B2DE1 §4 — isolate the control plane BEFORE the write lock and BEFORE any insert.
     //
     // Checked up front, across the WHOLE batch: the legacy sync is all-or-nothing, and a
@@ -586,6 +624,13 @@ pub fn apply_legacy_push_batch(
     // is a denylist (`SyncTablePolicy`), so normal business tables are untouched and there is
     // no certificate requirement and no blackout — only trust/identity tables are refused.
     for change in changes {
+        // B2-I1 — eine mitgeschickte Kennung muss eine kanonische UUID sein; sonst schreibt der Stapel nichts.
+        if let Some(cid) = &change.change_id {
+            if !is_change_id(cid) {
+                eprintln!("[sync] push refused: SYNC_CHANGE_ID_INVALID");
+                return Err(PushBatchError::ChangeIdInvalid);
+            }
+        }
         if super::sync_policy::is_forbidden(&change.table_name) {
             // M6-B2DE4 §3 — never log the untrusted value raw. The refusal itself is the log; the
             // table name is redacted (bounded, control-chars stripped) in case a caller crafts one.
@@ -658,15 +703,50 @@ pub fn apply_legacy_push_batch(
     // IMMEDIATE: take the write lock up front instead of upgrading mid-batch.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
-    let mut count = 0usize;
+    let mut acks: Vec<PushAck> = Vec::with_capacity(changes.len());
+    let mut conflicts: Vec<String> = Vec::new();
     for change in changes {
         // `?` drops `tx` → rusqlite's Drop rolls back → zero rows survive a failure.
+        let Some(cid) = &change.change_id else {
+            // Historischer Eintrag ohne Kennung: unverändert wie bisher, nichts wird erfunden.
+            tx.execute(
+                "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![tenant_id, branch_id, change.table_name, change.record_id, change.action, change.data, user_id, now],
+            )?;
+            acks.push(PushAck { change_id: None, status: "committed", server_id: tx.last_insert_rowid() });
+            continue;
+        };
+        // B2-I1 — Idempotenz: dieselbe Kennung steht schon im Log (frühere Übertragung, verlorene Antwort, Neustart,
+        // wiederhergestellte Sicherung, oder zweimal in diesem Stapel). Gleicher Inhalt → Wiederholung; anderer
+        // Inhalt → ausdrücklicher Konflikt, nie überschreiben.
+        let existing: Option<(i64, String, String, String, String)> = tx
+            .query_row(
+                "SELECT id, table_name, record_id, action, data FROM sync_changelog
+                  WHERE tenant_id = ?1 AND operation_id = ?2",
+                rusqlite::params![tenant_id, cid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        if let Some((server_id, t, rec, a, d)) = existing {
+            if t == change.table_name && rec == change.record_id && a == change.action && d == change.data {
+                acks.push(PushAck { change_id: Some(cid.clone()), status: "duplicate", server_id });
+            } else {
+                conflicts.push(cid.clone());
+            }
+            continue;
+        }
         tx.execute(
-            "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![tenant_id, branch_id, change.table_name, change.record_id, change.action, change.data, user_id, now],
+            "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
+                                         operation_id, protocol_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 3)",
+            rusqlite::params![tenant_id, branch_id, change.table_name, change.record_id, change.action, change.data, user_id, now, cid],
         )?;
-        count += 1;
+        acks.push(PushAck { change_id: Some(cid.clone()), status: "committed", server_id: tx.last_insert_rowid() });
+    }
+    if !conflicts.is_empty() {
+        eprintln!("[sync] push 409: SYNC_CHANGE_ID_CONFLICT ({} change(s))", conflicts.len());
+        return Err(PushBatchError::ChangeIdConflict(conflicts)); // `tx` fällt → Rollback, der Stapel schreibt nichts
     }
 
     // M6-B2DE1 §10/§11 — legacy activity, marked in the SAME transaction as the batch.
@@ -682,7 +762,7 @@ pub fn apply_legacy_push_batch(
         .map_err(|_| PushBatchError::ActivityMarkFailed)?;
 
     tx.commit()?;
-    Ok(count)
+    Ok(acks)
 }
 
 /// M6-B3A4 §3 — does the request carry a JSON content-type? Restores the check the pre-B3A `Json`
@@ -789,7 +869,7 @@ async fn sync_push_apply(
     // M6-B3A1 §6 — take the RAW body (not the `Json` extractor) so a duplicate JSON key can be caught
     // BEFORE serde_json collapses it to the last value. Bytes must be the last extractor.
     body: axum::body::Bytes,
-) -> Result<Json<serde_json::Value>, StatusCode> {
+) -> Result<(StatusCode, Json<serde_json::Value>), StatusCode> {
     // M6-B2A — central write gate. The ONLY state that may accept sync writes is a
     // primary whose recorded binding matches this installation. `should_serve()` already
     // kept client/unconfigured from listening at all; this catches read_only (a copied or
@@ -834,7 +914,8 @@ async fn sync_push_apply(
     let mut db = state.db.lock().await;
     let now = chrono::Utc::now().to_rfc3339();
 
-    let count = apply_legacy_push_batch(
+    // B2-I1 — ein Kennungskonflikt ist eine ausdrückliche, benannte Antwort (409 mit den Kennungen), kein stummer Fehler.
+    let outcome = apply_legacy_push_batch_acked(
         &mut db,
         &claims.tenant_id,
         &claims.branch_id,
@@ -842,6 +923,13 @@ async fn sync_push_apply(
         &now,
         &req.changes,
     )
+    ;
+    let acks = match outcome {
+        Err(PushBatchError::ChangeIdConflict(ids)) => {
+            return Ok((StatusCode::CONFLICT, Json(serde_json::json!({ "error": "SYNC_CHANGE_ID_CONFLICT", "conflicts": ids }))));
+        }
+        other => other,
+    }
     .map_err(|e| match e {
         // §4 — a forbidden table is a policy decision (403), not a server fault (500).
         // Answering 500 here would tell someone probing `enrolled_devices` the same thing a
@@ -895,9 +983,13 @@ async fn sync_push_apply(
             eprintln!("[sync] push 500: could not persist legacy-activity invalidation");
             StatusCode::INTERNAL_SERVER_ERROR
         }
+        PushBatchError::ChangeIdInvalid => StatusCode::BAD_REQUEST,
+        PushBatchError::ChangeIdConflict(_) => StatusCode::CONFLICT, // oben schon beantwortet
     })?;
+    let count = acks.iter().filter(|a| a.status == "committed").count();
 
-    Ok(Json(serde_json::json!({ "synced": count })))
+    // B2-I1 — je Eintrag eine Bestätigung, in der Reihenfolge der Anfrage, erst nach dem COMMIT.
+    Ok((StatusCode::OK, Json(serde_json::json!({ "synced": count, "results": acks }))))
 }
 
 #[derive(Deserialize)]
@@ -1779,6 +1871,7 @@ mod legacy_push_tests {
 
     fn change_on(table: &str, record_id: &str, action: &str) -> SyncPushChange {
         SyncPushChange {
+            change_id: None,
             table_name: table.into(),
             record_id: record_id.into(),
             action: action.into(),
@@ -2564,6 +2657,7 @@ mod legacy_push_tests {
     fn m6_server_now_rejects_a_payload_column_poisoned_push() {
         let mut conn = db();
         let poisoned = SyncPushChange {
+            change_id: None,
             table_name: "products".into(), // canonical, allowed — passes BOTH the denylist and charset
             record_id: "p1".into(),
             action: "update".into(),
@@ -2588,6 +2682,7 @@ mod legacy_push_tests {
         // SYNC_FIELD_NOT_ALLOWED (distinct from the non-canonical case above).
         let mut conn2 = db();
         let field_poison = SyncPushChange {
+            change_id: None,
             table_name: "products".into(),
             record_id: "p2".into(),
             action: "update".into(),
@@ -2692,7 +2787,7 @@ mod legacy_push_tests {
         pull_full(id, table, &format!("r{id}"), action, data)
     }
     fn pchg(table: &str, record: &str, action: &str, data: &str) -> SyncPushChange {
-        SyncPushChange { table_name: table.into(), record_id: record.into(), action: action.into(), data: data.into() }
+        SyncPushChange { table_name: table.into(), record_id: record.into(), action: action.into(), data: data.into(), change_id: None }
     }
     fn open_quarantine(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM sync_change_quarantine WHERE state='open'", [], |r| r.get(0)).unwrap()
@@ -3090,6 +3185,220 @@ mod legacy_push_tests {
     // runs the whole negative matrix against an ARMED cutover row to prove no rejected request ever sets
     // state=activation_blocked, and adds the positive attestation contract (a valid push DOES block it).
     // ═══════════════════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════════════════
+    // B2-I1 — dauerhafte Änderungskennung: Idempotenz, Konflikt, Einzelbestätigung, Altbestand.
+    // ═══════════════════════════════════════════════════════════════════════
+    mod b2_i1 {
+        use super::*;
+        use crate::sync::{auth, primary, routes, AppState};
+        use axum::body::Body;
+        use axum::http::Request;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+        use tower::util::ServiceExt;
+
+        const A: &str = "0f8e2c1a-5b3d-4e6f-8a9b-1c2d3e4f5a6b";
+        const B: &str = "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d";
+
+        /// Der Legacy-Log mit den v0011-Spalten und dem v0021-Index — wie in jeder echten Server-Datenbank.
+        fn db_i1() -> Connection {
+            let conn = db();
+            conn.execute_batch(
+                "ALTER TABLE sync_changelog ADD COLUMN record_revision INTEGER;
+                 ALTER TABLE sync_changelog ADD COLUMN operation_id TEXT;
+                 ALTER TABLE sync_changelog ADD COLUMN protocol_version INTEGER;",
+            )
+            .unwrap();
+            conn.execute_batch(crate::sync::migrations::V0021_LEGACY_CHANGE_IDENTITY.up_sql).unwrap();
+            conn.execute_batch(crate::sync::migrations::V0009_SYNC_SCHEMA_AND_QUARANTINE.up_sql).unwrap();
+            conn
+        }
+        fn mit(id: &str, record: &str, data: &str) -> SyncPushChange {
+            SyncPushChange {
+                table_name: "products".into(),
+                record_id: record.into(),
+                action: "update".into(),
+                data: data.into(),
+                change_id: Some(id.into()),
+            }
+        }
+        fn acked(conn: &mut Connection, changes: &[SyncPushChange]) -> Result<Vec<PushAck>, PushBatchError> {
+            apply_legacy_push_batch_acked(conn, "tenant-1", "branch-main", "self-desktop", "2026-12-10", changes)
+        }
+        fn zeilen(conn: &Connection, id: &str) -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM sync_changelog WHERE operation_id = ?1", [id], |r| r.get(0)).unwrap()
+        }
+
+        #[test]
+        fn i1_neue_kennung_landet_in_operation_id_mit_protokoll_3() {
+            let mut conn = db_i1();
+            let a = acked(&mut conn, &[mit(A, "p1", r#"{"id":"p1"}"#)]).unwrap();
+            assert_eq!(a, vec![PushAck { change_id: Some(A.into()), status: "committed", server_id: 1 }]);
+            let (op, pv): (String, i64) = conn
+                .query_row("SELECT operation_id, protocol_version FROM sync_changelog WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!((op.as_str(), pv), (A, 3));
+        }
+
+        #[test]
+        fn i1_wiederholung_nach_verlorener_antwort_oder_neustart_ist_idempotent() {
+            let mut conn = db_i1();
+            acked(&mut conn, &[mit(A, "p1", r#"{"id":"p1","notes":"1"}"#), mit(B, "p2", r#"{"id":"p2"}"#)]).unwrap();
+            // Antwort verloren / Neustart: derselbe Stapel noch einmal.
+            let a = acked(&mut conn, &[mit(A, "p1", r#"{"id":"p1","notes":"1"}"#), mit(B, "p2", r#"{"id":"p2"}"#)]).unwrap();
+            assert_eq!(a[0], PushAck { change_id: Some(A.into()), status: "duplicate", server_id: 1 });
+            assert_eq!(a[1], PushAck { change_id: Some(B.into()), status: "duplicate", server_id: 2 });
+            assert_eq!(rows(&conn), 2, "keine zweite Zeile");
+            assert_eq!(apply_legacy_push_batch(&mut conn, "tenant-1", "branch-main", "self-desktop", "t", &[mit(A, "p1", r#"{"id":"p1","notes":"1"}"#)]).unwrap(), 0);
+        }
+
+        #[test]
+        fn i1_gleiche_kennung_anderer_inhalt_ist_konflikt_und_schreibt_nichts() {
+            let mut conn = db_i1();
+            acked(&mut conn, &[mit(A, "p1", r#"{"id":"p1","notes":"1"}"#)]).unwrap();
+            let r = acked(&mut conn, &[mit(B, "p2", r#"{"id":"p2"}"#), mit(A, "p1", r#"{"id":"p1","notes":"2"}"#)]);
+            match r {
+                Err(PushBatchError::ChangeIdConflict(ids)) => assert_eq!(ids, vec![A.to_string()]),
+                other => panic!("Konflikt erwartet, war {other:?}"),
+            }
+            assert_eq!(rows(&conn), 1, "der ganze Stapel schreibt nichts — auch B nicht");
+            let d: String = conn.query_row("SELECT data FROM sync_changelog WHERE id = 1", [], |r| r.get(0)).unwrap();
+            assert_eq!(d, r#"{"id":"p1","notes":"1"}"#, "nie überschrieben");
+            // Andere Tabelle/Datensatz/Aktion unter derselben Kennung ist ebenso ein Konflikt.
+            assert!(matches!(acked(&mut conn, &[mit(A, "p9", r#"{"id":"p1","notes":"1"}"#)]), Err(PushBatchError::ChangeIdConflict(_))));
+            let mut anders = mit(A, "p1", r#"{"id":"p1","notes":"1"}"#);
+            anders.action = "insert".into();
+            assert!(matches!(acked(&mut conn, &[anders]), Err(PushBatchError::ChangeIdConflict(_))));
+        }
+
+        #[test]
+        fn i1_dieselbe_kennung_zweimal_im_stapel() {
+            let mut conn = db_i1();
+            let a = acked(&mut conn, &[mit(A, "p1", "{}"), mit(A, "p1", "{}")]).unwrap();
+            assert_eq!(a[0].status, "committed");
+            assert_eq!(a[1], PushAck { change_id: Some(A.into()), status: "duplicate", server_id: a[0].server_id });
+            assert_eq!(zeilen(&conn, A), 1);
+            assert!(matches!(acked(&mut conn, &[mit(B, "p1", "{}"), mit(B, "p1", r#"{"notes":"x"}"#)]), Err(PushBatchError::ChangeIdConflict(_))));
+            assert_eq!(zeilen(&conn, B), 0);
+        }
+
+        #[test]
+        fn i1_gemischter_bestand_historisch_ohne_kennung_bleibt_wie_bisher() {
+            let mut conn = db_i1();
+            let a = acked(&mut conn, &[change("h1"), mit(A, "p1", "{}"), change("h1")]).unwrap();
+            assert_eq!(a.iter().map(|x| x.status).collect::<Vec<_>>(), vec!["committed"; 3]);
+            assert_eq!(a[0].change_id, None);
+            assert_eq!(rows(&conn), 3, "ohne Kennung keine Erkennung — wie bisher, nichts erfunden");
+            let ohne: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sync_changelog WHERE operation_id IS NULL AND protocol_version IS NULL", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ohne, 2);
+        }
+
+        #[test]
+        fn i1_ungueltige_kennung_wird_abgewiesen() {
+            let mut conn = db_i1();
+            for bad in ["", "abc", "0F8E2C1A-5B3D-4E6F-8A9B-1C2D3E4F5A6B", "0f8e2c1a5b3d4e6f8a9b1c2d3e4f5a6b0000", "0f8e2c1a-5b3d-4e6f-8a9b-1c2d3e4f5a6g"] {
+                assert!(matches!(acked(&mut conn, &[change("h"), mit(bad, "p1", "{}")]), Err(PushBatchError::ChangeIdInvalid)), "{bad}");
+            }
+            assert_eq!(rows(&conn), 0);
+        }
+
+        #[test]
+        fn i1_eindeutigkeit_haelt_auch_am_schreiber_vorbei() {
+            let conn = db_i1();
+            let ins = "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at, operation_id)
+                       VALUES ('tenant-1','branch-main','products','p1','update','{}','x','t', ?1)";
+            conn.execute(ins, [A]).unwrap();
+            assert!(conn.execute(ins, [A]).is_err(), "der Teilindex verweigert eine zweite Zeile");
+            conn.execute("INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at) VALUES ('tenant-1','branch-main','products','p1','update','{}','x','t')", []).unwrap();
+            conn.execute("INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at) VALUES ('tenant-1','branch-main','products','p1','update','{}','x','t')", []).unwrap();
+        }
+
+        #[test]
+        fn i1_fehler_im_stapel_bestaetigt_nichts() {
+            let mut conn = db_i1();
+            fail_on(&conn, "p2");
+            assert!(acked(&mut conn, &[mit(A, "p1", "{}"), mit(B, "p2", "{}")]).is_err());
+            assert_eq!(rows(&conn), 0, "kein Commit → keine Zeile, keine Bestätigung");
+        }
+
+        // ── über den echten Router: Einzelbestätigung und 409 ──────────────────────────────────────────────────────
+        const SECRET: &str = "b2-i1-secret";
+        fn self_token() -> String {
+            static T: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            T.get_or_init(|| auth::create_token(crate::sync::reauthorize::SELF_PRINCIPAL_ID, "tenant-1", "branch-main", "owner", SECRET).unwrap()).clone()
+        }
+        fn state() -> Arc<AppState> {
+            Arc::new(AppState {
+                db: Mutex::new(db_i1()),
+                jwt_secret: SECRET.to_string(),
+                self_token: Some(self_token()),
+                frontend_db_path: std::path::PathBuf::from("b2-i1-frontend.db"),
+                data_root: crate::data_root::DataRoot::for_test(std::env::temp_dir().join("lataif-b2-i1-root")),
+                primary_state: primary::State::Primary,
+                server_fingerprint: "testfingerprint00000000000000000".to_string(),
+                mobile_staging_root: std::env::temp_dir().join("lataif-b2-i1-staging"),
+            })
+        }
+        async fn post(st: &Arc<AppState>, body: &str) -> (u16, serde_json::Value) {
+            let app = axum::Router::new()
+                .nest("/api", routes::build_api_router(st.clone(), routes::MAX_SYNC_PUSH_BODY_BYTES))
+                .with_state(st.clone());
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/sync/push")
+                .header("authorization", format!("Bearer {}", self_token()))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status().as_u16();
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+        }
+        fn body(items: &[(Option<&str>, &str, &str)]) -> String {
+            let changes: Vec<serde_json::Value> = items
+                .iter()
+                .map(|(id, rec, notes)| {
+                    let data = serde_json::json!({ "id": rec, "notes": notes }).to_string();
+                    let mut c = serde_json::json!({ "table_name": "products", "record_id": rec, "action": "update", "data": data });
+                    if let Some(id) = id { c["change_id"] = serde_json::json!(id); }
+                    c
+                })
+                .collect();
+            serde_json::json!({ "changes": changes }).to_string()
+        }
+
+        #[tokio::test]
+        async fn i1_router_bestaetigt_je_eintrag_und_meldet_konflikt_als_409() {
+            let st = state();
+            let (s, v) = post(&st, &body(&[(Some(A), "p1", "a"), (None, "h1", "h"), (Some(B), "p2", "b")])).await;
+            assert_eq!(s, 200);
+            assert_eq!(v["synced"], 3);
+            assert_eq!(v["results"][0]["change_id"], A);
+            assert_eq!(v["results"][0]["status"], "committed");
+            assert_eq!(v["results"][1]["change_id"], serde_json::Value::Null);
+            assert_eq!(v["results"][2]["server_id"], 3);
+            // Verlorene Antwort: dasselbe noch einmal → nur die historische Zeile kommt neu dazu.
+            let (s, v) = post(&st, &body(&[(Some(A), "p1", "a"), (Some(B), "p2", "b")])).await;
+            assert_eq!(s, 200);
+            assert_eq!(v["synced"], 0);
+            assert_eq!(v["results"][0]["status"], "duplicate");
+            assert_eq!(v["results"][1]["server_id"], 3);
+            // Gleiche Kennung, anderer Inhalt.
+            let vorher = st.db.lock().await.query_row("SELECT COUNT(*) FROM sync_changelog", [], |r| r.get::<_, i64>(0)).unwrap();
+            let (s, v) = post(&st, &body(&[(Some("1b2c3d4e-0000-4000-8000-000000000001"), "p3", "c"), (Some(A), "p1", "ANDERS")])).await;
+            assert_eq!(s, 409);
+            assert_eq!(v["error"], "SYNC_CHANGE_ID_CONFLICT");
+            assert_eq!(v["conflicts"], serde_json::json!([A]));
+            let nachher = st.db.lock().await.query_row("SELECT COUNT(*) FROM sync_changelog", [], |r| r.get::<_, i64>(0)).unwrap();
+            assert_eq!(vorher, nachher, "der Konfliktstapel schreibt nichts");
+            let (s, _) = post(&st, &body(&[(Some("NICHT-UUID"), "p4", "d")])).await;
+            assert_eq!(s, 400);
+        }
+    }
+
     mod runtime {
         use super::db_q;
         use crate::sync::{auth, primary, routes, AppState};

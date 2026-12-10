@@ -49,7 +49,7 @@ const storage = {
 const leise = console.warn; console.warn = () => {}; console.info = () => {};
 
 // ── Der Server: ein geordnetes Log ohne Herkunft (routes.rs: INSERT … ; SELECT … WHERE id > since ORDER BY id) ──
-type LogRow = { id: number; table_name: string; record_id: string; branch_id: string; action: string; data: string; created_at: string };
+type LogRow = { id: number; table_name: string; record_id: string; branch_id: string; action: string; data: string; created_at: string; change_id?: string };
 const server = {
   log: [] as LogRow[], fp: 'b21a'.repeat(8),
   ackLost: false, pullFails: false,
@@ -59,14 +59,30 @@ const server = {
   const u = String(url);
   if (u.includes('/api/sync/push')) {
     const body = JSON.parse(String(init?.body ?? '{}')) as { changes: Array<Omit<LogRow, 'id' | 'branch_id' | 'created_at'>> };
-    for (const c of body.changes) server.log.push({ id: server.log.length + 1, branch_id: 'branch-main', created_at: 'S', ...c });
+    // B2-I1 — wie der Server (routes.rs apply_legacy_push_batch_acked): dieselbe Kennung mit gleichem Inhalt ist eine
+    // Wiederholung, mit anderem Inhalt ein Konflikt (409, der Stapel schreibt nichts); je Eintrag eine Bestätigung.
+    const neu: LogRow[] = []; const results: unknown[] = []; const conflicts: string[] = [];
+    for (const c of body.changes) {
+      const ex = c.change_id ? [...server.log, ...neu].find((r) => r.change_id === c.change_id) : undefined;
+      if (ex) {
+        if (ex.table_name === c.table_name && ex.record_id === c.record_id && ex.action === c.action && ex.data === c.data) {
+          results.push({ change_id: c.change_id, status: 'duplicate', server_id: ex.id });
+        } else conflicts.push(String(c.change_id));
+        continue;
+      }
+      const row: LogRow = { id: server.log.length + neu.length + 1, branch_id: 'branch-main', created_at: 'S', ...c };
+      neu.push(row);
+      results.push({ change_id: c.change_id ?? null, status: 'committed', server_id: row.id });
+    }
+    if (conflicts.length) return { ok: false, status: 409, json: async () => ({ error: 'SYNC_CHANGE_ID_CONFLICT', conflicts }) };
+    server.log.push(...neu);
     if (server.ackLost) { server.ackLost = false; throw new TypeError('fetch failed (Antwort verloren)'); }
-    return { ok: true, status: 200, json: async () => ({ accepted: body.changes.length }) };
+    return { ok: true, status: 200, json: async () => ({ synced: neu.length, results }) };
   }
   if (u.includes('/api/sync/pull')) {
     if (server.pullFails) { server.pullFails = false; throw new TypeError('fetch failed (Pull)'); }
     const since = Number(new URL(u).searchParams.get('since') ?? 0);
-    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map((r) => ({ ...r }));
+    const changes = server.log.filter((r) => r.id > since).slice(0, 1000).map(({ change_id: _cid, ...r }) => ({ ...r }));
     const hook = server.onPull; server.onPull = null; if (hook) hook();   // Speichern WÄHREND des Laufs
     return { ok: true, status: 200, json: async () => ({ server_fingerprint: server.fp, changes,
       last_sync_id: changes.length ? changes[changes.length - 1].id : since, log_head: server.log.length }) };
@@ -293,7 +309,8 @@ let vorgangZeilen = 0; let tabellen = '';
   ok(outbox() > 0, 'E5 nach verlorener Antwort gilt nichts als geschoben');
   await syncBisLeer();
   const doppelt = server.log.length - vorgangZeilen;
-  ok(doppelt > 0, `E5 der Server hat die Einträge doppelt (${doppelt} zusätzliche)`);
+  // B2-I1: die Wiederholung derselben Kennung legt keine zweite Server-Zeile mehr an (vorher: doppelt).
+  ok(doppelt === 0, `E5 seit I1: der Server hat die Einträge NICHT doppelt (${doppelt} zusätzliche)`);
   ok(abweichend(vorher, stand()).length === 0, `E5 kein doppelter Beleg, keine doppelte Buchung, Bestand und Zahlungen unverändert (${abweichend(vorher, stand()).join(',')})`);
 }
 // ── E6 unterbrochener Pull, Neustart, abgebrochene Anwende-Transaktion ───────────────────────────────────────────

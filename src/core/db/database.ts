@@ -2873,6 +2873,10 @@ function runMigrations(database: Database): void {
     // Echo; s. core/sync/own-echo.ts). Bestand 0: alte, schon geschobene Zeilen gelten nie als Beleg.
     `ALTER TABLE sync_changelog ADD COLUMN echo_pending INTEGER NOT NULL DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS idx_sync_changelog_record ON sync_changelog(table_name, record_id, id)`,
+    // B2-I1 — dauerhafte Änderungskennung (Zufalls-UUID beim Mitschreiben). Bestand bleibt NULL: für historische
+    // Einträge wird keine Kennung erfunden.
+    `ALTER TABLE sync_changelog ADD COLUMN change_id TEXT`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changelog_change_id ON sync_changelog(change_id) WHERE change_id IS NOT NULL`,
   ];
   for (const sql of migrations) {
     try { database.run(sql); } catch (err) {

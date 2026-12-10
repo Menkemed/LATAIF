@@ -16,6 +16,7 @@ import { changelogPayload } from './changelog-payload';
 import { prepareRecordImages, syncMediaGovernance, SYNC_RECORD_IMAGE_REJECTED } from './pulled-record-images';
 import { planPush, pushBody } from './push-batch';
 import { claimOwnEcho, MARK_PUSHED_SQL } from './own-echo';
+import { v4 as newChangeId } from 'uuid';
 // M6-B3A §9/§11 — the client's durable quarantine writer + status reader (node-safe, driven by the
 // b3a gate too).
 import { recordClientQuarantine, quarantineStatus, type QuarantineStatus } from './quarantine';
@@ -206,10 +207,12 @@ export function trackChange(tableName: string, recordId: string, action: 'insert
     }
 
     // SYNC-SLIM (Weg A) — entbehrliche Spalten (Artikel: der KI-Vektor) nicht in jeden Eintrag kopieren.
+    // B2-I1 — die Kennung entsteht in DERSELBEN Zeile wie die Änderung: sie gehört zur Transaktion des Vorgangs
+    // (ein Rollback nimmt beide zurück) und bleibt bei jedem erneuten Senden, nach Neustart und verlorener Antwort gleich.
     db.run(
-      `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, ?)`,
-      [tableName, recordId, branchId, action, JSON.stringify(changelogPayload(tableName, syncData)), now]
+      `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      [tableName, recordId, branchId, action, JSON.stringify(changelogPayload(tableName, syncData)), now, newChangeId()]
     );
     saveDatabase();
   } catch (err) {
@@ -231,7 +234,7 @@ export async function pushChanges(): Promise<number> {
   if (isTransactionActive()) throw new Error('[Sync] push darf nicht in einer aktiven Transaktion laufen');
 
   const unsynced = query(
-    `SELECT id, table_name, record_id, action, data FROM sync_changelog WHERE synced = 0 ORDER BY id ASC LIMIT 100`
+    `SELECT id, table_name, record_id, action, data, change_id FROM sync_changelog WHERE synced = 0 ORDER BY id ASC LIMIT 100`
   );
 
   if (unsynced.length === 0) return 0;
@@ -243,6 +246,8 @@ export async function pushChanges(): Promise<number> {
     record_id: row.record_id as string,
     action: row.action as string,
     data: row.data as string,
+    // B2-I1 — historische Einträge (NULL) gehen ohne Kennung, wie bisher.
+    ...(typeof row.change_id === 'string' && row.change_id ? { change_id: row.change_id } : {}),
   }));
   const plan = planPush(all);
   const db = getDatabase();
@@ -264,15 +269,45 @@ export async function pushChanges(): Promise<number> {
     body: pushBody(changes),
   });
 
+  // B2-I1 — gleiche Kennung, anderer Inhalt: der Server schreibt nichts und nennt die Kennungen. Sie bleiben hier
+  // stehen (`synced = 2`, nie überschrieben, nie still verworfen), der Lauf endet sichtbar mit Fehler; alles andere
+  // geht im nächsten Lauf.
+  if (res.status === 409) {
+    const b = await res.json().catch(() => null) as { conflicts?: unknown } | null;
+    const conflicts = Array.isArray(b?.conflicts) ? b.conflicts.filter((x): x is string => typeof x === 'string') : [];
+    for (const cid of conflicts) db.run(`UPDATE sync_changelog SET synced = 2 WHERE change_id = ? AND synced = 0`, [cid]);
+    saveDatabase();
+    throw new Error(`Push refused: SYNC_CHANGE_ID_CONFLICT — ${conflicts.length} change(s) kept here, not sent (${conflicts.join(', ')})`);
+  }
   if (!res.ok) throw new Error(`Push failed: ${res.status}`);
 
-  // Mark as synced — genau die gesendeten. B2.1a: erst NACH der Annahme gilt ihr Echo als ausstehend
-  // (`echo_pending`), nur dann kann es später als eigenes erkannt werden (own-echo.ts).
-  const ids = plan.send.map(i => unsynced[i].id as number);
+  // Mark as synced — B2-I1: NUR, was der Server einzeln bestätigt hat (`committed` oder `duplicate`, dieselbe Kennung
+  // an derselben Stelle). Die Bestätigung kommt erst nach seinem COMMIT. B2.1a: erst NACH der Annahme gilt ihr Echo
+  // als ausstehend (`echo_pending`), nur dann kann es später als eigenes erkannt werden (own-echo.ts).
+  const sent = plan.send.map(i => unsynced[i]);
+  const answer = (typeof res.json === 'function' ? await res.json().catch(() => null) : null) as { results?: unknown } | null;
+  const results = Array.isArray(answer?.results) ? answer.results as Array<{ change_id?: unknown; status?: unknown }> : null;
+  const ids: number[] = [];
+  if (results === null) {
+    // Ein Server ohne Einzelbestätigung: nur ein Stapel rein historischer Einträge darf wie bisher als Ganzes gelten.
+    if (sent.some(r => typeof r.change_id === 'string' && r.change_id)) {
+      throw new Error('[Sync] push answer without per-change acknowledgement — nothing marked');
+    }
+    for (const r of sent) ids.push(r.id as number);
+  } else {
+    sent.forEach((r, i) => {
+      const a = results[i];
+      const own = typeof r.change_id === 'string' && r.change_id ? r.change_id : null;
+      if (a && (a.status === 'committed' || a.status === 'duplicate') && (a.change_id ?? null) === own) ids.push(r.id as number);
+    });
+  }
   for (const id of ids) {
     db.run(MARK_PUSHED_SQL, [id]);
   }
   saveDatabase();
+  if (results !== null && ids.length !== sent.length) {
+    throw new Error(`[Sync] push acknowledged ${ids.length} of ${sent.length} change(s) — the rest stays queued`);
+  }
 
   return ids.length;
 }
