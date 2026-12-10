@@ -922,3 +922,64 @@ Hinweis zu C1/C2 in Klammer: sql.js bricht eine Transaktion bei einem gescheiter
 - 10.3 und 10.5.
 - F-B2-3.
 - Das Laufzeit-Inventar ist mit diesem Schritt **erledigt**. Es bleibt ein Werkzeug für den Abgleich vor G1.
+
+## 12. Release B (v0.8.131): Transaktions- und Changelog-Lücken geschlossen
+
+Scope: §11.3 bis §11.5, ohne G1/G2. Keine neue Architektur; genutzt werden die vorhandenen Mechanismen `runOnPrimary` und `beginLedgerTransaction`.
+
+### 12.1 Umsetzung
+
+- **Pflichtbuchungen.** `ledgerPostOrLog` und `rethrowInLedgerTx` in `posting.ts`:
+  - In einer offenen Transaktion wird ein Fehler weitergereicht, die äußere Klammer rollt alles zurück.
+  - Außerhalb einer Transaktion bleibt es beim Protokollieren, wie bisher.
+  - Alle 11 `safePost` in Stores und `card-fee-booking` delegieren jetzt dorthin.
+  - Dazu die verschluckenden `catch`-Blöcke in `salesReturnStore` (`repostCreditNote`, COGS, Kartengebühr-Rückbuchung, Gutschrift-Neubuchung) und `creditNoteStore` (`postCreditNote`).
+  - `backfill.ts` `safeStep` ist ein Wartungsweg und bleibt unverändert.
+- **Maskenanschluss** (`src/core/data/store-actions-on-primary.ts`, je Vorgang `…OnPrimary` über `runOnPrimary`):
+
+| Funktion | Masken |
+|---|---|
+| `deleteInvoicePaymentOnPrimary` | InvoiceDetail |
+| `deleteInvoiceOnPrimary` | InvoiceDetail |
+| `recordRefundPaymentOnPrimary` (einschließlich `approveReturn` und `createCreditNote`) | InvoiceDetail |
+| `addOrderPaymentOnPrimary` | OrderDetail, OrderList |
+| `deleteOrderPaymentOnPrimary` | OrderDetail |
+| `deleteCreditNoteOnPrimary` | CreditNoteDetail |
+| `deleteRepairOnPrimary` | RepairDetail |
+| `deleteConsignmentOnPrimary` | ConsignmentDetail |
+
+  Fernbefehle und Hausfolgen bleiben unverändert; sie waren schon geklammert.
+- **Changelog:**
+  - `deleteTemplate` läuft in einer eigenen Klammer und schreibt `trackUpdate` je betroffener Ausgabe.
+  - Der Systemkunde wird mit `trackInsert` geschrieben.
+  - Der Systemartikel wird mit `trackProductRow` geschrieben. `categories` ist keine Sync-Tabelle.
+  - Der Verkaufszähler der Agenten wird mit `trackChange('agents')` geschrieben.
+
+### 12.2 Nachweise
+
+- `test/b2-sync/g1-0-transaction-gaps.test.ts` prüft jetzt den Soll-Zustand. Für jeden Vorgang werden Geschäftsdaten, Hauptbuch und Changelog gemeinsam geprüft: einmal mit Fehler mitten im Vorgang (nichts bleibt, die Maske sieht das Nein) und einmal im Erfolgsfall. Der Ist-Zustand vor dem Fix ist in `d353a21e` belegt.
+- `test/e2e/release-b-final.e2e.mjs`: echte isolierte App.
+  - Zahlung löschen.
+  - Anzahlung mit Hauptbuchfehler mitten im Vorgang (Test-Trigger).
+  - Anzahlung erfolgreich buchen und wieder löschen.
+  - Kommission löschen.
+  - Datei nach dem Beenden.
+- Ergebnis Abschluss-E2E: 11/0 (Fehlerfall B1 zeigt an der Maske „a ledger posting failed inside this action — the whole action is undone“).
+- Mobile-Smoke: `mobile-multi-image` 47/0 (drei Fotos, genau ein Upload, drei verschiedene Medien, ein Titelbild) und `mobile-item-edit` 74/0 (Bearbeitung, Galerie unverändert).
+- Betroffene Pins: 187 + 13 Dateien. Drei Pins wurden angepasst: zwei statische Verdrahtungs-Pins (r4c-Matrix `anschluss`, r6b OrderList) und list-nav V8. agent-handoff K3 ist mit derselben Wächter-Meldung grün. TS-Gate 0.
+- Hinweis Build: Ein E2E-Build ohne Änderung an `main.rs` kann das Programm stehen lassen (nur `lataif_lib` neu). Für den Abschluss-E2E wurde neu gelinkt; die exe-Zeit wurde geprüft.
+
+### 12.3 Offen (unverändert)
+
+- G1/G2.
+- F-B2-4 (22 Tabellen ohne Fassung).
+- Die D-Liste (52 Aktionen).
+- Historische Recovery-Abweichungen (10.3).
+- Fehlende Mediendateien.
+- Sync-Pause (8.6).
+- Performance.
+- Aus 11.3 nicht im Scope von Release B:
+  - unbestätigte C-Aktionen (Medienpfade, `updateProduct`, `authStore`);
+  - weitere C-Löschwege (Kunde, Schuld, Goldverbindlichkeit, Angebot, Artikel, Agenten-Transfer, Kommissionsrückgabe);
+  - Start- und Migrationswege ohne Changelog;
+  - `recordSales`.
