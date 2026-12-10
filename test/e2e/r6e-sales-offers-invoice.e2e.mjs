@@ -30,6 +30,7 @@
 // dieser Lauf gestartet hat (PID mit Pfadprüfung) oder was am EXAKTEN Test-Pfad läuft. Die installierte
 // Produktions-App wird nie beendet, nie benutzt; E:\LATAIF\Data und die Ports 3001/3443 bleiben tabu.
 // ════════════════════════════════════════════════════════════════════════════
+import { steuerWaehlen } from './_e2e-tax-scheme.mjs';
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
 import { closeTestWindow, killStarted, killTestImage, spawnTracked, startedPids, waitTestImageGone, foreignProcesses } from './_e2e-process.mjs';
 import { execFileSync } from 'node:child_process';
@@ -1086,7 +1087,7 @@ try {
     ok(alleOk(r) === 'OK' && verkauft, `VORBEREITUNG Transfer ${TRF_NR(x)} „sold" (${alleOk(r)})`);
     await warteBis(primary, `document.body.innerText.includes(${S(TRF_NR(x))})`, 20000);
     const r2 = [await inZeile(primary, TRF_NR(x), 'convert')];
-    if (await warteBis(primary, q('[data-transfer-convert-confirm]'), 10000)) r2.push(await klick(primary, '[data-transfer-convert-confirm]')); else r2.push('KEIN-UMWANDLUNGS-DIALOG');
+    if (await warteBis(primary, q('[data-transfer-convert-confirm]'), 10000)) r2.push((await steuerWaehlen(primary, BIZ_DB), await klick(primary, '[data-transfer-convert-confirm]'))); else r2.push('KEIN-UMWANDLUNGS-DIALOG');
     const um = await warteAuf(() => !!zeile('agent_transfers', TRF(x)).invoice_id);
     TRF_INV[x] = zeile('agent_transfers', TRF(x)).invoice_id;
     ok(alleOk(r2) === 'OK' && um, `VORBEREITUNG Transfer ${TRF_NR(x)} in eine Rechnung umgewandelt (${alleOk(r2)}; ${TRF_INV[x]})`);

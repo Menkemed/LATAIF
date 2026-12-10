@@ -191,7 +191,7 @@ const LEGACY_MODULES = [
   await import('../../src/core/bridge/financial-commands.ts');
   const known = registry.knownCommands();
   const reads = known.filter((o) => o.endsWith('.list') || o.endsWith('.get'));
-  ok(known.length === 50 /* v0.8.123: +payments.change_method (über financial-commands) */ && reads.length === 20
+  ok(known.length === 51 /* Correct VAT +1; v0.8.123: +payments.change_method (über financial-commands) */ && reads.length === 20
     && known.includes('bridge.probe') && known.includes('payments.change_method') && known.includes('invoices.correct_final_date'),
     `REGISTRY 1 Probe + 20 Reads + 29 Mutationen (Owner 19.11.2026: + invoices.correct_final_date; v0.8.123: + payments.change_method) (${known.join(', ')})`);
   ok(registry.ALLOWED_MUTATIONS.includes('invoices.create'),

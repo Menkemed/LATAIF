@@ -61,7 +61,7 @@ await import('../../src/core/bridge/customer-commands.ts');
 await import('../../src/core/bridge/product-commands.ts');
 await import('../../src/core/bridge/invoice-lifecycle-commands.ts');
 await import('../../src/core/bridge/return-commands.ts');
-const life = await import('../../src/core/bridge/lifecycle-commands.ts');
+const life = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 const cmdS = await import('../../src/core/bridge/service-commands.ts');
 const fin = await import('../../src/core/bridge/financial-commands.ts');
 const shareCmd = await import('../../src/core/bridge/agent-share-commands.ts');
@@ -77,7 +77,7 @@ const { useAgentStore } = await import('../../src/stores/agentStore.ts');
 const { useCreditNoteStore } = await import('../../src/stores/creditNoteStore.ts');
 const share = await import('../../src/core/agents/agent-share.ts');
 const shareHouse = await import('../../src/core/agents/agent-share-house.ts');
-const house = await import('../../src/core/agents/transfer-house.ts');
+const house = (await import('../_transfer-tax-scheme.ts')).hausMitArtikelSteuer(await import('../../src/core/agents/transfer-house.ts'));
 const rules = await import('../../src/core/agents/transfer-rules.ts');
 const statement = await import('../../src/core/pdf/agent-settlement-statement.ts');
 

@@ -14,6 +14,7 @@
 // Sammelrechnung hinterlässt nichts und ein Wiederholen danach gelingt genau einmal — und dieselbe
 // Handlung an der Maske des Primary hat DIESELBE Wirkung (Transfer, Agent, Kunde, Rechnung, Buchung).
 // ════════════════════════════════════════════════════════════════════════════
+import { steuerWaehlen } from './_e2e-tax-scheme.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
 import { clearTestClientPendingSaves, closeTestWindow, killTestImage, spawnTracked, startedPids, tasklistTestImage } from './_e2e-process.mjs';
@@ -349,7 +350,7 @@ async function umwandeln(c, nr, auto) {
   if (!(await warteBis(c, "document.querySelector('[data-transfer-convert-confirm]')", 15000))) return 'KEINE-MASKE';
   if (auto && await clickText(c, 'Auto-create from agent') !== 'OK') return 'KEIN-AUTO';
   await sleep(250);
-  await click(c, '[data-transfer-convert-confirm]');
+  (await steuerWaehlen(c, BIZ_DB), await click(c, '[data-transfer-convert-confirm]'));
   return 'OK';
 }
 async function sammelMaske(c, nrs) {
@@ -618,10 +619,10 @@ try {
     await waitFor(client, '[data-transfer-convert-confirm]', 15000);
     await clickText(client, 'Auto-create from agent'); await sleep(250);
     await client.ev('window.__killNext = true; return 1;');
-    await click(client, '[data-transfer-convert-confirm]');
+    (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-convert-confirm]'));
     ok(await warteBis(client, "/not clear whether/i.test(document.body.innerText)", 30000), 'VERLOREN-A die Maske meldet den offenen Ausgang');
     ok(await exists(client, '[data-transfer-convert-confirm]'), 'VERLOREN-A …und bleibt offen');
-    await click(client, '[data-transfer-convert-confirm]');
+    (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-convert-confirm]'));
     ok(await aufRechnung(client), 'VERLOREN-A der zweite Versuch derselben Absicht kommt durch');
     const c = (await kommandos(client)).filter((x) => x.op === 'transfers.convert_to_invoice');
     ok(c.length === 2 && c[0].commandId === c[1].commandId && S(c[0].payload) === S(c[1].payload),
@@ -642,9 +643,9 @@ try {
     const m = await sammelMaske(client, ['TRF-2025-09006', 'TRF-2025-09007']);
     ok(m === 'OK', `BATCH zwei verkaufte ausgewaehlt, „Create Combined Invoice", „Auto-create" (${m})`);
     await client.ev('window.__killNext = true; return 1;');
-    await click(client, '[data-transfer-bulk-confirm]');
+    (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-bulk-confirm]'));
     ok(await warteBis(client, "/not clear whether/i.test(document.body.innerText)", 30000), 'BATCH die verlorene Antwort wird als offen gemeldet');
-    await click(client, '[data-transfer-bulk-confirm]');
+    (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-bulk-confirm]'));
     ok(await aufRechnung(client), `BATCH der zweite Versuch landet auf der Rechnung (Hinweis: ${String(await fehlerAnzeige(client)).slice(0, 200) || 'keiner'})`);
     const c = (await kommandos(client)).filter((x) => x.op === 'transfers.convert_many_to_invoice');
     ok(c.length === 2 && c[0].commandId === c[1].commandId && S(c[0].payload) === S(c[1].payload),
@@ -664,7 +665,7 @@ try {
     await geh(primary, '/agents');
     ok(await transferListe(primary), 'BATCH-PARITAET die Transferliste am Primary');
     ok(await sammelMaske(primary, ['TRF-2025-09008', 'TRF-2025-09009']) === 'OK', 'BATCH-PARITAET dieselbe Auswahl am Primary');
-    await click(primary, '[data-transfer-bulk-confirm]');
+    (await steuerWaehlen(primary, BIZ_DB), await click(primary, '[data-transfer-bulk-confirm]'));
     ok(await aufRechnung(primary), 'BATCH-PARITAET der Primary legt sie an');
     await warteAuf(() => !!rechnungVon('r5d-t-b3'));
     const invP = rechnungVon('r5d-t-b3');
@@ -686,7 +687,7 @@ try {
     client = await lade(client, '/agents');
     ok(await transferListe(client), 'FEHLER die Transferliste');
     ok(await sammelMaske(client, ['TRF-2025-09010', 'TRF-2025-09011']) === 'OK', 'FEHLER dieselbe Sammelmaske');
-    await click(client, '[data-transfer-bulk-confirm]');
+    (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-bulk-confirm]'));
     ok(await warteBis(client, "/No answer from the primary|Not saved|r5d e2e injected|failed|error/i.test(document.body.innerText)", 30000),
       `FEHLER der zweite Rechner zeigt, dass es nicht geklappt hat (${String(await fehlerAnzeige(client)).slice(0, 160)})`);
     ok(!/^\/invoices\//.test(String(await client.ev('return location.pathname;'))), 'FEHLER …und springt auf keine Rechnung');
@@ -699,8 +700,8 @@ try {
     client = await lade(client, '/agents');
     ok(await transferListe(client), 'WIEDERHOLT die Transferliste');
     ok(await sammelMaske(client, ['TRF-2025-09010', 'TRF-2025-09011']) === 'OK', 'WIEDERHOLT dieselbe Auswahl noch einmal');
-    await click(client, '[data-transfer-bulk-confirm]');
-    if (await warteBis(client, "/An earlier save of this kind/.test(document.body.innerText)", 8000)) await click(client, '[data-transfer-bulk-confirm]');
+    (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-bulk-confirm]'));
+    if (await warteBis(client, "/An earlier save of this kind/.test(document.body.innerText)", 8000)) (await steuerWaehlen(client, BIZ_DB), await click(client, '[data-transfer-bulk-confirm]'));
     ok(await aufRechnung(client), `WIEDERHOLT jetzt entsteht die Rechnung (${String(await fehlerAnzeige(client)).slice(0, 240)} | ${String(await client.ev("return location.pathname + ' :: ' + [...document.querySelectorAll('[data-testid=\"pending-save-row\"]')].map((e) => e.textContent).join(' ; ').slice(0, 240);"))})`);
     await warteAuf(() => !!rechnungVon('r5d-t-f1'));
     ok(rechnungVon('r5d-t-f1') !== '' && rechnungVon('r5d-t-f2') === rechnungVon('r5d-t-f1')

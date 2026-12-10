@@ -80,7 +80,7 @@ const { useProductionStore } = await import('../../src/stores/productionStore.ts
 const { useAuthStore } = await import('../../src/stores/authStore.ts');
 const cancelReturnHouse = await import('../../src/core/returns/return-cancel-house.ts');
 const { cancelInvoiceInHouse } = await import('../../src/core/invoices/invoice-cancel-house.ts');
-const { convertTransferInHouse, undoTransferConversionInHouse } = await import('../../src/core/agents/transfer-house.ts');
+const { convertTransferInHouse, undoTransferConversionInHouse } = (await import('../_transfer-tax-scheme.ts')).hausMitArtikelSteuer(await import('../../src/core/agents/transfer-house.ts'));
 const { createProductionInHouse } = await import('../../src/core/production/production-house.ts');
 const { STOCK_UNAVAILABLE_MESSAGE } = await import('../../src/core/lots/lot-availability.ts');
 const { classifyLegacyInvoiceLines, LEGACY_STOCK_LINES_MESSAGE } = await import('../../src/core/lots/stock-contract.ts');
@@ -495,7 +495,7 @@ const code = (m: string): string => m.split('|')[0];
   const zaehl = (): string => S([n(DB, 'SELECT COUNT(*) FROM invoices'), n(DB, 'SELECT COUNT(*) FROM agent_settlement_payments'),
     n(DB, 'SELECT COUNT(*) FROM ledger_entries'), s(DB, "SELECT COALESCE(invoice_id, '') FROM agent_transfers WHERE id = 'tr-1'")]);
   const vorAg = zaehl();
-  const mAg = meldung(() => imHaus(() => useAgentStore.getState().convertTransferToInvoice('tr-1', 'cust-1')));
+  const mAg = meldung(() => imHaus(() => useAgentStore.getState().convertTransferToInvoice('tr-1', 'cust-1', { taxScheme: 'VAT_10' })));
   reload();
   ok(code(mAg) === VAT_PERIOD_FILED && zaehl() === vorAg,
     `10 Agent-Convert (eine Transaktion): abgewiesen und ganz zurückgerollt — keine Rechnung, Settle-Zahlungen und Buchungen unverändert (${code(mAg)})`);

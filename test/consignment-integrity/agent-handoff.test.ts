@@ -408,7 +408,8 @@ function storno(weg: Weg, w: Welt, x = nx(), over: Partial<typeof ACTOR> = {}, d
 // Die Prüfungen laufen auch gegen den ALTEN Code (Gegenprobe) und scheitern dort.
 // ════════════════════════════════════════════════════════════════════════════
 const { useAgentStore } = await import('../../src/stores/agentStore.ts');
-const th = await import('../../src/core/agents/transfer-house.ts');
+const th = (await import('../_transfer-tax-scheme.ts')).hausMitArtikelSteuer(await import('../../src/core/agents/transfer-house.ts'));
+const { artikelSteuer } = (await import('../_transfer-tax-scheme.ts'));
 const svc = await import('../../src/core/bridge/service-commands.ts');
 const finc = await import('../../src/core/bridge/financial-commands.ts');
 
@@ -597,7 +598,7 @@ async function altVerkauf(w: Welt, t: string, o: { abrechnen?: boolean; umwandel
   const v = await agentVerkauf('primary', w.db, t);
   const a = o.abrechnen ? await abrechnung('primary', w.db, t) : v;
   let c = '';
-  if (o.umwandeln) { nimm(w.db); useAgentStore.getState().loadTransfers(); c = wirft(() => imHaus(() => useAgentStore.getState().convertTransferToInvoice(t, 'cust-agent'))); }
+  if (o.umwandeln) { nimm(w.db); useAgentStore.getState().loadTransfers(); c = wirft(() => imHaus(() => useAgentStore.getState().convertTransferToInvoice(t, 'cust-agent', { taxScheme: artikelSteuer(t) }))); }
   w.db.run("UPDATE consignments SET status = 'active' WHERE id = ?", [w.cid]);
   nimm(w.db); useAgentStore.getState().loadTransfers();
   return v.ok && a.ok && c === '';
@@ -956,7 +957,7 @@ for (const [stelle, wann] of [
 //   Beide Stellen (Einzel- und Sammelrechnung), am Primary und als Fernbefehl. Spiegel wie in S. Verglichen:
 //   Abrechnungszeilen der Vorgänge, die Vorgänge (Status, Rechnung, gezahlt), die Rechnung (Status, gezahlt,
 //   Summe), ihre Zahlungen (Kennung, Betrag, Weg), Artikel und Lose, Hauptbuch (Zeilen, Salden).
-const lcm = await import('../../src/core/bridge/lifecycle-commands.ts');
+const lcm = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 interface KLage { prim: Db; spiegel: Db; ab: number; ts: string[]; pids: string[]; payIds: string[] }
 /** Eigene Ware, je Artikel ein Agentenvorgang (DERSELBE Agent), verkauft und in Teilen abgerechnet; Spiegel zum Stichpunkt davor. */
 async function zumUmwandeln(pids: string[], zahlungen: number[][]): Promise<KLage> {

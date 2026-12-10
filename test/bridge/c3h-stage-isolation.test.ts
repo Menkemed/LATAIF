@@ -76,7 +76,7 @@ const { useInvoiceStore } = await import('../../src/stores/invoiceStore.ts');
 const { useProductStore } = await import('../../src/stores/productStore.ts');
 const { useCustomerStore } = await import('../../src/stores/customerStore.ts');
 const { useSalesReturnStore } = await import('../../src/stores/salesReturnStore.ts');
-const life = await import('../../src/core/bridge/lifecycle-commands.ts');
+const life = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 const cmdS = await import('../../src/core/bridge/service-commands.ts');
 const { useAgentStore } = await import('../../src/stores/agentStore.ts');
 

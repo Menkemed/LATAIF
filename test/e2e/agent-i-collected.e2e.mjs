@@ -26,6 +26,7 @@
 // Lauf gestartet hat oder was am EXAKTEN Test-Pfad läuft. Ports 3011/9223/9224, Datenordner com.lataif.app.e2e(.client).
 // Die installierte Produktions-App, E:\LATAIF\Data und die Ports 3001/3443 werden nie berührt. Nur künstliche Testdaten.
 // ════════════════════════════════════════════════════════════════════════════
+import { steuerWaehlen } from './_e2e-tax-scheme.mjs';
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
 import { maus, mausText, tippe, waehle } from './_e2e-mouse.mjs';
 import { killStarted, killTestImage, spawnTracked, waitTestImageGone, closeTestWindow, startedPids, clearTestClientPendingSaves } from './_e2e-process.mjs';
@@ -365,7 +366,7 @@ async function rechnungAnlegen(c, nr, endkunde, fotoName) {
     await sleep(300);
   }
   if (fotoName) await foto(c, fotoName);
-  const k = await maus(c, '[data-transfer-convert-confirm]');
+  const k = (await steuerWaehlen(c, BIZ_DB), await maus(c, '[data-transfer-convert-confirm]'));
   return k === 'OK' ? 'OK' : 'CONFIRM:' + k;
 }
 /** Im Panel des Transfers: Pay / Offset mit Betrag per Tastatur. */
@@ -849,7 +850,7 @@ try {
     if (!(await warteBis(primary, "document.querySelector('[data-i-collected-summary]')", 8000))) l.push('KEINE-UEBERSICHT');
     l.push(await maus(primary, '[data-ss-trigger="Search customers…"]')); await sleep(400);
     l.push(await maus(primary, '[data-ss-option="aic-kunde"]')); await sleep(300);
-    l.push(await maus(primary, '[data-transfer-convert-confirm]'));
+    l.push((await steuerWaehlen(primary, BIZ_DB), await maus(primary, '[data-transfer-convert-confirm]')));
     ok(l.every((x) => x === 'OK') && invVor === TAG, `I „Create Invoice" — INVOICE DATE vorbelegt mit dem Verkaufstag (${invVor}) (${l.join(',')})`);
     await dateiBis(() => !!transferVon('aic-p7')?.inv, 45000);
     i1 = transferVon('aic-p7');

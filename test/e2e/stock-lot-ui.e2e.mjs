@@ -2,6 +2,7 @@
 // Run: node test/e2e/stock-lot-ui.e2e.mjs   (aus dem Repo-Verzeichnis)
 // Wiederverwendet: _e2e-preflight (Artefakt-/Scope-Beweis), _e2e-process (nur eigene Prozesse), Klick-Muster aus r5d/r6e/r7a.
 // Produktion (com.lataif.app, E:\LATAIF\Data, 3001/3443) wird weder benutzt noch beendet.
+import { steuerWaehlen } from './_e2e-tax-scheme.mjs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { rmSync, mkdirSync, existsSync, statSync, writeFileSync, readFileSync } from 'node:fs';
@@ -417,7 +418,7 @@ try {
     r = [await inZeile('convert')];
     await warteBis(c, q('[data-transfer-convert-confirm]'), 10000);
     r.push(await clickText(c, 'Auto-create from agent')); await sleep(250);
-    r.push(await klick(c, '[data-transfer-convert-confirm]'));
+    r.push((await steuerWaehlen(c, BIZ_DB), await klick(c, '[data-transfer-convert-confirm]')));
     ok(await warteAuf(() => !!tr().invoice_id), `2d „Create Invoice" → Rechnung ${tr().invoice_id} (${alleOk(r)}; ${await fehlerText(c)})`);
     const convInv = tr().invoice_id;
     const cl = one('SELECT stock_taken FROM invoice_lines WHERE invoice_id = ?', [convInv]);

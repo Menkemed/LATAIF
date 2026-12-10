@@ -75,7 +75,7 @@ const { ALLOWED_MUTATIONS } = await import('../../src/core/bridge/command-regist
 await import('../../src/core/bridge/read-commands.ts');
 await import('../../src/core/bridge/customer-commands.ts');
 const fin = await import('../../src/core/bridge/financial-commands.ts');
-const life = await import('../../src/core/bridge/lifecycle-commands.ts');
+const life = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 const cmd = await import('../../src/core/bridge/service-commands.ts');
 const posting = await import('../../src/core/ledger/posting.ts');
 const { A1_UPGRADE_SQL } = await import('../../src/core/db/a1-upgrade.ts');
@@ -85,7 +85,7 @@ const { useInvoiceStore } = await import('../../src/stores/invoiceStore.ts');
 const { useProductStore } = await import('../../src/stores/productStore.ts');
 const { useCustomerStore } = await import('../../src/stores/customerStore.ts');
 const { useAgentStore } = await import('../../src/stores/agentStore.ts');
-const house = await import('../../src/core/agents/transfer-house.ts');
+const house = (await import('../_transfer-tax-scheme.ts')).hausMitArtikelSteuer(await import('../../src/core/agents/transfer-house.ts'));
 const rules = await import('../../src/core/agents/transfer-rules.ts');
 const { R4C_MATRIX } = await import('../uiparity/_r4c-write-matrix.ts');
 
@@ -282,10 +282,10 @@ async function verkaufterTransfer(db: Db, nth: string, customerId: string, produ
   const nochB = R4C_MATRIX.filter((z) => z.luecke === 'B').map((z) => z.op).sort();
   ok(nochB.every((op) => vorher.includes(op) && !op.startsWith('transfers.')),
     `SCOPE die uebrigen Klasse-B-Zeilen stammen aus dem R5D-Rest (${nochB.join(', ')})`);
-  ok(ALLOWED_MUTATIONS.length === 138, `SCOPE invoices.cancel, die elf aus R6C, die achtundzwanzig aus R6D, die acht aus R6E und die vierzehn aus R6F + eins aus R7A (production.complete) + Posteingang + sechs PARTNER-ITEMS + vier BULK METAL V1 + STOCK CORRECTION (${ALLOWED_MUTATIONS.length})`);
+  ok(ALLOWED_MUTATIONS.length === 139, `SCOPE invoices.cancel, die elf aus R6C, die achtundzwanzig aus R6D, die acht aus R6E und die vierzehn aus R6F + eins aus R7A (production.complete) + Posteingang + sechs PARTNER-ITEMS + vier BULK METAL V1 + STOCK CORRECTION (${ALLOWED_MUTATIONS.length})`);
   const rust = src('src-tauri/src/bridge.rs');
   const rustOps = [...(/pub const REMOTE_OPS: &\[&str\] = &\[([\s\S]*?)\];/.exec(rust)?.[1] ?? '').matchAll(/OP_[A-Z_]+/g)].length;
-  ok(rustOps === 226, `SCOPE die Registry steht bei 214 (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION) (${rustOps})`);
+  ok(rustOps === 227, `SCOPE die Registry steht bei 214 (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION) (${rustOps})`);
   for (const op of ['transfers.update', 'transfers.mark_returned', 'transfers.mark_sold']) {
     const z = R4C_MATRIX.find((x) => x.op === op);
     ok(!!z && z.verdrahtet, `SCOPE Nachbar ${op} bleibt verdrahtet`);
@@ -649,8 +649,9 @@ async function sammelWelt(weg: 'primary' | 'fern', billTo: Record<string, unknow
     ok(p1.code === 'CUSTOMER_NOT_FOUND' && p2.code === 'CUSTOMER_NOT_FOUND', `AUTH …am Primary dieselben Kunden-Regeln (${p1.code} / ${p2.code})`);
   }
   // Was das Haus rechnet oder bestimmt, reist nicht im Rumpf.
+  // Correct VAT (Owner 10.12.2026): die Steuerart reist seither als Wahl der Maske mit — nur ZERO/MARGIN/VAT_10.
   for (const [f, v] of [['grossAmount', 1], ['lines', []], ['status', 'settled'], ['invoiceNumber', 'INV-1'], ['branchId', 'branch-other'],
-    ['firstName', 'Evil'], ['customer', { firstName: 'Evil' }], ['taxScheme', 'ZERO'], ['settlementAmount', 1]] as Array<[string, unknown]>) {
+    ['firstName', 'Evil'], ['customer', { firstName: 'Evil' }], ['taxScheme', 'VAT_20'], ['settlementAmount', 1]] as Array<[string, unknown]>) {
     const r = await fern(() => life.runConvertTransfer(deps(db), identity('99', 'transfers.convert_to_invoice'), { ...rumpf, [f]: v }));
     ok(!r.ok, `AUTH der Rumpf setzt ${f} nicht (${r.code})`);
   }
@@ -941,6 +942,48 @@ const economics = await import('../../src/core/agent/economics.ts');
   try { cmd.parseTransferCreate({ ...rules.transferCreateBody(FORM), transferredAt: '2099-01-01' }); } catch (e) { zR = String((e as Error).message); }
   ok(!zP.ok && zP.code === 'INVALID_DATE' && /cannot be in the future/.test(zR) && zahl(db) === 0, `DATUM Zukunft → abgewiesen, nichts angelegt (${zP.code} / ${zR})`);
   ok(/label="TRANSFER DATE" type="date"/.test(readFileSync(resolvePath(repo, 'src/pages/agents/AgentList.tsx'), 'utf8')), 'DATUM Maske: „Transfer date" ist wählbar');
+}
+
+// ── TAX: Create Invoice verlangt die Steuerart je Zeile — keine Vorauswahl, keine Übernahme vom Artikel ──
+// (Correct VAT, Owner 10.12.2026.) Ohne die Helfer aus test/_transfer-tax-scheme.ts: die rohen Wege.
+{
+  const lifeRoh = await import('../../src/core/bridge/lifecycle-commands.ts');
+  const houseRoh = await import('../../src/core/agents/transfer-house.ts');
+  const db = freshDb();
+  const t1 = await verkaufterTransfer(db, 'T1', 'cust-1', 'p1', 300, 440);
+  const t2 = await verkaufterTransfer(db, 'T2', 'cust-1', 'p2', 250, 330);
+  db.run("UPDATE products SET tax_scheme = 'MARGIN' WHERE id IN ('p1', 'p2')");
+  const vor = S([n(db, 'SELECT COUNT(*) FROM invoices'), buchungen(db), n(db, 'SELECT COUNT(*) FROM agent_transfers WHERE invoice_id IS NOT NULL')]);
+  const nichts = () => S([n(db, 'SELECT COUNT(*) FROM invoices'), buchungen(db), n(db, 'SELECT COUNT(*) FROM agent_transfers WHERE invoice_id IS NOT NULL')]) === vor;
+  // Ohne Wahl: Primary (Haus) und Fernauftrag eines alten PC2 — beide Nein, nichts geschrieben.
+  const p0 = await primary(() => (houseRoh.convertTransferOnPrimary as (...a: unknown[]) => Promise<unknown>)(t1, { customerId: 'cust-2' }));
+  const f0 = await fern(() => lifeRoh.runConvertTransfer(deps(db), identity('T90', 'transfers.convert_to_invoice'),
+    rules.transferConvertBody({ id: t1, revision: trev(db, t1) }, { customerId: 'cust-2' })));
+  ok(p0.code === 'TAX_SCHEME_REQUIRED' && f0.code === 'TAX_SCHEME_REQUIRED' && nichts(),
+    `TAX ohne Steuerart: Primary und PC2 lehnen ab, nichts geschrieben (${p0.code} / ${f0.code})`);
+  // Sammelrechnung mit einer fehlenden Zeile: ganz abgelehnt.
+  const m0 = await fern(() => lifeRoh.runConvertTransfers(deps(db), identity('T91', 'transfers.convert_many_to_invoice'),
+    rules.transferConvertManyBody([t1, t2].map((id) => ({ id, revision: trev(db, id) })), { customerId: 'cust-2' }, { [t1]: 'ZERO' })));
+  const m1 = await primary(() => (houseRoh.convertTransfersOnPrimary as (...a: unknown[]) => Promise<unknown>)([t1, t2], { customerId: 'cust-2' }, { [t2]: 'VAT_10' }));
+  ok(m0.code === 'TAX_SCHEME_REQUIRED' && m1.code === 'TAX_SCHEME_REQUIRED' && nichts(),
+    `TAX Sammelrechnung mit fehlender Zeile: ganz abgelehnt (${m0.code} / ${m1.code})`);
+  ok(rules.transferTaxSchemesIssue([t1, t2], { [t1]: 'ZERO' }) !== null && rules.transferTaxSchemesIssue([t1, t2], { [t1]: 'ZERO', [t2]: 'MARGIN' }) === null,
+    'TAX die Maske sperrt, bis jede Zeile gewählt ist');
+  // Mit Wahl: die GEWÄHLTE Steuerart gilt, nicht die des Artikels (MARGIN).
+  const g = await fern(() => lifeRoh.runConvertTransfers(deps(db), identity('T92', 'transfers.convert_many_to_invoice'),
+    rules.transferConvertManyBody([t1, t2].map((id) => ({ id, revision: trev(db, id) })), { customerId: 'cust-2' }, { [t1]: 'ZERO', [t2]: 'VAT_10' })));
+  const inv = s(db, 'SELECT invoice_id FROM agent_transfers WHERE id = ?', [t1]);
+  const z = [0, 1].map((i) => row(db, 'SELECT tax_scheme, vat_amount, line_total FROM invoice_lines WHERE invoice_id = ? ORDER BY position LIMIT 1 OFFSET ' + i, [inv])).filter((x) => x.tax_scheme);
+  ok(g.ok && z.length === 2 && z[0].tax_scheme === 'ZERO' && Number(z[0].vat_amount) === 0 && z[1].tax_scheme === 'VAT_10'
+    && Math.abs(Number(z[1].vat_amount) - 30) < 0.0005 && Math.abs(Number(z[1].line_total) - 330) < 0.0005,
+  `TAX Sammelrechnung: gewählt ZERO + VAT 10 %, Artikel MARGIN unbeachtet, Brutto bleibt (${S(z)})`);
+  // Einzeln am Primary mit Wahl.
+  const t3 = await verkaufterTransfer(db, 'T3', 'cust-1', 'p3', 300, 550);
+  db.run("UPDATE products SET tax_scheme = 'VAT_10' WHERE id = 'p3'");
+  const e = await primary(() => houseRoh.convertTransferOnPrimary(t3, { customerId: 'cust-2' }, 'MARGIN'));
+  const inv3 = s(db, 'SELECT invoice_id FROM agent_transfers WHERE id = ?', [t3]);
+  ok(e.ok && s(db, 'SELECT tax_scheme FROM invoice_lines WHERE invoice_id = ?', [inv3]) === 'MARGIN',
+    `TAX einzeln am Primary: gewählt MARGIN (Artikel VAT 10 %) (${e.code || 'ok'})`);
 }
 
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — central ui parity r5d transfer parity: ${PASS} passed, ${fails.length} failed`);

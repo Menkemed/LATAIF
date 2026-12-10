@@ -79,7 +79,7 @@ await import('../../src/core/bridge/customer-commands.ts');
 await import('../../src/core/bridge/product-commands.ts');
 await import('../../src/core/bridge/invoice-lifecycle-commands.ts');
 await import('../../src/core/bridge/return-commands.ts');
-const life = await import('../../src/core/bridge/lifecycle-commands.ts');
+const life = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 const cmdC = await import('../../src/core/bridge/commercial-commands.ts');
 const cmdS = await import('../../src/core/bridge/service-commands.ts');
 const { runInvoiceCreate } = await import('../../src/core/bridge/invoice-command.ts');
@@ -810,7 +810,7 @@ async function makeConsignment(d: ReturnType<typeof deps>, nth: string, agreed =
 // ── 10) Der Nachweis, dass nichts Zerstoerendes dabei ist ────────────────
 {
   const list = ALLOWED_MUTATIONS as readonly string[];
-  ok(list.length === 138, `SCOPE genau 127 Mutationen (bis v0.8.94: zuletzt purchases.correct_payment_date) (${list.length})`);
+  ok(list.length === 139, `SCOPE genau 127 Mutationen (bis v0.8.94: zuletzt purchases.correct_payment_date) (${list.length})`);
   for (const op of life.C3H_LIFECYCLE_MUTATIONS) ok(list.includes(op), `SCOPE ${op} ist freigegeben`);
   // Klasse C — namentlich, nicht als Sammelbegriff. Auch nach sechzehn neuen Namen.
   for (const op of fin.C3G_PRIMARY_ONLY) ok(!list.includes(op), `SCOPE ${op} bleibt Primary-only`);
@@ -821,7 +821,7 @@ async function makeConsignment(d: ReturnType<typeof deps>, nth: string, agreed =
   }
   const known = knownCommands();
   const reads = known.filter((o) => o.endsWith('.list') || o.endsWith('.get'));
-  ok(known.length === 68 /* v0.8.123: +payments.change_method (über financial-commands) */ && reads.length === 20,
+  ok(known.length === 69 /* Correct VAT +1; v0.8.123: +payments.change_method (über financial-commands) */ && reads.length === 20,
     `SCOPE 1 Probe + 20 Reads + 40 Mutationen = 61 (${known.length}/${reads.length})`);
   const rust = src('src-tauri/src/bridge.rs');
   for (const op of life.C3H_LIFECYCLE_MUTATIONS) ok(rust.includes(`"${op}"`), `SCOPE Rust kennt ${op} ebenfalls`);

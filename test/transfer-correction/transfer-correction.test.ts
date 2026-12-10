@@ -64,7 +64,7 @@ const { ALLOWED_MUTATIONS } = await import('../../src/core/bridge/command-regist
 await import('../../src/core/bridge/read-commands.ts');
 await import('../../src/core/bridge/customer-commands.ts');
 const fin = await import('../../src/core/bridge/financial-commands.ts');
-const life = await import('../../src/core/bridge/lifecycle-commands.ts');
+const life = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 const cmd = await import('../../src/core/bridge/service-commands.ts');
 const posting = await import('../../src/core/ledger/posting.ts');
 const { A1_UPGRADE_SQL } = await import('../../src/core/db/a1-upgrade.ts');
@@ -74,7 +74,7 @@ const { useInvoiceStore } = await import('../../src/stores/invoiceStore.ts');
 const { useProductStore } = await import('../../src/stores/productStore.ts');
 const { useCustomerStore } = await import('../../src/stores/customerStore.ts');
 const { useAgentStore } = await import('../../src/stores/agentStore.ts');
-const house = await import('../../src/core/agents/transfer-house.ts');
+const house = (await import('../_transfer-tax-scheme.ts')).hausMitArtikelSteuer(await import('../../src/core/agents/transfer-house.ts'));
 const rules = await import('../../src/core/agents/transfer-rules.ts');
 const { R4C_MATRIX } = await import('../uiparity/_r4c-write-matrix.ts');
 
