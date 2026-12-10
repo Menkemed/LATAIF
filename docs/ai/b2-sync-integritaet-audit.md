@@ -1099,7 +1099,24 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
   Ausgangsstand nach v0.8.132.
 - **Offen** unverändert: §13.3 (F-132-1..4), §13.4, G1/G2.
 
-### 13.6 v0.8.133 (vorbereitet, nicht veröffentlicht)
+### 13.6 v0.8.133
 
 - Nur F-132-4 (Mobile-Fotos antippbar, `mobile_page.rs`) und F-132-5 (Anzeigename im Correct-VAT-Fenster). Keine Änderung an
   VAT-Berechnung, Buchhaltung, Upload, Medien oder Sync, kein Schema. Offen unverändert: F-132-1..3, §13.4, G1/G2.
+
+### 13.7 Produktionsabschluss v0.8.133 (10.12.2026)
+
+- **Veröffentlicht:** origin/main FF 7141f773..84c36f80, annotierter Tag `v0.8.133` (a4456a19) → 84c36f80, GitHub Release
+  Public Latest. Setup SHA-256 `016797d6…` (18 076 491 B), Signatur 6C3EE2144C0C6F91 gültig, Endpunkt 200 ohne BOM,
+  öffentliche Dateien byte-gleich mit dem Staging.
+- **Sicherung `2026-12-10_vor-v0.8.133`:** App geschlossen, E: und F: je 2629 Dateien, Manifest gleich, geprüft, Datenbanken ok.
+- **Installation:** nur das öffentliche Setup, `/S /UPDATE`, ExitCode 0, App 0.8.133, Datenbanken danach = Sicherung.
+- **Erststart** durch den Owner, lesender Vergleich `nach-install-0133` 24/0: Datenbanken heil, kein neues Schema, keine
+  fachliche Zeile neu/weg, Hauptbuch gleich und ausgeglichen, Medien gleich, kein Wartungslauf, Ausgangskorb leer, Cursor
+  7955 = Server-Ende.
+- **Oberfläche** mit dem Owner: Mobile-Fotogalerie (Antippen zeigt das Bild groß) und Correct-VAT-Anzeige ok, ohne Speichern.
+- **Sicherung `2026-12-10_nach-v0.8.133`:** E: und F: je 2629 Dateien, Manifest gleich, geprüft. Ausgangsstand nach v0.8.133.
+- **PC2** bleibt aus, muss vor dem nächsten Einsatz auf 0.8.133.
+- **Ab jetzt (Owner):** kleine Korrekturen lokal sammeln; Versionserhöhung und Release-Build nur mit ausdrücklicher
+  Freigabe, ein separates Release nur bei kritischen Fehlern.
+- **Offen** unverändert: F-132-1..3, §13.4, G1/G2.
