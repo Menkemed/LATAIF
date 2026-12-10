@@ -641,7 +641,7 @@ Mögliche Erweiterung „Sync pausieren / fortsetzen“:
 | 3 historische Ausgabenzahlungen nur im Server-Log (Ausgabe getrackt gelöscht, Zahlungen nicht; vor v0.8.118) | Ursache behoben, Altlast im Log | Ein Neuaufbau aus dem Log würde sie verwaist zurückbringen. Owner-Entscheidung, ob Lösch-Einträge nachgetragen werden; nur als Wartungsweg und nicht in I1 |
 | F-B2-4 (22 aktualisierbare Tabellen ohne Fassung) | offen, von I1 nicht berührt | Fassungen sind kein Teil von I1; die Kennung ersetzt keine Fassung |
 | F-B2-5 (Schreibvorgang ohne Changelog-Eintrag ungeschützt; 8.4: Vorlagen, Agenten-Zähler, Trigger-Fassungen) | offen, von I1 nicht berührt | Laufzeit-Inventar; Wartung darf Zeilen mit Kennung nie löschen (7.2 Punkt 5) |
-| Laufzeit-Inventar der ~95 Store-Aktionen ohne eigene Klammer | offen, **Voraussetzung für G1** | eigener Schritt vor G1 |
+| Laufzeit-Inventar der ~95 Store-Aktionen ohne eigene Klammer | **erledigt in §11 (G1.0)** | Voraussetzungen 11.5 vor G1 |
 | Sichere Sync-Pause/-Fortsetzung (8.6) | dokumentiert, nicht umgesetzt | eigene Erweiterung; „Trennen“ nicht für Primary-only-Betrieb verwenden (F-B2-7) |
 
 ## 10. B2-I2: Pull mit Kennung, Eigenecho nach Kennung (umgesetzt, Basis `8eac8270`)
@@ -725,3 +725,200 @@ Historische Einträge laufen aus: Jeder neue Eintrag trägt seit I1 eine Kennung
 - Die historischen Restlücken aus 10.3.
 - F-B2-3: Fremde Einträge werden weiterhin wie bisher angewendet.
 - G1/G2.
+
+## 11. B2-G1.0: Transaktions- und Changelog-Inventar (Audit, Basis `8ff0eec4`)
+
+Kein Produktivcode geändert. Werkzeuge:
+
+- `test/b2-sync/g1-0-inventory.mjs`: Aufrufgraph über die TypeScript-Compiler-API (`tsconfig.app.json`, 17 092 Funktionsknoten, 34 564 Kanten).
+- `docs/ai/b2-g1-0-inventar.md`: vollständige generierte Tabelle mit allen 181 Store-Aktionen, 68 Nicht-Store-Schreibern und 41 lokalen Changelog-Lücken.
+- `test/b2-sync/g1-0-transaction-gaps.test.ts`: Verhaltensbelege. Ergebnis 11/0; 10 Befunde mit echtem Fehler mitten im Vorgang.
+
+### 11.1 Methode und Grenzen
+
+**Wurzeln** sind Funktionen ohne Aufrufer:
+
+- Maskenhandler;
+- `useEffect`;
+- Ereignis-Handler;
+- Startwege.
+
+Nicht als Wurzel zählen:
+
+- Store-Aktionen ohne Aufrufer (sie sind Klasse D);
+- die Entwicklerseite `/admin/repair-flow-test`;
+- Funktionen, die in `registerCommand` stehen.
+
+Alle 139 Mutationsbefehle laufen durch die Mutationsmaschine (`begin → handler → commit`). Sie sind deshalb **A**, für PC2, Handy und Hausbefehle.
+
+**Klammern** werden auf zwei Wegen erkannt:
+
+- Eine Funktion ruft `beginLedgerTransaction` oder `BEGIN` auf.
+- Eine Funktion ist ein Wrapper, der seinen Funktionsparameter innerhalb einer eigenen Transaktion aufruft. Die Erkennung läuft als Fixpunkt. Erfasst werden:
+  - `runOnPrimary`;
+  - `atomar`;
+  - `amPrimary` in den Häusern für Agenten, Reparaturen und Agentenanteile;
+  - `inOneTransaction`;
+  - `offerAction`;
+  - `mitBuchungswache`.
+
+**Unterbäume:** Ein Unterbaum, der selbst eine Klammer öffnet, gilt für sich als atomar. Schreibvorgänge zählen nur für Sync-Tabellen und Nummernfolgen.
+
+**Grenzen der Analyse:**
+
+- Adapter-Dispatch wird nicht aufgelöst. Beispiel: `adapter.write` in `payment-method-change.ts`. Manuell geprüft: Dieser Weg läuft über `changePaymentMethodOnPrimary → runOnPrimary` und ist **A**.
+- Dynamische Importe werden nicht aufgelöst.
+- E ist eine lokale Prüfung über eine Ebene. Tabellenargumente, die als Variable übergeben werden, unterdrücken E.
+
+**Wichtigste Feststellung zur Primary-Maske:** `useSharedWrites().ok(op, { local })` ruft am Primary `local()` **ohne** Transaktion auf (`shared-write.ts` `runSharedWrite`). Nur wenn `local` selbst ein `…OnPrimary` ist, ist der Weg geklammert. Wo `local` eine Store-Aktion direkt ruft, läuft der Vorgang am Primary ungeklammert. Derselbe Vorgang über den Fernbefehl ist dagegen geklammert.
+
+### 11.2 Zählung
+
+Untersucht wurden:
+
+- 181 schreibende Store-Aktionen;
+- 139 Mutationsbefehle (alle A);
+- 68 Nicht-Store-Schreiber, die ohne Klammer erreichbar sind;
+- 41 lokale Changelog-Lücken.
+
+Für die 181 Store-Aktionen gilt nach manueller Korrektur folgende Zählung. Jede Aktion steht in genau einer Klasse.
+
+| Klasse | Analyse | nach manueller Prüfung | Bedeutung |
+|---|---|---|---|
+| A | 79 | 80 | `createProduct` beim Umwandeln eines Auftrags liegt in der Klammer des Aufrufers |
+| B | 16 | 17 | `allocateSkuOnCreate`: eine Nummernvergabe; eine Lücke kostet höchstens eine Nummer |
+| C | 29 | 26 | davon 4 per Verhaltenstest belegt, 14 durch Code und Maske belegt, 8 unbestätigt (siehe 11.3) |
+| D | 52 | 52 | im statischen Graph ohne Aufrufer; nicht als tot bewiesen, nicht gelöscht |
+| E | 5 | 6 | `deleteTemplate` von C nach E verschoben, weil die Changelog-Lücke der schwerere Befund ist |
+
+Die rund 95 Aktionen aus G0 (§8.3) sind die Teilmenge ohne eigene Klammer. Die meisten davon sind A, B oder D. Nur 26 sind C und 6 sind E.
+
+### 11.3 Bestätigte Lücken
+
+**Durch Verhaltenstest belegt** (`g1-0-transaction-gaps.test.ts`; ein Fehler wird mitten im Vorgang ausgelöst):
+
+| # | Vorgang (Maske → Aktion) | Ohne Klammer | In Klammer |
+|---|---|---|---|
+| C1 | Rechnung: Zahlung löschen (`InvoiceDetail` → `invoiceStore.deletePayment`) | Die Zahlung ist gelöscht, aber der Storno im Hauptbuch ist gescheitert. Die Kasse bleibt stehen. Die Maske bekommt **keinen Fehler** (`safePost`), und der Teilstand steht bereits im Changelog. | **Auch hier ein Commit mit Teilstand**, siehe Hinweis unten. |
+| C2 | Auftrag: Anzahlung (`OrderList` → `orderPaymentStore.addPayment`) | Die Anzahlung ist gespeichert und als erfolgreich gemeldet, aber ohne Hauptbuch. | Commit mit demselben Teilstand. |
+| C3 | Kommission löschen (`ConsignmentDetail` → `deleteConsignment`) | Ein Fehler wird gemeldet, aber der Artikel steht bereits auf `in_stock`, während die Kommission weiter aktiv ist. Der Artikel ist damit doppelt verkaufbar. Der Teilstand steht im Changelog. | Rollback, sauber. |
+| C4 | Ausgabenvorlage löschen, Fehler im 2. Schritt | Die Vorlage ist weg, aber die Ausgaben verweisen noch auf sie. | — |
+| E1 | Ausgabenvorlage löschen, normaler Lauf | Die Ausgaben ändern sich ohne Changelog (Prod §8.4: 10 Ausgaben). | — |
+| E2 | `getOrCreateOwnShopCustomerId` | Der Systemkunde „Own Shop“ entsteht ohne Changelog. Auf PC2, auf dem Server und nach einem Neuaufbau fehlt der Kunde, auf den Reparaturen zeigen. | — |
+
+Hinweis zu C1/C2 in Klammer: sql.js bricht eine Transaktion bei einem gescheiterten Befehl nicht ab, und `safePost` verschluckt den Fehler. **Eine Klammer allein heilt diese Fälle deshalb nicht.** G1 muss Fehler innerhalb einer Transaktion weiterreichen.
+
+**Durch Code und Maske belegt (C):** Diese Aktionen rufen die Store-Aktion direkt oder über `w.ok({ local })` auf, ohne `…OnPrimary`, und schreiben in mehrere Sync-Tabellen:
+
+- `invoiceStore.deleteInvoice` (25 Schreibvorgänge);
+- `orderPaymentStore.deletePayment`;
+- `salesReturnStore.recordRefundPayment` und das darin liegende `approveReturn` (`InvoiceDetail:525`);
+- `creditNoteStore.createCreditNote` und `creditNoteStore.deleteCreditNote`;
+- `agentStore.markTransferSold` und `agentStore.markTransferReturned` (`TransferTable`);
+- `consignmentStore.markReturned`;
+- `customerStore.deleteCustomer`;
+- `debtStore.deleteDebt`;
+- `goldStore.deleteGoldPayable`;
+- `offerStore.deleteOffer`;
+- `productStore.deleteProduct` und `productStore.deleteProducts`;
+- `repairStore.deleteRepair` (8 Tabellen, darunter `stock_lots`, `gold_payables` und `expenses`).
+
+**Unbestätigt (C, nicht belegt):**
+
+- `productStore.createProductWithMedia`, `editProductWithMedia`, `editProductTextDurably` und `onFullSuccess`: ein Medienpfad, der bewusst zweistufig ist, mit Kompensation über `rollbackProductRow` (B1-Vertrag). G1 braucht hier eine Gruppe nur um den DB-Teil.
+- `productStore.updateProduct`: Die Kante von `SyncDuplicateGuard` aus ist nicht geklärt; das Zusammenführen selbst läuft über `mergeIntoExistingOnPrimary` und ist A.
+- `authStore.initialize` und `authStore.login`: Sie lösen die Medienwiederherstellung nach dem Anmelden aus. Das ist ein Wartungsweg, kein fachlicher Vorgang.
+
+**E, aus Transaktionen heraus aber ohne Changelog:**
+
+- `repairStore.createCombinedRepairInvoice` → `getOrCreateRepairServiceProductId` (`products`, `categories`);
+- `consignmentStore.recordSales` (`products`; `UPDATE` an Zeile 731, Prüfung offen);
+- `insertProductRow` und `rollbackProductRow` (wahrscheinlich nachgetrackt in `onFullSuccess`; unbestätigt).
+
+**Nicht-Store-Wege ohne Changelog (Wartung und Start), lokal als Lücke erkannt:**
+
+- `runMigrations`;
+- `migrateCategoriesToV2` und `migrateCategoriesToV3`;
+- `backfillStockLots`;
+- `reconcileProductQuantities`;
+- `backfillConsumedProducts`;
+- `backfillInvoiceNumberFinalized`;
+- `classifyLegacyInvoiceLines`;
+- `syncAllProductQuantities`;
+- `cleanupOrphanedConsignmentReturnCN`;
+- `updateDaysInStock`;
+- der Zähler `agents.total_sales` (Ereignis `agent_transfer.sold`).
+
+### 11.4 Betroffene Prozesse, Risiko, Priorität
+
+| Prio | Bereich | Risiko |
+|---|---|---|
+| P1 | Zahlungen löschen (Rechnung, Auftrag), Anzahlung, Erstattung auszahlen, Retoure genehmigen, Gutschrift anlegen/löschen | Geld wird im Beleg, aber nicht im Hauptbuch geändert, und die Maske meldet Erfolg. Das ist ein Kassen- oder Bankfehler. |
+| P1 | Rechnung löschen, Reparatur löschen | Teilweises Entfernen über Bestand, Lots, Gold und Ausgaben |
+| P2 | Kommission löschen/zurückgeben, Agenten-Transfer verkauft/zurück | Doppelter Bestand bzw. falscher Status |
+| P2 | Kunde, Schuld, Goldverbindlichkeit, Angebot, Artikel löschen | Verwaiste oder hängende Verweise |
+| P2 | E1/E2, Systemartikel und Systemkunde | Andere Rechner und ein Neuaufbau sehen einen anderen Stand |
+| P3 | Start, Migrationen, Wartung | Lokal korrigierte Zeilen reisen nicht mit |
+
+### 11.5 Voraussetzungen vor G1
+
+1. **`safePost` / `safeStep` innerhalb einer Transaktion:** Ein Fehler muss die äußere Transaktion zum Rollback führen. Er darf nicht verschluckt werden. Außerhalb einer Transaktion bleibt das Verhalten wie heute, bis jeder Aufrufer geklammert ist.
+2. **Maskenanschluss:** Jede `w.ok({ local })`-Stelle mit einer direkten Store-Aktion bekommt ein `…OnPrimary` über `runOnPrimary`. Dieselbe Hausfunktion nutzt dann auch der Fernbefehl. Das ist der Weg aus 11.3, zuerst P1.
+3. **E-Lücken schließen**, bevor G1 Gruppen bildet, sonst entstehen unvollständige Gruppen:
+   - `deleteTemplate`: `trackUpdate` je Ausgabe;
+   - Systemkunde und Systemartikel: `trackInsert`;
+   - `agents.total_sales`.
+4. **Wartung und Migration:** Pro Weg wird entschieden, ob er lokal bleibt und deshalb nicht in den Changelog gehört, oder ob er als vollständige Wartungsgruppe gemeldet wird. Wartung löscht nie Zeilen mit Kennung (§7.2 Punkt 5).
+5. **D-Liste:** Für jede Aktion bestätigen, dass sie tot ist (auch keine Aufrufer über Tests oder dynamische Importe). Erst danach entfernen, in einem eigenen Schritt.
+
+### 11.6 G1-Vertrag
+
+- **Eine Gruppe pro äußerster Transaktion.** Die äußerste `beginLedgerTransaction` öffnet die Gruppe. Verschachtelte Transaktionen, auch über `atomar` oder `runOnPrimary` in einer Klammer, schreiben in dieselbe Gruppe.
+- **Einzeländerungen** ohne Klammer bekommen eine eigene, vollständige Gruppe der Größe 1. Ziel nach 11.5 ist, dass es sie nicht mehr gibt.
+- **Atomare Speicherung:** Änderung, Changelog-Zeile (mit `group_id`, Position und `change_id` aus I1) und Abschlussmarke der Gruppe werden in derselben SQL-Transaktion geschrieben. Ein Rollback hinterlässt keine Teilgruppe und keine offene Marke.
+- **Keine Gruppenbildung nach zeitlicher Nähe.** Historische Zeilen werden nicht nachträglich gruppiert; sie bleiben Einzelgruppen nach dem I2-Vertrag.
+- **Wartungs- und Wiederherstellungswege** bekommen eine eigene Art von Gruppe (`kind = maintenance`).
+- **G0, I1 und I2 bleiben gültig:**
+  - Kennung und Echo werden pro Zeile behandelt;
+  - der Cursor bleibt gleich;
+  - eine Gruppe wird erst nach ihrer Abschlussmarke gesendet.
+- **Große Gruppen** tragen eine Anzahl und eine Prüfsumme. Damit kann G2 sie in mehreren Teilen übertragen, und der Empfänger wendet sie erst an, wenn alle Teile da sind.
+
+### 11.7 Umsetzungsplan
+
+**G1 (Primary, lokal):**
+
+1. Schema:
+   - `sync_changelog` bekommt `group_id` und `group_seq`;
+   - neue Tabelle `sync_groups (id, kind, opened_at, closed_at, size, checksum)`;
+   - Altzeilen bleiben `NULL` und gelten als Einzelgruppe.
+2. In `posting.ts`, Tiefe 0→1: Gruppe öffnen. Tiefe 1→0 beim Commit: Gruppe schließen (Größe, Prüfsumme). Beim Rollback verschwindet die Gruppe mit der SQL-Transaktion.
+3. `trackChange` und die anderen Track-Funktionen lesen die offene Gruppe. Ohne offene Gruppe entsteht eine Einzelgruppe.
+4. Die Voraussetzungen aus 11.5 Punkt 1–3 umsetzen, nach Priorität aus 11.4, jeweils mit Verhaltenstest. Die Tests in `g1-0-transaction-gaps.test.ts` drehen sich dabei auf den SOLL-Zustand.
+5. Push sendet nur geschlossene Gruppen.
+
+**Abnahme G1:**
+
+- Für jede C-Aktion aus 11.3 ein Rollback-Test ohne Rest.
+- Ein Gruppen-Test für verschachtelte Klammern.
+- I1/I2-Suite grün.
+- Zwei-App-E2E.
+
+**G2 (Server und Empfänger):**
+
+1. Der Server nimmt eine Gruppe ganz oder gar nicht an, mit Größe und Prüfsumme sowie Teilübertragung.
+2. Pull liefert Gruppen zusammenhängend.
+3. Der Empfänger wendet eine Gruppe in einer Transaktion an. Eine unvollständige Gruppe wartet.
+4. Der I2-Cursor geht nur über abgeschlossene Gruppen weiter.
+
+**Abnahme G2:**
+
+- Abbruch mitten in einer Gruppe, auf beiden Seiten.
+- Neuaufbau aus dem Server-Log.
+
+### 11.8 Offen (unverändert)
+
+- Alle Punkte aus 9.4. Davon gelten die Ausgabenvorlage und F-B2-5 jetzt als belegt (E1).
+- 10.3 und 10.5.
+- F-B2-3.
+- Das Laufzeit-Inventar ist mit diesem Schritt **erledigt**. Es bleibt ein Werkzeug für den Abgleich vor G1.
