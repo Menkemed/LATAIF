@@ -224,6 +224,11 @@ export async function pushChanges(): Promise<number> {
   const url = localStorage.getItem(STORAGE_KEY_URL);
   const token = localStorage.getItem(STORAGE_KEY_TOKEN);
   if (!url || !token) return 0;
+  // B2.2 G0 (F-B2-6) — nur festgeschriebene Änderungen verlassen das Haus. sql.js hat EINE Verbindung: die Zeilen einer
+  // offenen Transaktion sind hier sichtbar und könnten nach einem Rollback auf dem Server als Phantom stehen bleiben.
+  // Der Lauf steht in der exklusiven Spur (`runExclusive`), dieselbe Spur hält jede Transaktion über einen Wartepunkt —
+  // diese Prüfung ist die zweite Linie, wie beim Anwenden des Pulls.
+  if (isTransactionActive()) throw new Error('[Sync] push darf nicht in einer aktiven Transaktion laufen');
 
   const unsynced = query(
     `SELECT id, table_name, record_id, action, data FROM sync_changelog WHERE synced = 0 ORDER BY id ASC LIMIT 100`

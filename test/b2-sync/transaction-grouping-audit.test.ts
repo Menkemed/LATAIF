@@ -230,7 +230,7 @@ async function miss(vorgang: string, f: () => Promise<unknown> | unknown): Promi
     { consignorId: 'cust-2', product: { brand: 'Patek', name: 'Nautilus', categoryId: 'cat-w' }, agreedPrice: 1000, payout: { model: 'percent', commissionRate: 20 } }));
   const cid = (con as { value: { consignmentId: string } }).value.consignmentId;
   useConsignmentStore.getState().loadConsignments();
-  await miss('Kommission verkaufen (Store markSold, Primary-Maske)', () => useConsignmentStore.getState().markSold(cid, 1200, undefined, 'cash'));
+  await miss('Kommission verkaufen (Store markSold, Altweg ohne UI)', () => useConsignmentStore.getState().markSold(cid, 1200, undefined, 'cash'));
   await miss('Kommission auszahlen (consignments.record_payout)', () => fin.runRecordPayout(d, identity('consignments.record_payout'),
     { consignmentId: cid, amount: 100, method: 'cash', expectedRevision: n(db, 'SELECT revision FROM consignments WHERE id = ?', [cid]) }));
   const inv2 = await runInvoiceCreate(d, identity('invoices.create'), { customerId: 'cust-1', lines: [{ productId: 'p1', quantity: 1, unitPrice: 150 }] });
@@ -275,7 +275,7 @@ async function miss(vorgang: string, f: () => Promise<unknown> | unknown): Promi
   ok(/if \(!isSyncConfigured\(\)\) return;/.test(SVC.slice(SVC.indexOf('export function trackChange'))) && /sync\.clearSyncConfig\(\);\s*sync\.stopAutoSync\(\);/.test(src('src/pages/settings/SettingsPage.tsx')),
     'IST BEFUND „Trennen" löscht die Sync-Konfiguration — danach schreibt trackChange KEINE Changelog-Einträge mehr (Lücke beim Wiederanschluss)');
   const push = SVC.slice(SVC.indexOf('export async function pushChanges'), SVC.indexOf('// ── Pull'));
-  ok(!/isTransactionActive/.test(push), 'IST VERDACHT der Push prüft keine offene Transaktion — er könnte Changelog-Zeilen einer offenen, nicht exklusiven lokalen Transaktion lesen (zu reproduzieren)');
+  ok(/if \(isTransactionActive\(\)\) throw new Error\('\[Sync\] push darf nicht in einer aktiven Transaktion laufen'\);/.test(push), 'G0 der Push weist eine offene Transaktion ab (F-B2-6, zweite Linie neben der exklusiven Spur)');
 }
 
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B2.2 Vorgangsgruppen-Audit: ${PASS} passed, ${fails.length} failed`);

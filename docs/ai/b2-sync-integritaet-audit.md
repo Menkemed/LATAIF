@@ -360,7 +360,7 @@ Nachweise:
 | Rückgabe anlegen | 7 | 1 | 0 |
 | Rückgabe erstatten | 14 | 1 | 0 |
 | Kommission anlegen | 3 | 1 | 0 |
-| **Kommission verkaufen (Store `markSold`, Primary-Maske)** | **2** | **0** | **2** |
+| **Kommission verkaufen (Store `markSold`, Altweg ohne UI-Aufrufer; Korrektur G0)** | **2** | **0** | **2** (seit G0: 2 / 1 / 0) |
 | Auszahlung | 3 | 1 | 0 |
 | Zahlungsstorno | 4 | 1 | 0 |
 
@@ -434,7 +434,7 @@ Lauf: `node scripts/maint/b2-prod-integritaet-audit.mjs <kopie>/lataif.db <kopie
 - 1 Agent `total_sales`.
 - 1 Artikel `attributes`.
 
-Die Schreibwege dazu sind **Verdacht** und noch nicht zugeordnet (Schritt 5 des Audits).
+**Korrektur G0 (8.3):** Es sind **17** Datensätze, nicht 15 (Zählfehler im Bericht; die Liste war vollständig). Die Schreibwege sind in 8.3 zugeordnet; „5 ungetrackte Änderungen“ am Auftrag ist falsch, es sind Fassungserhöhungen durch Kind-Trigger.
 
 **Nicht rekonstruierbar:**
 - Rücksetzungen in Tabellen ohne Fassung (products, payments, Zeilen).
@@ -463,5 +463,125 @@ Die Schreibwege dazu sind **Verdacht** und noch nicht zugeordnet (Schritt 5 des 
 
 ### 7.9 Neu entdeckt
 
-- **F-B2-6 (Verdacht, zu reproduzieren):** `pushChanges` prüft keine offene Transaktion. Hält ein nicht exklusiver lokaler Weg eine Transaktion über einen Wartepunkt offen, könnte ein Lauf deren noch nicht festgeschriebene Changelog-Zeilen schieben. Kommt danach ein Rollback, hätte der Server einen Phantom-Eintrag. Indiz: `productStore` löscht bei gescheitertem Speichern bereits geschriebene Changelog-Zeilen, sie waren also über einen Wartepunkt sichtbar. Gegenmaßnahme: Gruppenabschluss (G1).
+- **F-B2-6 (in G0 geprüft, s. 8.2 — auf dem Produktionsweg widerlegt, zweite Linie ergänzt):** `pushChanges` prüft keine offene Transaktion. Hält ein nicht exklusiver lokaler Weg eine Transaktion über einen Wartepunkt offen, könnte ein Lauf deren noch nicht festgeschriebene Changelog-Zeilen schieben. Kommt danach ein Rollback, hätte der Server einen Phantom-Eintrag. Indiz: `productStore` löscht bei gescheitertem Speichern bereits geschriebene Changelog-Zeilen, sie waren also über einen Wartepunkt sichtbar. Gegenmaßnahme: Gruppenabschluss (G1).
 - **F-B2-7 (bestätigt am Code):** „Trennen“ beendet das Tracking (7.8).
+
+## 8. B2.2 Freigabe und G0: Transaktionsgrundlage
+
+Basis `598d2be1`.
+- Architektur 7.2/7.3 grundsätzlich freigegeben (Owner 10.12.).
+- I1, I2, G1 und G2 sind **nicht** umgesetzt.
+- Kein Finding außer den hier genannten ist behoben.
+- Nachweis: `test/b2-sync/g0-transaction-foundation.test.ts` (34/0). Negativkontrolle mit dem alten Code `G0_NEG=1`: 5 von 8 Schutzprüfungen rot.
+
+### 8.1 Single-Writer bestätigt (alle erreichbaren Schreibwege, Code-Pins SW)
+
+- **Einziger Schreibweg:** Der einzige produktive `INSERT INTO sync_changelog` im Server liegt in `apply_legacy_push_batch` (routes.rs). Alle anderen Fundstellen stehen in `#[cfg(test)]`-Modulen; `transfer_e2e.rs` ist `#![cfg(test)]`.
+- **Einziger Aufrufer:** `apply_legacy_push_batch` wird produktiv nur von `sync_push` aufgerufen, Route `/sync/push`, einmal registriert.
+- **Erste Prüfung:** `sync_push` prüft zuerst `legacy_sync_caller_is_self`.
+- **Wer „self-desktop“ ist:** Der Absender `self-desktop` wird nur angenommen, wenn das Token **byte-gleich** mit dem Token ist, das der Server-Prozess selbst hält (`auth.rs` `is_self_token`, `reauthorize.rs`). Anmelde-, PC2- und Handy-Tokens tragen echte Benutzer-IDs und bekommen 403.
+- **Ergebnis:** Der Server-Log hat genau einen Schreiber, den Sync-Lauf des Primary. Pull und Lesewege (SKU-Fallback) schreiben nicht.
+
+### 8.2 F-B2-6: Push liest nicht festgeschriebene Zeilen
+
+**Befund:**
+- **Die Push-Funktion selbst** (`pushChanges`) las bisher alle `synced = 0`-Zeilen der einen sql.js-Verbindung, auch die einer offenen Transaktion. Beleg F6c: Mit dem alten Code schiebt ein direkter Push mitten in einer offenen `runOnPrimary`-Transaktion 6 Einträge. Nach dem Rollback stehen sie als Phantom auf dem Server.
+- **Auf dem Produktionsweg** passiert das nicht, also **widerlegt**:
+  - Der Lauf (`syncNow`) steht in der exklusiven Spur (`runExclusive`).
+  - Jede Transaktion über einen Wartepunkt liegt ebenfalls in der Spur. Das sind `runOnPrimary`, `amPrimary` (Reparatur), `createConsignmentOnPrimary`, `officeAction` (beide Aufrufer), Fernaufträge (`runRemoteCommand`) und die Artikelanlage mit Fotos (Zwischenstand über Wartepunkte, Rücknahme per Hand, `runExclusiveUnless`).
+  - Synchrone Transaktionen ohne Wartepunkt können vom Zeitgeber nicht unterbrochen werden (ein Thread).
+  - Belege: F6a (Rollback) und F6b (Commit) zeigen, dass der Lauf wartet und danach nur Festgeschriebenes schiebt; F6d zeigt, dass ein Absturz im Wartepunkt nichts auf dem Server zurücklässt. Alle drei sind auch mit altem Code grün.
+- **Spur-Vertrag (Pin):** Ein Quelltext-Scan meldet jede Transaktion mit `await` zwischen Beginn und Ende. Erlaubt sind nur die vier bekannten Klammern; eine neue schlägt den Test rot.
+
+**G0-Änderung (zweite Linie, keine neue Transaktionsarchitektur):**
+- `pushChanges` wirft bei offener Transaktion den benannten Fehler `[Sync] push darf nicht in einer aktiven Transaktion laufen`. Das ist symmetrisch zur bestehenden Pull-Prüfung.
+- Der Lauf endet damit sichtbar mit Fehlerstatus, der nächste Lauf schiebt normal.
+- Die Spur schließt diesen Fall heute aus; die Prüfung fängt einen künftigen Weg am Zeitgeber vorbei ab.
+
+**Abgrenzung (nicht G0):**
+- Der Push schiebt auch Festgeschriebenes, das noch nicht auf der Platte steht; das Speichern läuft verzögert.
+- Stürzt der Primary danach ab, hat der Server Einträge, die der Primary-Datei fehlen. Der Pull wendet sie als unbekannt an (Recovery-Vertrag), die Daten kommen also zurück.
+- Mit I1/I2 wird dieser Fall per Kennung eindeutig.
+- Kein Datenverlust, kein Phantom; dokumentiert, nicht geändert.
+
+### 8.3 markSold (G0-Änderung)
+
+- **Aufrufer:** `useConsignmentStore.markSold` hat **keinen** produktiven Aufrufer mehr: keine Maske, kein Befehl. Der Primary verkauft über `recordSales` in `runOnPrimary`, PC2 und Handy über Befehle. Die Bezeichnung „Primary-Maske“ in 7.3 war falsch. Der Weg bleibt als Altweg; Tests und die Altweg-Regeln bei Rückgabe, Auszahlung und Verbindlichkeiten beziehen sich auf ihn.
+- **Änderung:** Kommission und Artikel samt Changelog laufen jetzt in **einer** `atomar`-Klammer. Das ist die bestehende Ledger-Transaktion; innerhalb einer offenen Klammer ist sie ein Teil von ihr. Bei einem Fehler wird die Liste neu gelesen. Werte, Ereignis `consignment.sold` und Speichern bleiben unverändert.
+- **Belege:**
+  - M1: 2 Einträge in genau einer Transaktion; Kommission 240 / Auszahlung 960 wie bisher; die Teilauszahlung danach (`consignments.record_payout`, mit Fassung) funktioniert.
+  - M2: Ein Fehler am Artikel lässt die Kommission nicht „sold“ zurück und keinen Changelog-Eintrag stehen. Mit altem Code rot.
+  - M3: Innerhalb einer äußeren Klammer nimmt deren Rollback alles zurück.
+- **Nachbartests grün:** consignment-integrity 96/0, agent-handoff 95/0, payout-model-edit 110/0, financial-actions 196/0, client-financial-ui 23/0, commercial-revision-coverage 81/0, f9 51/0, r5f 176/0, self-echo 36/0, sync-integrity-audit 28/0, transaction-grouping-audit 12/0, r5b 13/0, r6f 233/0, purchase-inbox 71/0, upload-queue 51/0.
+
+**G0-Rest, offen und nicht vermischt:**
+- Ein statischer Scan der Stores findet etwa 95 Store-Aktionen ohne eigene Klammer, die Changelog schreiben.
+- Die meisten laufen zur Laufzeit innerhalb eines Hausbefehls oder von `runOnPrimary` und damit in einer Transaktion.
+- Welche davon die Primary-Maske **direkt** mehrzeilig ohne Klammer aufruft, ist nicht vollständig zur Laufzeit inventarisiert. Bekannt sind `recurringExpenseStore.deleteTemplate` (8.4) und `deleteDocument`.
+- Folge für G1: Solche Wege würden Einzelgruppen statt einer Gruppe. Vor G1 ist ein Laufzeit-Inventar über die Masken nötig.
+
+### 8.4 Produktionsbefunde präzisiert (Kopie 09.12., read-only)
+
+17 Datensätze weichen fachlich ab, dazu 411 nur bei `days_in_stock`. Die Zahl 15 im Bericht war ein Zählfehler.
+
+| # | Datensätze | Ursache (Schreibweg) | Art | Risiko Recovery / Geschäftsdaten |
+|---|---|---|---|---|
+| 1 | 10 Ausgaben, `recurring_template_id` → NULL, Fassung +1 per Trigger | `recurringExpenseStore.deleteTemplate` (Maske Ausgaben, 02.12. 13:51 alle 5 Vorlagen gelöscht): Die Vorlagen-Löschung wird getrackt, das `UPDATE expenses … = NULL` **nicht** | **echte Sync-Lücke, Code noch aktiv** | Recovery stellt die Ausgaben mit Verweis auf gelöschte Vorlagen her (hängender Verweis, nur Anzeige/Generator); Beträge, Zahlungen und Buchungen nicht betroffen. Niedrig. |
+| 2 | 3 Ausgabenzahlungen nur auf dem Server (25.11., 29.11.) | Ausgabe getrackt gelöscht, ihre Zahlungen ungetrackt (vor v0.8.118); seit v0.8.118 `deleteExpensePaymentsTracked`. Die beiden anderen Löschstellen (Beteiligung, Produktion) tracken. | **historische Sync-Lücke, behoben** | Ein Neuaufbau aus dem Log setzt 3 verwaiste Zahlungen (180 / 15 / 19 BHD) ohne Ausgabe ein; Auswertungen, die Zahlungen ohne Join summieren, wären falsch. Mittel bei Neuaufbau, heute ohne Wirkung. |
+| 3 | 1 Auftrag, nur `revision` 19 → 24 | Kind-Trigger (`order_lines` / `order_payments`) erhöhen die Auftragsfassung; die Kindzeilen sind getrackt, die Auftragszeile nicht neu | **abgeleitet** (Fassung) | Daten vollständig; nach Recovery ist die Fassung niedriger, was höchstens einen Fassungskonflikt auslöst. Niedrig. |
+| 4 | 1 Lieferant, nur `revision` 1 → 2, `updated_at` unverändert | `UPDATE suppliers` ohne Wertänderung (Trigger zählt jede Änderung); Weg nicht eindeutig zugeordnet | **abgeleitet**, Ursache offen | Keine Datenabweichung. Niedrig. |
+| 5 | 1 Agent `total_sales` 0 → 250 | Automatik `agent_transfer.sold` (`automation-handlers.ts`) zählt den Zähler ungetrackt hoch | **gespeicherter Zähler, ungetrackt** | Recovery verliert den Zähler (Anzeige); er ist aus den Transfers berechenbar. Niedrig. |
+| 6 | 1 Artikel `attributes` (Material → Beschreibung) | Start-Migration in `database.ts` (Spare-Part-Material-Backfill), läuft vor jedem Sync | **Migration, deterministisch** | Läuft bei Recovery erneut. Keins. |
+| 7 | 411 Artikel `days_in_stock` | `updateDaysInStock` beim Start und periodisch | **berechnet, absichtlich lokal** | Wird neu berechnet. Keins. |
+
+Kein Fall ist eine veraltete Überschreibung, ein Fassungsrückgang oder ein Buchungsfehler. Repariert wurde nichts.
+
+### 8.5 Große Vorgangsgruppen: technischer Vertrag (Owner-Entscheidung 10.12., vor G1/G2 umzusetzen)
+
+**Regel:** Mehrere Transportteile sind erlaubt, eine teilweise fachliche Anwendung nie.
+
+1. **Lokal:** Eine Gruppe ist **abgeschlossen**, wenn beim äußersten Commit `group_size` gesetzt wurde. Offene Gruppen gibt es außerhalb einer Transaktion nicht. Nur abgeschlossene Gruppen sind sendbar.
+2. **Transportteile:**
+   - Der Push zerlegt eine Gruppe in Teile in `group_seq`-Reihenfolge, je Teil unter der Rumpfgrenze und höchstens 100 Einträge.
+   - Jeder Eintrag trägt `change_id`, `group_id`, `group_seq` und `group_size`.
+   - Ein Teil enthält nie Einträge einer **späteren** Gruppe vor dem Ende der laufenden Gruppe; die Reihenfolge im Ausgangskorb bleibt.
+3. **Server, Staging statt Log:**
+   - Teile einer noch unvollständigen Gruppe landen in `sync_group_staging` (dauerhaft, `UNIQUE(tenant_id, change_id)`), **nicht** im Log.
+   - Erst wenn `count = group_size` und die `group_seq` lückenlos sind, verschiebt der Server die ganze Gruppe in **einer** Transaktion in `sync_changelog` (zusammenhängende IDs) und löscht das Staging.
+   - Der Pull sieht nur vollständige Gruppen; der Empfänger muss keine Teilgruppen mehr behandeln.
+4. **Bestätigung je Eintrag:**
+   - Die Antwort nennt je `change_id`: `staged`, `committed` (mit `server_id`) oder `duplicate`.
+   - `staged` bleibt lokal `synced = 0` mit einer Markierung „im Staging“, wird also nicht als gesendet gezählt. Erst `committed` oder `duplicate` setzt `synced = 1`.
+   - Ein Eintrag ist nie teilweise bestätigt.
+5. **Verlorene Antwort, Neustart:**
+   - Das erneute Senden derselben `change_id` ist idempotent (Staging-Unique bzw. Log-Unique).
+   - Nach einem Neustart sendet der Client die Gruppe ab ihrem ersten nicht `committed` Eintrag erneut. Der Server ergänzt das Staging oder meldet `duplicate`.
+   - Staging überlebt einen Server-Neustart, weil es in derselben Datei liegt.
+6. **Kein stilles Verwerfen:**
+   - Staging-Einträge werden nie automatisch gelöscht.
+   - Bleibt eine Gruppe länger als eine Frist unvollständig (Vorschlag 24 h), meldet der Server sie als `GROUP_STALLED` in Status und Diagnose.
+7. **Keine Dauerblockade ohne Anzeige:**
+   - Kann eine Gruppe nicht gesendet werden (ein Eintrag über der Einzelgrenze, Schemaverstoß), wird **die ganze Gruppe** lokal als `blocked` markiert (heute `synced = 2` je Eintrag), mit sichtbarem Fehlerzustand und Grund in der Sync-Anzeige.
+   - Spätere, unabhängige Gruppen laufen weiter. Die Reihenfolge je Datensatz bleibt, weil eine spätere Gruppe, die einen Datensatz der blockierten Gruppe berührt, ebenfalls gehalten wird. So wird kein neuerer Stand vor einem älteren angewendet.
+   - Der Owner entscheidet über die Auflösung (Wartungsweg); nichts verschwindet automatisch.
+8. **Empfänger:** Er wendet je Gruppe in einem SAVEPOINT an. Ein vergifteter Eintrag lässt die ganze Gruppe zurückrollen und kommt in die Quarantäne, mit gleichem Grund für alle Einträge; der Stand geht nicht darüber hinaus, ohne dass die Gruppe in der Quarantäne steht.
+9. **Historische Einträge** (ohne Gruppe) gelten als Einzelgruppen der Größe 1 und gehen ohne Staging direkt in den Log.
+10. **Tests vor Freigabe G1/G2:**
+    - Gruppe über 100 und über der Rumpfgrenze;
+    - Antwortverlust nach jedem Teil;
+    - Neustart von Client oder Server zwischen den Teilen;
+    - doppeltes Senden;
+    - blockierter Eintrag in der Gruppenmitte, Folgegruppen auf anderen und auf denselben Datensätzen;
+    - vergiftete Gruppe beim Empfänger;
+    - Fristmeldung.
+
+### 8.6 Betrieb ohne Sync: sichere Pause (mögliche Erweiterung, nicht umgesetzt)
+
+F-B2-7 ist akzeptiert: „Trennen“ ist **nicht** für einen vorübergehenden Primary-only-Betrieb zu verwenden. Es löscht die Konfiguration, und `trackChange` schreibt danach nichts mehr.
+
+Mögliche Erweiterung „Sync pausieren / fortsetzen“:
+- **Zustand:** `lataif_sync_paused = 1` (localStorage) neben unveränderter URL und unverändertem Token. `isSyncConfigured()` bleibt wahr, `trackChange` schreibt weiter.
+- **Pause:** `stopAutoSync()`. `syncNow` weist ab, solange pausiert ist (benannter Status „paused“). Der Ausgangskorb wächst sichtbar; die Anzeige zeigt die Anzahl.
+- **Resume:** Pause-Markierung entfernen, `startAutoSync()`, sofortiger Lauf. Der Rückstand geht mit 100 Einträgen je Lauf, geschützt durch B2.1a (später I1/I2).
+- **Nicht betroffen:** Sicherungen, Wiederherstellung, PC2- und Handy-Befehle (über den eingebetteten Server) und Masken. Eine Wiederherstellung während der Pause behält den Ausgangskorb der Sicherung (Recovery-Vertrag).
+- **Schutz:** „Trennen“ bekommt einen Warnhinweis, dass es das Mitschreiben beendet. Optional schreibt `trackChange` auch ohne Konfiguration, damit ein späterer Anschluss vollständig ist; das ist eine eigene Entscheidung.

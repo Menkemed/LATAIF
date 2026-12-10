@@ -462,20 +462,30 @@ export const useConsignmentStore = create<ConsignmentStore>((set, get) => ({
       commission = salePrice * (con.commissionRate / 100);
       payout = salePrice - commission;
     }
-    get().updateConsignment(id, {
-      status: 'sold', salePrice, buyerId,
-      commissionAmount: commission, payoutAmount: payout,
-      saleMethod: saleMethod ?? null,
-    });
-    // Update product — quantity-aware.
-    const db = getDatabase();
-    db.run(
-      `UPDATE products SET
-         quantity = CASE WHEN COALESCE(quantity,1) > 1 THEN COALESCE(quantity,1) - 1 ELSE 0 END,
-         stock_status = CASE WHEN COALESCE(quantity,1) > 1 THEN stock_status ELSE 'sold' END,
-         updated_at = ? WHERE id = ?`,
-      [new Date().toISOString(), con.productId]);
-    trackProductRow(con.productId);   // LAN-Sync Phase 1b
+    // B2.2 G0 — Kommission und Artikel sind EIN Vorgang: beide Zeilen samt Changelog in EINER Transaktion (`atomar`,
+    // innerhalb einer schon offenen Klammer ein Teil von ihr). Vorher schrieb jede für sich — scheiterte der Artikel,
+    // blieb die Kommission „sold" mit einem Changelog-Eintrag stehen.
+    try {
+      atomar(() => {
+        get().updateConsignment(id, {
+          status: 'sold', salePrice, buyerId,
+          commissionAmount: commission, payoutAmount: payout,
+          saleMethod: saleMethod ?? null,
+        });
+        // Update product — quantity-aware.
+        const db = getDatabase();
+        db.run(
+          `UPDATE products SET
+             quantity = CASE WHEN COALESCE(quantity,1) > 1 THEN COALESCE(quantity,1) - 1 ELSE 0 END,
+             stock_status = CASE WHEN COALESCE(quantity,1) > 1 THEN stock_status ELSE 'sold' END,
+             updated_at = ? WHERE id = ?`,
+          [new Date().toISOString(), con.productId]);
+        trackProductRow(con.productId);   // LAN-Sync Phase 1b
+      });
+    } catch (e) {
+      get().loadConsignments();   // die Liste zeigte sonst den zurückgenommenen Stand
+      throw e;
+    }
     saveDatabase();
     eventBus.emit('consignment.sold', 'consignment', id, { salePrice, commission, payout });
   },
