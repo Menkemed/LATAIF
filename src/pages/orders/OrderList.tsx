@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
 import { useOrderStore } from '@/stores/orderStore';
-import { useOrderPaymentStore } from '@/stores/orderPaymentStore';
 import { useInvoiceStore } from '@/stores/invoiceStore';
 import { useCustomerStore } from '@/stores/customerStore';
 import { useProductStore } from '@/stores/productStore';
@@ -21,6 +20,7 @@ import { orderPaidTotalsFor } from '@/core/data/page-reads';
 import { orderDateOf } from '@/core/orders/order-edit';
 import { useListState } from '@/hooks/useListNav';
 import { customerFullName } from '@/core/customers/customer-name';
+import { addOrderPaymentOnPrimary } from '@/core/data/store-actions-on-primary';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '—';
@@ -71,7 +71,6 @@ const GRID_COLUMNS = 'minmax(0,0.9fr) minmax(0,1.1fr) minmax(0,0.8fr) minmax(0,1
 export function OrderList() {
   const navigate = useNavigate();
   const { orders, loadOrders, getOrderIdsNeedingPurchase } = useOrderStore();
-  const { addPayment } = useOrderPaymentStore();
   // CENTRAL-UI-PARITY R6B — „Pay" in der Liste ist dieselbe Buchung wie auf dem Auftrag selbst.
   const w = useSharedWrites();
   const { invoices, loadInvoices } = useInvoiceStore();
@@ -165,7 +164,7 @@ export function OrderList() {
     const fassung = orders.find(o => o.id === orderId)?.revision;
     if (w.remote && !fassung) { w.clear(); alert(fehlertext(nichtAmClient('recording a deposit (no revision loaded)'))); return; }
     if (!await w.ok('orders.add_payment', {
-      local: () => { addPayment({ orderId, amount, paidAt, method }); return {}; },
+      local: async () => { await addOrderPaymentOnPrimary({ orderId, amount, paidAt, method }); return {}; },
       remote: () => ({ orderId, amount, method, expectedRevision: fassung, paidAt }),
     })) return;
     loadOrders();

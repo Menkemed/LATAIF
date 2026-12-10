@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/Card';
 import { StatusDot } from '@/components/ui/StatusDot';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
+import { deleteConsignmentOnPrimary } from '@/core/data/store-actions-on-primary';
 // CONSIGNMENT MULTI-SALE — der EINE Verkaufsdialog (Käufer mit „+ New Client", Zahlungen, Verkaufstag = Rechnungsdatum).
 import { ConsignmentSaleDialog } from '@/components/consignments/ConsignmentSaleDialog';
 import { useConsignmentStore } from '@/stores/consignmentStore';
@@ -150,7 +151,7 @@ function ConsignmentDetailPage() {
   const returnToList = useReturnToList('/consignments');
   const {
     consignments, loadConsignments, updateConsignment, updateConsignmentPayoutModel,
-    markReturned, deleteConsignment,
+    markReturned,
   } = useConsignmentStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { products, loadProducts, categories, loadCategories } = useProductStore();
@@ -445,10 +446,11 @@ function ConsignmentDetailPage() {
     setRepayRow(null);
   }
 
-  function handleDelete() {
+  async function handleDelete() {
     if (!id) return;
     if (blockDeleteOnClient()) { setConfirmDelete(false); return; }
-    deleteConsignment(id);
+    // RELEASE B — EINE Transaktion; ein Fehler lässt Artikel und Kommission unverändert.
+    try { await deleteConsignmentOnPrimary(id); } catch (e) { alert(e instanceof Error ? e.message : String(e)); setConfirmDelete(false); return; }
     returnToList();
   }
 

@@ -58,6 +58,7 @@ import { RepairStatusDialog } from '@/components/repairs/RepairStatusDialog';
 import { saveRepairStatus } from '@/components/repairs/repair-status-save';
 import { effectiveMargin } from '@/core/reports/sales-metrics';
 import { primaryOnlyDeleteProps, blockDeleteOnClient } from '@/core/data/primary-only';
+import { deleteInvoiceOnPrimary, deleteInvoicePaymentOnPrimary, recordRefundPaymentOnPrimary } from '@/core/data/store-actions-on-primary';
 import { WriteError } from '@/components/shared/WriteError';
 import { useCreditNoteStore } from '@/stores/creditNoteStore';
 import { computeCardFee, CARD_BRAND_OPTIONS } from '@/core/finance/card-fees';
@@ -93,7 +94,7 @@ export function InvoiceDetail() {
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/invoices');
   const [searchParams, setSearchParams] = useSearchParams();
-  const { invoices, loadInvoices, applyCreditToInvoice, updatePayment, deletePayment, deleteInvoice } = useInvoiceStore();
+  const { invoices, loadInvoices, applyCreditToInvoice, updatePayment } = useInvoiceStore();
   // CENTRAL-UI-PARITY R4C — dieselben Masken, zwei Anschluesse hinter jeder Geldhandlung.
   // Ein Waechter je Buchung; eine Anzeige fuer den Ausgang.
   const w = useSharedWrites();
@@ -113,7 +114,7 @@ export function InvoiceDetail() {
 
   // Sales Return state
   const { returns: salesReturns, loadReturns: loadSalesReturns,
-    getInvoiceReturnSummary, recordRefundPayment, getReturnedQtyForLine, getInvoiceCardInfo,
+    getInvoiceReturnSummary, getReturnedQtyForLine, getInvoiceCardInfo,
     cancelReturn, getReturnCancelability } = useSalesReturnStore();
   const { creditNotes, loadCreditNotes } = useCreditNoteStore();
   const [showReturn, setShowReturn] = useState(false);
@@ -306,12 +307,13 @@ export function InvoiceDetail() {
     setConfirmCancel(false);
   }
 
-  function handleDeleteInvoice() {
+  async function handleDeleteInvoice() {
     if (!id) return;
     // R6B — Löschen bleibt am Primary (eigener Referenzvertrag, bewusst nie fern).
     if (blockDeleteOnClient()) { setConfirmDelete(false); return; }
     try {
-      deleteInvoice(id);
+      // RELEASE B — EINE Transaktion: ganz oder gar nicht (vorher ungeklammert).
+      await deleteInvoiceOnPrimary(id);
     } catch (e) {
       // Die Sperren des Stores (Storno, Retoure/Gutschrift, eingelöstes Guthaben) sind ein Nein, kein Absturz.
       setConfirmDelete(false);
@@ -493,7 +495,7 @@ export function InvoiceDetail() {
     const fassung = invoice.revision;
     if (w.remote && !fassung) { alert(fehlertext(nichtAmClient('deleting a payment (no revision loaded)'))); return; }
     if (!await w.ok('invoices.delete_payment', {
-      local: () => { deletePayment(paymentId, id); return {}; },
+      local: async () => { await deleteInvoicePaymentOnPrimary(paymentId, id); return {}; },
       remote: () => ({ invoiceId: id, paymentId, expectedRevision: fassung }),
     })) return;
     loadInvoices();
@@ -522,7 +524,7 @@ export function InvoiceDetail() {
     const fassung = ret?.revision;
     if (w.remote && !fassung) { alert(fehlertext(nichtAmClient('paying out a refund (no revision loaded)'))); return; }
     if (!await w.ok('returns.record_refund_payment', {
-      local: () => { recordRefundPayment(returnId, amount, method, undefined, deductCardFee); return {}; },
+      local: async () => { await recordRefundPaymentOnPrimary(returnId, amount, method, undefined, deductCardFee); return {}; },
       remote: () => ({ returnId, amount, method, expectedRevision: fassung, deductCardFee }),
     })) return;
     loadSalesReturns();

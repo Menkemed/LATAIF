@@ -43,6 +43,7 @@ import { PayExpenseModal } from '@/components/expenses/PayExpenseModal';
 import { ImageUpload } from '@/components/ui/ImageUpload';
 import { ImageLightbox } from '@/components/ui/ImageLightbox';
 import { CARD_BRANDS } from '@/core/finance/card-fees';
+import { deleteRepairOnPrimary } from '@/core/data/store-actions-on-primary';
 // CENTRAL-UI-PARITY R5C — „Save" und „Create Invoice": dieselben Regeln wie der Fernbefehl
 // (repair-rules), am Primary in EINER Klammer (repair-house).
 import {
@@ -151,7 +152,7 @@ export function RepairDetail() {
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/repairs');
   const {
-    repairs, loadRepairs, deleteRepair,
+    repairs, loadRepairs,
     repairLines, loadRepairLines, getRepairLines,
   } = useRepairStore();
   // v0.4.3 — KEIN useGoldStore() ohne Selector: das ganze Store-Objekt aendert
@@ -691,11 +692,12 @@ export function RepairDetail() {
     }
   }
 
-  function handleDelete() {
+  async function handleDelete() {
     if (!id) return;
     if (blockDeleteOnClient()) { setConfirmDelete(false); return; }
     // POST-PARITY PP-13 — bezahlte Werkstattkosten / verkaufter Artikel an eigener Ware sperren das Löschen.
-    try { deleteRepair(id); } catch (e) { alert((e as Error).message); setConfirmDelete(false); return; }
+    // RELEASE B — EINE Transaktion: ganz oder gar nicht.
+    try { await deleteRepairOnPrimary(id); } catch (e) { alert((e as Error).message); setConfirmDelete(false); return; }
     returnToList();
   }
 

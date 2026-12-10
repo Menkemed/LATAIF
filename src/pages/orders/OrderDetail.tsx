@@ -45,6 +45,7 @@ import { NumberTypeDialog } from '@/components/ui/NumberTypeDialog';
 import { HistoryDrawer } from '@/components/shared/HistoryPanel';
 import { Bhd } from '@/components/ui/Bhd';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
+import { addOrderPaymentOnPrimary, deleteOrderPaymentOnPrimary } from '@/core/data/store-actions-on-primary';
 // CENTRAL-UI-PARITY R2D — die Anzeige liest ueber die gemeinsame Ladefunktion.
 import { useSharedRead } from '@/core/data/shared-read';
 import { useSharedWrites, nichtAmClient, fehlertext } from '@/core/data/shared-write';
@@ -177,7 +178,7 @@ function OrderDetailPage() {
   const [settleGold, setSettleGold] = useState<{ mode: SettleGoldMode; payable: GoldPayable } | null>(null);
   // CUSTOM-ORDER K3a — BHD-Begleichung der Order-Goldschuld (Teil, Kurs, Tag).
   const [settleOrderGold, setSettleOrderGold] = useState<GoldPayable | null>(null);
-  const { paymentsByOrder, loadPayments, addPayment, deletePayment } = useOrderPaymentStore();
+  const { paymentsByOrder, loadPayments } = useOrderPaymentStore();
   const { invoices, loadInvoices } = useInvoiceStore();
   const perm = usePermission();
 
@@ -324,8 +325,8 @@ function OrderDetailPage() {
     const fassung = order.revision;
     if (w.remote && !fassung) { alert(fehlertext(nichtAmClient('recording a deposit (no revision loaded)'))); return; }
     if (!await w.ok('orders.add_payment', {
-      local: () => {
-        addPayment({
+      local: async () => {
+        await addOrderPaymentOnPrimary({
           orderId: id, amount: amt, paidAt: payDate, method: payMethod,
           cardBrand: marke, note: payNote || undefined,
         });
@@ -533,7 +534,7 @@ function OrderDetailPage() {
     const fassung = order.revision;
     if (w.remote && !fassung) { alert(fehlertext(nichtAmClient('deleting a deposit (no revision loaded)'))); return; }
     if (!await w.ok('orders.delete_payment', {
-      local: () => { deletePayment(paymentId, id); return {}; },
+      local: async () => { await deleteOrderPaymentOnPrimary(paymentId, id); return {}; },
       remote: () => ({ orderId: id, paymentId, expectedRevision: fassung }),
     })) return;
     loadOrders();

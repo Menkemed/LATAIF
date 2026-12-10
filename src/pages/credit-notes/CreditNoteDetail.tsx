@@ -20,6 +20,7 @@ import { Bhd } from '@/components/ui/Bhd';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { productDisplayName } from '@/core/products/display-name';
 import { customerFullName } from '@/core/customers/customer-name';
+import { deleteCreditNoteOnPrimary } from '@/core/data/store-actions-on-primary';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -35,7 +36,7 @@ export function CreditNoteDetail() {
   // LIST NAVIGATION UX (v0.8.98) — nach dem Löschen: kam man direkt aus der Liste, zurück dorthin (Suche, Filter,
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/credit-notes');
-  const { creditNotes, loadCreditNotes, deleteCreditNote } = useCreditNoteStore();
+  const { creditNotes, loadCreditNotes } = useCreditNoteStore();
   const perm = usePermission();
   const { customers, loadCustomers } = useCustomerStore();
   const { invoices, loadInvoices } = useInvoiceStore();
@@ -104,7 +105,8 @@ export function CreditNoteDetail() {
     if (!cn) return;
     if (blockDeleteOnClient()) return;
     if (!(await window.confirm(`Delete credit note ${cn.creditNoteNumber}? This is destructive — only do this if it was created by mistake.`))) return;
-    deleteCreditNote(cn.id);
+    // RELEASE B — EINE Transaktion (Gutschrift, Guthaben, Hauptbuch-Storno).
+    try { await deleteCreditNoteOnPrimary(cn.id); } catch (e) { alert(e instanceof Error ? e.message : String(e)); return; }
     returnToList();
   }
 
