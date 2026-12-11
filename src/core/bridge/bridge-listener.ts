@@ -43,6 +43,7 @@ import './metal-commands';
 import './bulk-metal-commands';
 // STOCK CORRECTION — Bestandsabgang/Storno vom zweiten Rechner (Owner) und die Karte am Artikel.
 import './stock-adjustment-commands';
+import './item-cost-commands';
 // OPENING BALANCES & SETTLEMENT — Salden (S0), Eröffnungsposten (Owner), „Receive Payment" am Kunden.
 import './party-commands';
 // B1 OPENING ACCOUNTING — Eröffnungsbelege (Owner) und die Übersicht von Settings → Opening Balances.

@@ -88,6 +88,9 @@ export function paymentOpForPayload(op: string, body: unknown): string | null {
     case 'expenses.template_create':
     case 'expenses.template_update':
       return b.payNowDefault === true ? 'expenses.record_payment' : null;
+    // Owner 11.12.2026 — „Costs & History" mit „Paid now": dieselbe Zahlungsregel wie eine neue Ausgabe.
+    case 'item_costs.change':
+      return b.action === 'add' && b.paidNow === true ? 'expenses.record_payment' : null;
     default:
       return null;
   }
@@ -303,6 +306,8 @@ export const OPERATION_PERMISSIONS: Readonly<Record<string, PermissionRule | nul
   'invoices.correct_final_date': owner('InvoiceDetail: perm.isOwner (correct the final invoice date)'),
   // Owner 10.12.2026 — „Correct VAT": nur ADMIN (die Hausfolge prüft zusätzlich user_branches).
   'invoices.correct_vat': owner('InvoiceDetail: perm.isOwner (correct the VAT of an invoice)'),
+  // Owner 11.12.2026 — „Costs & History": ADMIN oder MANAGER (die Hausfolge prüft es noch einmal, `assertRole`).
+  'item_costs.change': admin('ProductDetail: perm.isAdmin (Costs & History)'),
   // CUSTOMER ACCOUNT C — „Settle Balance" und „Undo settlement" im Kundenkonto: dasselbe Recht wie „Record Payment"
   // (und wie „Remove offset" auf der Rechnung, `invoices.delete_payment`). Keine neue Rolle.
   'customers.settle_balance': RECORD_PAYMENTS,

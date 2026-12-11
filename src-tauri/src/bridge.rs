@@ -337,6 +337,10 @@ pub const OP_AGENTS_SHARE_MOVEMENT: &str = "agents.share_movement";
 pub const OP_PAYMENTS_CHANGE_METHOD: &str = "payments.change_method";
 pub const OP_PURCHASE_EDIT_CHECK_GET: &str = "purchase.edit_check.get";
 pub const OP_PAGE_COST_CORRECTIONS_GET: &str = "page.cost_corrections.get";
+// Owner 11.12.2026 — „Costs & History" am Artikel (ADMIN/MANAGER): Zusatzkosten als Ausgabe, Verknuepfung, Arbeit ohne
+// Kosten, aendern, entfernen — geprueft und gespeichert am Primary (Primary == PC2); dazu die Auskunft der Karte.
+pub const OP_ITEM_COSTS_CHANGE: &str = "item_costs.change";
+pub const OP_ITEM_COSTS_PRODUCT_GET: &str = "item_costs.product.get";
 // CENTRAL-UI-PARITY R6E — Angebot, Rechnungs-Lebenszyklus, Nachrichtenprotokoll.
 pub const OP_OFFERS_CREATE: &str = "offers.create";
 pub const OP_OFFERS_UPDATE: &str = "offers.update";
@@ -630,6 +634,9 @@ pub const REMOTE_OPS: &[&str] = &[
     OP_TRANSFERS_SET_COLLECTION,
     OP_AGENTS_SHARE_MOVEMENT,
     OP_PAYMENTS_CHANGE_METHOD,
+    // Owner 11.12.2026 — „Costs & History": die Buchung (Primary == PC2) und die Auskunft der Karte.
+    OP_ITEM_COSTS_CHANGE,
+    OP_ITEM_COSTS_PRODUCT_GET,
     // v0.8.119 — Search by Photo von PC2 (start/status/cancel), KI + Vergleich nur am Primary.
     OP_PRODUCTS_BY_PHOTO_GET,
 ];

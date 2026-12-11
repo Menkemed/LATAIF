@@ -215,6 +215,9 @@ export const ALLOWED_MUTATIONS: readonly string[] = [
   // v0.8.123 — „Change payment method" (nur ADMIN): Einkauf, Ausgabe, Rechnung, Reparatur, Anzahlung — Rückbuchung und
   // Neubuchung am Originaltag, Kartengebühr und Agentenanteil mit. Hausfolge `payment-method-change.ts`, Primary == PC2.
   'payments.change_method',
+  // Owner 11.12.2026 — „Costs & History" am Artikel (ADMIN/MANAGER): Zusatzkosten als EINE Ausgabe (auch auf mehrere Artikel
+  // verteilt), bestehende Ausgabe verknüpfen, Arbeit ohne Kosten, ändern, entfernen. Hausfolge `item-costs.ts`, Primary == PC2.
+  'item_costs.change',
 ];
 
 export interface CommandSpec {
