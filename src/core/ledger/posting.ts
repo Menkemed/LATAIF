@@ -279,11 +279,9 @@ function reserveEntryNos(branchId: string, count: number): number[] {
 // trackChange snapshottet die volle Zeile; der andere Rechner uebernimmt sie
 // via applyUpsert und postet NICHT neu → keine Doppelbuchung. trackChange ist
 // ein No-op wenn kein Sync konfiguriert ist.
+// F-132-1 — ein Changelog-Fehler wird nicht mehr verschluckt: die Buchung scheitert mit ihm (Rollback der Klammer).
 function trackLedgerEntries(entryIds: string[]): void {
-  for (const id of entryIds) {
-    try { trackChange('ledger_entries', id, 'insert', {}); }
-    catch (err) { console.warn('[ledger] trackChange(ledger_entries) failed:', err); }
-  }
+  for (const id of entryIds) trackChange('ledger_entries', id, 'insert', {});
 }
 
 // ── Ambient-Transaktion (Multi-Step-Atomicity) ────────────────
@@ -561,6 +559,8 @@ function postEntriesOnce(
         ]
       );
     }
+    // F-132-1 — der Changelog gehört in DIESELBE Transaktion wie die Buchung (vor dem COMMIT): scheitert er, rollt alles zurück.
+    trackLedgerEntries(entryIds);
     if (!ambient) {
       db.run('COMMIT');
       // Persist nach jeder erfolgreichen Buchung — sonst gehen Posts beim Browser-Reload verloren,
@@ -568,7 +568,6 @@ function postEntriesOnce(
       // In einer Ambient-Transaktion uebernimmt commitLedgerTransaction() das Persistieren.
       saveDatabase();
     }
-    trackLedgerEntries(entryIds);
     return { transactionId, entryIds };
   } catch (err) {
     // In einer Ambient-Transaktion macht der aeussere rollbackLedgerTransaction() den ROLLBACK.
@@ -1458,11 +1457,12 @@ function reverseSourceOnce(
           JSON.stringify({ ...(opts.metadata ?? {}), ...(e.metadata ?? {}), reversalCounterpart: true }), userId, recordedAt],
       );
     }
+    // F-132-1 — der Changelog gehört in DIESELBE Transaktion wie die Buchung (vor dem COMMIT): scheitert er, rollt alles zurück.
+    trackLedgerEntries(entryIds);
     if (!ambient) {
       db.run('COMMIT');
       saveDatabase();
     }
-    trackLedgerEntries(entryIds);
     return { transactionId, entryIds };
   } catch (err) {
     if (!ambient) db.run('ROLLBACK');
@@ -1604,11 +1604,12 @@ function reverseTransactionOnce(transactionId: string, occurredAt: string): Post
         ]
       );
     }
+    // F-132-1 — der Changelog gehört in DIESELBE Transaktion wie die Buchung (vor dem COMMIT): scheitert er, rollt alles zurück.
+    trackLedgerEntries(entryIds);
     if (!ambient) {
       db.run('COMMIT');
       saveDatabase();
     }
-    trackLedgerEntries(entryIds);
     return { transactionId: newTxId, entryIds };
   } catch (err) {
     if (!ambient) db.run('ROLLBACK');

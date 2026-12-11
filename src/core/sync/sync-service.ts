@@ -6,7 +6,7 @@
 
 import { getDatabase, saveDatabase, saveDatabaseDurably } from '../db/database';
 import { query } from '../db/helpers';
-import { isTransactionActive } from '../db/transaction-context';
+import { isTransactionActive, markRollbackOnly } from '../db/transaction-context';
 import { commitPulledBatch, applyChangesAtomic } from './durable-cursor';
 // M6-B2DE4 §5 — the apply path (denylist, identifier gates, applyUpsert, the DELETE branch and
 // the applySyncChange dispatcher) lives in the node-safe `apply-change.ts` so the behavioral gate
@@ -163,9 +163,9 @@ export function isSyncConfigured(): boolean {
 
 // ── Track changes locally ──
 
-// AGENT-DELETE-SYNC — gezählte Fehlschläge (Muster `watchLedgerPosts`). `trackChange` schluckt seine Fehler
-// weiterhin — für jeden bisherigen Aufrufer ändert sich nichts. Eine Hausfolge, die EINE Handlung ganz oder gar
-// nicht ausführen muss, fragt diesen Zähler über `watchSyncTracks` — und bricht dann ab. Ohne eingerichteten
+// AGENT-DELETE-SYNC — gezählte Fehlschläge (Muster `watchLedgerPosts`). F-132-1: `trackChange` verschluckt einen
+// Fehler nicht mehr — er wird weitergereicht, und in einer offenen Transaktion ist sie danach rollback-only (auch wenn
+// ein Aufrufer den Fehler fängt, committet sie nicht). Der Zähler bleibt für `watchSyncTracks`. Ohne eingerichteten
 // Abgleich (oder im Client-Modus) entsteht kein Eintrag und kein Fehlschlag: dort ist keiner nötig.
 let trackFailures = 0;
 
@@ -216,8 +216,14 @@ export function trackChange(tableName: string, recordId: string, action: 'insert
     );
     saveDatabase();
   } catch (err) {
+    // F-132-1 — Geschäftsdaten und Changelog gehören zusammen: ein verpflichtender Eintrag, der nicht geschrieben
+    // werden kann, macht die Handlung ungültig. In einer Transaktion: rollback-only + Fehler → vollständiger Rollback
+    // (Daten, Hauptbuch, Changelog). Außerhalb (noch ungeklammerte Einzelschritte): der Fehler erreicht den Aufrufer —
+    // keine falsche Erfolgsmeldung; der Einzelschritt selbst ist dann schon geschrieben (dokumentierte Grenze, §15).
     trackFailures++;
-    console.warn('[Sync] Failed to track change:', err);
+    console.error('[Sync] a sync change-log entry could not be written:', err);
+    if (isTransactionActive()) markRollbackOnly('a sync change-log entry could not be written');
+    throw new Error(`SYNC_TRACK_FAILED: the change to ${tableName} could not be recorded for sync — ${isTransactionActive() ? 'the whole action is undone' : 'the action is reported as failed'} (${err instanceof Error ? err.message : String(err)})`, { cause: err });
   }
 }
 
