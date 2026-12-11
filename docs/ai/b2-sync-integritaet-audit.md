@@ -1221,3 +1221,20 @@ Nachweise: `test/b2-sync/g3-contract-closeout.test.ts` 31/0, alle b2-sync grün,
 125: 121 grün, 4 = bestätigte Altfehler. **Offen (unverändert):** ausgeschlossene Recovery-Tabellen (product_models,
 agent_transfer_collection, tax_payments, Altgold-Handel), Neuaufbau nur über Cursor 0 ohne Bedienung, die 8 bestätigten Altfehler.
 
+### 15.6 Doppelte Ausführung nach SYNC_TRACK_FAILED (Inventar §11, nach §12/§13/§15.5)
+
+Frage: Welche erreichbaren Vorgänge sind trotz SYNC_TRACK_FAILED schon gespeichert und laufen bei einem erneuten Versuch doppelt?
+Nur ungeklammerte Wege (alle übrigen rollen vollständig zurück). Doppelt werden kann nur eine **Neuanlage**:
+
+| Weg (Inventar) | Risiko | Maßnahme |
+|---|---|---|
+| `customerStore.createCustomer` über QuickCustomerModal ("Create & Select", Klasse B) | zweiter Kunde | **abgesichert:** `runOnPrimary` (wie customer-save.ts) — Fehler → Kunde nicht angelegt |
+| `productStore.createProductWithMedia`, frische Anlage (Artikelmaske, Mobile-Upload, Modelle) | zweiter Artikel | **abgesichert:** scheitert `recordDurableInsert`, nimmt die vorhandene Rücknahme `rollbackProductRow` Zeile, Jobs, Changelog, Audit zurück → `product_save_failed` |
+| Änderungen (`updateCustomer`, `updateConsignmentPayoutModel`, `editProduct…`, `updateProduct`, `markReturned`) | keines: Wiederholung setzt denselben Stand | Nachtrags-Marke (§15.5) |
+| Löschungen (Agent, Dokument, Mitarbeiter, Metall, Partner, Partner-Buchung, Lieferant, Aufgabe) | keines: Wiederholung findet nichts mehr | Nachtrags-Marke (§15.5) |
+| `allocateSkuOnCreate`, `authStore` (Wartung) | höchstens eine Nummernlücke | unverändert |
+
+Alle übrigen Neuanlagen laufen über Häuser/Fernbefehle in Transaktionen (Klasse A). Nachweise: g3-contract-closeout 33/0
+(Schnellanlage: Fehler → kein Kunde, Retry genau einer), insert-durability 30/30 (Artikel: Fehler → nichts bleibt, Retry genau einer),
+r5d 257/0 (Pin nachgezogen).
+

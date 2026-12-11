@@ -500,6 +500,22 @@ const cursor = (): number => n(db, 'SELECT last_sync_id FROM sync_cursor');
   ok(n(db, 'SELECT COUNT(*) FROM sync_change_quarantine') === 0 && outbox() === 0 && marken() === 0, 'P5 keine Quarantäne, kein Echo');
 }
 
+// ══ §15.6 Kunden-Schnellanlage (QuickCustomerModal, Inventar Klasse B createCustomer): in der Primary-Klammer ══════════
+{
+  await frisch(); reset();
+  const { runOnPrimary } = await import('../../src/core/data/primary-action.ts');
+  const vorher = n(db, 'SELECT COUNT(*) FROM customers');
+  const felder = { firstName: 'Schnell', lastName: 'Anlage', phone: '999' };
+  db.run(`CREATE TEMP TRIGGER q_block BEFORE INSERT ON sync_changelog WHEN NEW.table_name = 'customers' BEGIN SELECT RAISE(ABORT, 'Q blocked'); END`);
+  let nein = '';
+  try { await runOnPrimary(() => ({ customerId: useCustomerStore.getState().createCustomer(felder as never).id }), () => {}); } catch (x) { nein = String((x as Error).message); }
+  db.run('DROP TRIGGER q_block');
+  ok(/SYNC_TRACK_FAILED/.test(nein) && n(db, 'SELECT COUNT(*) FROM customers') === vorher && marken() === 0 && outbox() === 0,
+    '§15.6 Changelog scheitert → Kunde NICHT angelegt (kein Nachtrag nötig), die Maske sieht das Nein');
+  await runOnPrimary(() => ({ customerId: useCustomerStore.getState().createCustomer(felder as never).id }), () => {});
+  ok(n(db, "SELECT COUNT(*) FROM customers WHERE first_name = 'Schnell'") === 1 && outbox() === 1, '§15.6 erneuter Versuch legt genau EINEN Kunden an');
+}
+
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B2 Vertragsabschluss (§15.5): ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  x ' + f); process.exit(1); }
 process.exit(0);

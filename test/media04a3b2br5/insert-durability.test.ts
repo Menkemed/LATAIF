@@ -221,6 +221,22 @@ async function main(): Promise<void> {
     ok((await resolverFor(db2, gw, 't1', 'b1').resolveProductMedia('p2')).kind !== 'media', 'foreign scope cannot see t2/b2 media');
   }
 
+  // ── §15.6 Changelog-Eintrag der frischen Anlage scheitert (SYNC_TRACK_FAILED) → Rücknahme, kein Doppel beim Retry ──
+  {
+    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const gw = new FakeGateway(); const disk = new Disk();
+    const images = imgs('p9', 2); const calls = { inserted: 0, fullSuccess: 0 };
+    const deps = makeDeps(db, gw, disk, 't1', 'b1', images, calls);
+    const echt = deps.recordDurableInsert!;
+    const res = await createProductWithDurableMedia('p9', { kind: 'data_urls', images: urls(2) },
+      { ...deps, recordDurableInsert: (pid) => { echt(pid); throw new Error('SYNC_TRACK_FAILED: a sync change-log entry could not be written for products'); } });
+    ok(res.status === 'product_save_failed' && /SYNC_TRACK_FAILED/.test(String((res as { errorCode?: string }).errorCode)), '§15.6 failed changelog → product_save_failed (the form sees the No)');
+    ok(count(db, `SELECT COUNT(*) FROM products`) === 0 && count(db, `SELECT COUNT(*) FROM sync_changelog`) === 0 && count(db, `SELECT COUNT(*) FROM audit_log`) === 0
+       && count(db, `SELECT COUNT(*) FROM media_ingest_jobs`) === 0 && disk.writes === 0 && calls.inserted === 0, '§15.6 nothing stays: no product, changelog, audit, job, nothing persisted');
+    const again = await createProductWithDurableMedia('p10', { kind: 'data_urls', images: urls(2) }, makeDeps(db, gw, disk, 't1', 'b1', images, calls));
+    ok(again.status === 'created' && count(db, `SELECT COUNT(*) FROM products`) === 1, '§15.6 retry creates exactly ONE product (no duplicate)');
+  }
+
   // ══════════════════════════════════════════════════════════════════════
   console.log('');
   if (FAIL > 0) { console.log(`MEDIA-04A-3B2B-R5 insert-durability: ${PASS} passed, ${FAIL} FAILED`); for (const f of failures) console.log(`   • ${f}`); process.exit(1); }

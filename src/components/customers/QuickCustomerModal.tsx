@@ -8,6 +8,7 @@ import { DuplicateWarningBanner } from '@/components/contacts/DuplicateWarningBa
 import { findSimilarContacts } from '@/core/contacts/duplicate-check';
 import { validateCpr, validatePhone } from '@/core/contacts/contact-validate';
 import { useCustomerStore } from '@/stores/customerStore';
+import { runOnPrimary } from '@/core/data/primary-action';
 import { useSharedWrite, fehlertext } from '@/core/data/shared-write';
 import { createPayload, CUSTOMER_EDITABLE } from '@/core/data/write-payloads';
 import { WriteError } from '@/components/shared/WriteError';
@@ -65,7 +66,9 @@ export function QuickCustomerModal({ open, onClose, onCreated }: Props) {
       personalId: personalId.trim() || undefined,
     };
     const r = await anlegen.save({
-      local: () => ({ customerId: createCustomer(felder).id }),
+      // §15.6 — in der Primary-Klammer (wie customer-save.ts): scheitert der Changelog-Eintrag, ist der Kunde NICHT angelegt;
+      // ein erneuter Klick legt keinen zweiten an.
+      local: () => runOnPrimary(() => ({ customerId: createCustomer(felder).id }), loadCustomers),
       remote: () => createPayload(felder, CUSTOMER_EDITABLE),
       shape: (v) => ({ customerId: String(v.customerId ?? '') }),
     });

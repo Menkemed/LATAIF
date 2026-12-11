@@ -145,7 +145,8 @@ export async function createProductWithDurableMedia(
     } catch (e) {
       if (freshInsert) {
         deps.insertProductRow(productId);
-        deps.recordDurableInsert?.(productId);
+        const nein = recordOrUndo(deps, productId);
+        if (nein) return nein;
         try {
           await deps.saveDurably();
         } catch (se) {
@@ -171,7 +172,8 @@ export async function createProductWithDurableMedia(
     // persists product + N intents + sync/audit as ONE atomic durable unit
     // BEFORE any Rust publish begins. Only on a fresh insert → no duplicate
     // changelog on a retry (retry never re-enters this branch).
-    deps.recordDurableInsert?.(productId);
+    const nein = recordOrUndo(deps, productId);
+    if (nein) return nein;
   }
   try {
     await deps.prepareAndRegisterBatch(items);
@@ -200,6 +202,22 @@ export async function createProductWithDurableMedia(
   //    body enforces exactly-once via a durable already-done marker.
   deps.onFullSuccess?.(productId, isPrepared ? undefined : source.images[0]);
   return { status: 'created', productId };
+}
+
+/**
+ * §15.6 — der Changelog-/Audit-Eintrag einer frischen Anlage scheitert (SYNC_TRACK_FAILED): dieselbe Rücknahme wie bei
+ * einem gescheiterten Speichern (`rollbackProductRow`) → kein Artikel ohne Eintrag, ein erneuter Versuch legt keinen
+ * zweiten an. Ohne Rücknahme-Abhängigkeit (Altaufrufer) bleibt der Fehler wie bisher sichtbar.
+ */
+function recordOrUndo(deps: { recordDurableInsert?: (id: string) => void; rollbackProductRow?: (id: string) => void }, productId: string) {
+  try {
+    deps.recordDurableInsert?.(productId);
+    return null;
+  } catch (e) {
+    if (!deps.rollbackProductRow) throw e;
+    deps.rollbackProductRow(productId);
+    return { status: 'product_save_failed' as const, productId, errorCode: asMessage(e) };
+  }
 }
 
 // ── pure UI decision (testable without a renderer) ──────────────────────────

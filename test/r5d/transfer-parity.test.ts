@@ -899,8 +899,8 @@ const economics = await import('../../src/core/agent/economics.ts');
 {
   const m = codeOf(src('src/components/customers/QuickCustomerModal.tsx'));
   ok(/useSharedWrite<\{ customerId: string \}>\('customers\.create'\)/.test(m), 'CLIENT die Schnellanlage benutzt die vorhandene Buchung');
-  ok((m.match(/createCustomer\(/g) || []).length === 1 && /local: \(\) => \(\{ customerId: createCustomer\(felder\)\.id \}\)/.test(m),
-    'CLIENT createCustomer() nur im Primary-Anschluss');
+  ok((m.match(/createCustomer\(/g) || []).length === 1 && /local: \(\) => runOnPrimary\(\(\) => \(\{ customerId: createCustomer\(felder\)\.id \}\), loadCustomers\)/.test(m),
+    'CLIENT createCustomer() nur im Primary-Anschluss (§15.6: in der Primary-Klammer)');
   ok(/remote: \(\) => createPayload\(felder, CUSTOMER_EDITABLE\)/.test(m), 'CLIENT fern derselbe Rumpf wie die Kundenliste');
   const custCmd = await import('../../src/core/bridge/customer-commands.ts');
   const { createPayload, CUSTOMER_EDITABLE } = await import('../../src/core/data/write-payloads.ts');
