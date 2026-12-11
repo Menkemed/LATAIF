@@ -25,11 +25,12 @@ import type { GallerySlot } from '@/core/bridge/product-commands';
 import { confirmAiIdentificationInHouse } from '@/core/products/ai-confirm';
 import { primaryOnlyDeleteProps, blockDeleteOnClient } from '@/core/data/primary-only';
 import { StockAdjustmentPanel } from '@/components/products/StockAdjustmentPanel';
+import { ItemCostsPanel } from '@/components/products/ItemCostsPanel';
 import { ModelSection } from '@/components/products/models/ModelSection';
 import { updatePayload, PRODUCT_UPDATE_FIELDS } from '@/core/data/write-payloads';
 import { useInvoiceStore } from '@/stores/invoiceStore';
 import { usePurchaseStore } from '@/stores/purchaseStore';
-import { useRepairStore, repairTotalCostInHouse } from '@/stores/repairStore';
+import { useRepairStore } from '@/stores/repairStore';
 import { usePermission } from '@/hooks/usePermission';
 import { useAuthStore } from '@/stores/authStore';
 import { useProductMediaPresentation } from '@/hooks/useProductMediaPresentation';
@@ -78,7 +79,7 @@ function ProductDetailPage() {
   const { products, categories, loadProducts, loadCategories, editProductWithMedia, editProductTextDurably, isSkuTaken, getProductLinks } = useProductStore();
   const { invoices, loadInvoices } = useInvoiceStore();
   const { purchases, loadPurchases } = usePurchaseStore();
-  const { repairs, loadRepairs } = useRepairStore();
+  const { loadRepairs } = useRepairStore();
   const [editing, setEditing] = useState(false);
   // PURCHASE-EDIT D13 — „Edit item" aus der Einkaufsbearbeitung öffnet die Maske direkt und führt dorthin zurück.
   const [searchParams] = useSearchParams();
@@ -174,14 +175,6 @@ function ProductDetailPage() {
 
   useEffect(() => { loadCategories(); loadProducts(); loadRepairs(); loadInvoices(); loadPurchases(); }, [loadCategories, loadProducts, loadRepairs, loadInvoices, loadPurchases]);
 
-  // Plan §Repair §Own-Item: alle Repairs die mit diesem Produkt verlinkt sind —
-  // werden in einer eigenen Section unten angezeigt (Cost-Historie + Issue + Datum).
-  const productRepairs = useMemo(
-    () => repairs.filter(r => r.productId === id).sort((a, b) =>
-      (b.receivedAt || b.createdAt || '').localeCompare(a.receivedAt || a.createdAt || '')
-    ),
-    [repairs, id],
-  );
 
   const product = useMemo(() => products.find(p => p.id === id), [products, id]);
 
@@ -1878,59 +1871,11 @@ function ProductDetailPage() {
           </Card>
         </div>
 
-        {/* Repair History — alle Repairs (CUSTOMER + OWN) die dieses Produkt
-            betreffen. Bei OWN wird der Cost auf den Product-Cost addiert; sichtbar
-            hier als Audit-Trail. */}
-        {productRepairs.length > 0 && (
-          <div style={{ marginTop: 24 }}>
-            <Card>
-              <span className="text-overline" style={{ marginBottom: 16 }}>REPAIR HISTORY</span>
-              <div style={{ marginTop: 12 }}>
-                {productRepairs.map(rep => {
-                  const isOwn = rep.repairScope === 'OWN';
-                  // POST-PARITY PP-13/PP-14 — EINE Ableitung (`repairCostParts`) für Anzeige, Einstand und Marge.
-                  const totalCost = repairTotalCostInHouse(rep);
-                  return (
-                    <div key={rep.id}
-                      onClick={() => navigate(`/repairs/${rep.id}`)}
-                      className="cursor-pointer transition-colors"
-                      style={{ padding: '12px 14px', borderBottom: '1px solid #E5E9EE', display: 'grid', gridTemplateColumns: '120px 1fr 100px 130px 110px', gap: 16, alignItems: 'center' }}
-                      onMouseEnter={e => (e.currentTarget.style.background = 'rgba(15,15,16,0.03)')}
-                      onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <span className="font-mono" style={{ fontSize: 12, color: '#0F0F10' }}>{rep.repairNumber}</span>
-                      <div>
-                        <div style={{ fontSize: 13, color: '#0F0F10' }}>{rep.issueDescription || 'Repair'}</div>
-                        {rep.diagnosis && (
-                          <div style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>{rep.diagnosis}</div>
-                        )}
-                      </div>
-                      <span style={{
-                        fontSize: 11, padding: '3px 8px', borderRadius: 999, textAlign: 'center',
-                        background: isOwn ? 'rgba(170,149,110,0.12)' : 'rgba(113,93,227,0.06)',
-                        color: isOwn ? '#8A7548' : '#715DE3',
-                        border: `1px solid ${isOwn ? 'rgba(170,149,110,0.4)' : 'rgba(113,93,227,0.3)'}`,
-                      }}>{isOwn ? 'Own Item' : 'Customer'}</span>
-                      <span style={{ fontSize: 12, color: '#6B7280' }}>
-                        {rep.receivedAt ? new Date(rep.receivedAt).toLocaleDateString() : '—'}
-                      </span>
-                      <span className="font-mono" style={{ fontSize: 13, color: '#0F0F10', textAlign: 'right' }}>
-                        {totalCost > 0 ? `${fmt(totalCost)} BHD` : '—'}
-                      </span>
-                    </div>
-                  );
-                })}
-                {productRepairs.some(r => r.repairScope === 'OWN' && r.completedAt) && (
-                  <div className="flex justify-between" style={{ padding: '12px 14px', marginTop: 4, fontSize: 12, color: '#6B7280' }}>
-                    <span>Total Own-Item repair cost capitalized into purchase price</span>
-                    <span className="font-mono" style={{ color: '#0F0F10' }}>
-                      {fmt(productRepairs.filter(r => r.repairScope === 'OWN' && r.completedAt).reduce((s, r) => s + repairTotalCostInHouse(r), 0))} BHD
-                    </span>
-                  </div>
-                )}
-              </div>
-            </Card>
-          </div>
+        {/* ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026) — ersetzt die bisherige „Repair History": Reparaturen (eigene und
+            Kundenaufträge), Zusatzkosten (immer eine Ausgabe), Arbeiten ohne Kosten — chronologisch, mit Übersicht. Erfassen/Ändern
+            nur ADMIN/MANAGER; am PC2 über den Primary (item_costs.change / item_costs.product.get). */}
+        {!editing && (
+          <ItemCostsPanel productId={product.id} sku={product.sku ?? ''} canEdit={perm.isAdmin} onChanged={() => loadProducts()} />
         )}
       </div>
 
