@@ -1120,3 +1120,10 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
 - **Ab jetzt (Owner):** kleine Korrekturen lokal sammeln; Versionserhöhung und Release-Build nur mit ausdrücklicher
   Freigabe, ein separates Release nur bei kritischen Fehlern.
 - **Offen** unverändert: F-132-1..3, §13.4, G1/G2.
+
+## 14. Additional Costs & Item History (11.12.2026, lokal, nicht released)
+
+- Kanonisch: docs/ai/item-costs.md. Zusatzkosten nur als Ausgabe (Einkaufspreis/Los/Margin-VAT unverändert), neue primary-only
+  Tabelle item_cost_entries, Befehl item_costs.change (ADMIN/MANAGER) + Auskunft item_costs.product.get, PC2 über den Primary.
+- E1: eigene Reparaturen ab Stichtag settings repairs.own_cost_expense_since als Aufwand (RepairCosts); Historie unverändert.
+- Branch feature/item-costs (desktop-b1), kein Bump, kein Push, kein Release.
