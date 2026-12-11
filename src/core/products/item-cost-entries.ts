@@ -48,4 +48,3 @@ export function releaseItemCostsOfExpense(expenseId: string, now: string, reason
   // Die gelöschte Ausgabe gibt es nicht mehr: der Verweis wird gelöst (Fremdschlüssel), die Historie behält den Grund.
   getDatabase().run('UPDATE item_cost_entries SET expense_id = NULL WHERE expense_id = ?', [expenseId]);
 }
-
