@@ -37,6 +37,9 @@ pub struct SyncChange {
     pub group_seq: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_size: Option<i64>,
+    /// B2-G1 §11.6 — Prüfsumme der Gruppe (Größe > 1); der Empfänger prüft sie vor dem Anwenden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_checksum: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +91,9 @@ pub struct SyncPushChange {
     pub group_seq: Option<i64>,
     #[serde(default)]
     pub group_size: Option<i64>,
+    /// B2-G1 §11.6 — SHA-256 der kanonischen Gruppe (Pflicht bei Größe > 1; `routes.rs` `group_checksum`).
+    #[serde(default)]
+    pub group_checksum: Option<String>,
 }
 
 #[derive(Serialize)]

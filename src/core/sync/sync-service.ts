@@ -14,6 +14,7 @@ import { commitPulledBatch, applyChangesAtomic } from './durable-cursor';
 // can drive the REAL functions against a real sql.js database. Same implementation, one home.
 import { applySyncChange, assertSyncIdentifier, SyncPoisonError } from './apply-change';
 import { changelogPayload } from './changelog-payload';
+import { groupChecksum } from './group-checksum';
 import { prepareRecordImages, syncMediaGovernance, SYNC_RECORD_IMAGE_REJECTED } from './pulled-record-images';
 import { planPush, pushBody } from './push-batch';
 import { decideOwnEcho, MARK_PUSHED_SQL } from './own-echo';
@@ -189,6 +190,13 @@ setSyncGroupCloser((groupId, size) => {
   // am Primary ist es dieselbe Verbindung. Jede andere Abweichung: die Gruppe ist unvollständig → Rollback.
   if (n === 0) { console.warn(`[Sync] group ${groupId}: no entries in this database`); return; }
   if (n !== size) throw new Error(`B2-G1: sync group ${groupId} has ${n} entries, expected ${size} — the action is undone`);
+  // §11.6 — Prüfsumme über die kanonische Form (Position, Kennung, Tabelle, Datensatz, Aktion, Inhalt), in DERSELBEN
+  // Transaktion; Server und Empfänger prüfen damit Vollständigkeit, Inhalt und Reihenfolge.
+  if (size > 1) {
+    const rows = query('SELECT group_seq, change_id, table_name, record_id, action, data FROM sync_changelog WHERE group_id = ?', [groupId])
+      .map(r => ({ group_seq: Number(r.group_seq), change_id: String(r.change_id ?? ''), table_name: String(r.table_name), record_id: String(r.record_id), action: String(r.action), data: String(r.data) }));
+    db.run('UPDATE sync_changelog SET group_checksum = ? WHERE group_id = ?', [groupChecksum(groupId, size, rows), groupId]);
+  }
 });
 
 /** Ein Wächter über eine Handlung: der Rückruf wirft, wenn darin ein Abgleich-Eintrag nicht geschrieben werden konnte. */
@@ -247,8 +255,21 @@ export function trackChange(tableName: string, recordId: string, action: 'insert
     trackFailures++;
     console.error('[Sync] a sync change-log entry could not be written:', err);
     if (isTransactionActive()) markRollbackOnly('a sync change-log entry could not be written');
-    throw new Error(`SYNC_TRACK_FAILED: a sync change-log entry could not be written for ${tableName} — ${isTransactionActive() ? 'the whole action is undone' : 'the action is reported as failed'} (${err instanceof Error ? err.message : String(err)})`, { cause: err });
+    // Ohne Transaktion ist der Einzelschritt schon geschrieben: er bleibt nie ungetrackt. Eine dauerhafte Nachtrags-Marke
+    // (dieselbe Tabelle wie die Spiegel-Markierungen) trägt ihn beim nächsten Push als eigene Gruppe nach — mit dem
+    // dann aktuellen Stand der Zeile (oder `delete`). Gelingt auch die Marke nicht, ist die Datenbank nicht beschreibbar.
+    else if (!queueTrackRetry(tableName, recordId, action)) console.error('[Sync] retry mark could not be written either');
+    throw new Error(`SYNC_TRACK_FAILED: a sync change-log entry could not be written for ${tableName} — ${isTransactionActive() ? 'the whole action is undone' : 'the step is kept and queued for sync, reported as failed'} (${err instanceof Error ? err.message : String(err)})`, { cause: err });
   }
+}
+
+/** F-132-1 (Vertrag §1) — Nachtrags-Marke eines ungeklammerten Einzelschritts, dauerhaft gespeichert. */
+function queueTrackRetry(tableName: string, recordId: string, action: 'insert' | 'update' | 'delete'): boolean {
+  try {
+    getDatabase().run('INSERT INTO sync_mirror_dirty (table_name, record_id, action) VALUES (?, ?, ?)', [tableName, recordId, action]);
+    saveDatabase();
+    return true;
+  } catch { return false; }
 }
 
 // ── Push: Send local changes to server ──
@@ -281,7 +302,27 @@ export async function pushChanges(): Promise<number> {
 
   // B2-G1 — zuerst Ungesendetes. Nur wenn nichts mehr wartet: Gruppen, die hier ganz als „gestagt" (`synced = 3`)
   // stehen, ohne dass der Server sie abgeschlossen hat (seine Zwischenablage ging verloren) → erneut, idempotent.
-  const COLS = `id, table_name, record_id, action, data, change_id, group_id, group_seq, group_size`;
+  // B2-G1 (Vertrag §3) — eine Gruppe, die NACH dem Festhalten einer früheren entstand und dieselben Datensätze berührt,
+  // hängt von ihr ab: sie wird bei JEDEM Lauf mit festgehalten, bevor etwas ausgewählt wird (nie an ihr vorbei).
+  if (blockSyncGroups(db0, []).size > 0) saveDatabase();
+  // §11.6 — vor dem Senden: stimmt jede wartende Gruppe noch mit ihrer Prüfsumme überein? Eine nachträglich veränderte
+  // (oder unvollständige) Gruppe geht nie hinaus; sie wird samt abhängigen Gruppen festgehalten.
+  const verfaelscht = query(
+    `SELECT group_id, MAX(group_size) AS size, COUNT(DISTINCT group_checksum) AS k, MAX(group_checksum) AS sum FROM sync_changelog
+      WHERE synced IN (0, 3) AND group_id IS NOT NULL AND group_size > 1 GROUP BY group_id`,
+  ).filter((g) => {
+    const rows = query('SELECT group_seq, change_id, table_name, record_id, action, data FROM sync_changelog WHERE group_id = ?', [g.group_id])
+      .map(r => ({ group_seq: Number(r.group_seq), change_id: String(r.change_id ?? ''), table_name: String(r.table_name), record_id: String(r.record_id), action: String(r.action), data: String(r.data) }));
+    return Number(g.k) !== 1 || typeof g.sum !== 'string' || rows.length !== Number(g.size)
+      || groupChecksum(String(g.group_id), Number(g.size), rows) !== g.sum;
+  }).map((g) => String(g.group_id));
+  if (verfaelscht.length > 0) {
+    blockSyncGroups(db0, verfaelscht);
+    saveDatabase();
+    console.error(`[Sync] ${verfaelscht.length} change group(s) no longer match their checksum — held here, not sent (§11.6)`);
+  }
+
+  const COLS = `id, table_name, record_id, action, data, change_id, group_id, group_seq, group_size, group_checksum`;
   let unsynced = query(`SELECT ${COLS} FROM sync_changelog WHERE synced = 0 ORDER BY id ASC LIMIT 100`);
   if (unsynced.length === 0) {
     unsynced = query(
@@ -304,7 +345,8 @@ export async function pushChanges(): Promise<number> {
     ...(typeof row.change_id === 'string' && row.change_id ? { change_id: row.change_id } : {}),
     // B2-G1 — die Gruppe geht mit (Server: Staging bis vollständig). Historische Einträge: ohne Angaben.
     ...(typeof row.group_id === 'string' && row.group_id && row.group_size != null
-      ? { group_id: row.group_id, group_seq: Number(row.group_seq), group_size: Number(row.group_size) } : {}),
+      ? { group_id: row.group_id, group_seq: Number(row.group_seq), group_size: Number(row.group_size),
+          ...(typeof row.group_checksum === 'string' && row.group_checksum ? { group_checksum: row.group_checksum } : {}) } : {}),
   }));
   const plan = planPush(all);
   const db = getDatabase();
@@ -398,7 +440,8 @@ export async function pushChanges(): Promise<number> {
 export function blockSyncGroups(db: ReturnType<typeof getDatabase>, groupIds: string[]): Set<string> {
   const all = new Set<string>();
   let next = [...new Set(groupIds)];
-  while (next.length > 0) {
+  // Ohne Startgruppen: nur die Kaskade aus dem schon Festgehaltenen (später entstandene abhängige Gruppen).
+  for (;;) {
     for (const g of next) { all.add(g); db.run(`UPDATE sync_changelog SET synced = 2 WHERE group_id = ? AND synced IN (0, 3)`, [g]); }
     const r = db.exec(
       `SELECT DISTINCT n.group_id FROM sync_changelog n
@@ -407,6 +450,7 @@ export function blockSyncGroups(db: ReturnType<typeof getDatabase>, groupIds: st
         WHERE n.synced IN (0, 3) AND n.group_id IS NOT NULL`,
     );
     next = (r[0]?.values ?? []).map(v => v[0] as string).filter(g => !all.has(g));
+    if (next.length === 0) break;
   }
   return all;
 }

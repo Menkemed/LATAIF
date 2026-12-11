@@ -19,22 +19,27 @@
 // Nicht gespiegelt (Grenze): der Altgold-Handel (scrap_trades, scrap_trade_lines, scrap_trade_payments) — Kopf und Zeilen tragen
 // Bildspalten (images_purchase/images_sale), die nach der Medienregel nicht über den Legacy-Abgleich reisen; nur Sicherung.
 
+import SYNC_BUSINESS_SCHEMA from './sync-business-schema.json' with { type: 'json' };
+
+/** Abgleich-Tabellen (Manifest): Nachtrags-Marken eines ungeklammerten Einzelschritts (F-132-1) gelten für jede davon. */
+const SYNC_TABLES = new Set(Object.keys((SYNC_BUSINESS_SCHEMA as unknown as { tables: Record<string, unknown> }).tables));
+
 /** Eine gespiegelte Tabelle mit den Operationen ihrer Schreiber (der Drift-Test liest genau diese Aufrufe). */
 function syncMirror(table: string, ops: ReadonlyArray<'insert' | 'update' | 'delete'>): { table: string; ops: ReadonlyArray<'insert' | 'update' | 'delete'> } {
   return { table, ops };
 }
 
 export const SYNC_MIRRORED_TABLES = [
-  syncMirror('vat_filings', ['insert']),
-  syncMirror('item_participations', ['insert', 'update']),
-  syncMirror('item_partner_movements', ['insert', 'update']),
-  syncMirror('purchase_edits', ['insert']),
-  syncMirror('cost_corrections', ['insert', 'update']),
-  syncMirror('supplier_credit_refunds', ['insert', 'update']),
-  syncMirror('customer_credit_refunds', ['insert', 'update']),
-  syncMirror('customer_credit_offsets', ['insert', 'update']),
-  syncMirror('agent_share_movements', ['insert', 'update']),
-  syncMirror('item_cost_entries', ['insert', 'update']),
+  syncMirror('vat_filings', ['insert', 'update', 'delete']),
+  syncMirror('item_participations', ['insert', 'update', 'delete']),
+  syncMirror('item_partner_movements', ['insert', 'update', 'delete']),
+  syncMirror('purchase_edits', ['insert', 'update', 'delete']),
+  syncMirror('cost_corrections', ['insert', 'update', 'delete']),
+  syncMirror('supplier_credit_refunds', ['insert', 'update', 'delete']),
+  syncMirror('customer_credit_refunds', ['insert', 'update', 'delete']),
+  syncMirror('customer_credit_offsets', ['insert', 'update', 'delete']),
+  syncMirror('agent_share_movements', ['insert', 'update', 'delete']),
+  syncMirror('item_cost_entries', ['insert', 'update', 'delete']),
 ] as const;
 
 const OLD_OR_NEW: Record<string, string> = { insert: 'NEW', update: 'NEW', delete: 'OLD' };
@@ -90,7 +95,7 @@ export function flushSyncMirror(db: MirrorDb, track: Track, enabled: boolean): n
       seen.set(k, e);
     }
     for (const e of seen.values()) {
-      if (!SYNC_MIRRORED_TABLES.some((m) => m.table === e.table)) continue;
+      if (!SYNC_TABLES.has(e.table)) continue;
       const exists = has(db, `SELECT 1 FROM ${e.table} WHERE id = ?`, [e.id]);
       if (exists) { track(e.table, e.id, e.inserted ? 'insert' : 'update', {}); n++; }
       else if (!e.inserted) { track(e.table, e.id, 'delete', {}); n++; }

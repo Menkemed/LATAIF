@@ -63,6 +63,8 @@ export async function commitPulledBatch(ops: DurableCursorOps): Promise<void> {
 // aufrufende commitPulledBatch erreicht dann weder durableSave noch setCursor → Cursor bleibt alt
 // → der naechste Pull liefert den GESAMTEN Batch erneut (applyUpsert/DELETE ist idempotent).
 
+import { groupChecksum } from './group-checksum.ts';
+
 export interface SyncChangeRef {
   id?: number | string;
   table_name: string;
@@ -77,11 +79,15 @@ export interface SyncChangeRef {
   group_id?: string | null;
   group_seq?: number | null;
   group_size?: number | null;
+  /** B2-G1 §11.6 — Prüfsumme der Gruppe (Größe > 1; fehlt bei älteren Servern). */
+  group_checksum?: string | null;
 }
 
 /** B2-G2 — Ablehnungscodes einer Gruppe als Ganzes (ein Mitglied vergiftet / die Gruppe kam unvollständig an). */
 export const SYNC_GROUP_MEMBER_QUARANTINED = 'SYNC_GROUP_MEMBER_QUARANTINED';
 export const SYNC_GROUP_INCOMPLETE = 'SYNC_GROUP_INCOMPLETE';
+/** B2-G1 §11.6 — Inhalt oder Reihenfolge der Gruppe passt nicht zu ihrer Prüfsumme. */
+export const SYNC_GROUP_CHECKSUM_MISMATCH = 'SYNC_GROUP_CHECKSUM_MISMATCH';
 
 // Fehler mit genau dem Kontext, der zum Nachvollziehen noetig ist — OHNE Payload/sensible Daten.
 export class SyncApplyError extends Error {
@@ -165,6 +171,14 @@ export function applyChangesAtomic(changes: SyncChangeRef[], ops: BatchApplyOps)
         const complete = members.length === size && members.every((m, k) => Number(m.group_seq) === k + 1);
         if (!complete) {
           for (const m of members) ops.onPoison!(m, SYNC_GROUP_INCOMPLETE);
+          continue;
+        }
+        const sum = members.find((m) => typeof m.group_checksum === 'string' && m.group_checksum)?.group_checksum;
+        if (sum && (members.some((m) => m.group_checksum !== sum) || groupChecksum(String(change.group_id), size, members.map((m) => ({
+          group_seq: Number(m.group_seq), change_id: String(m.change_id ?? ''), table_name: m.table_name, record_id: m.record_id,
+          action: m.action, data: String(m.data ?? ''),
+        }))) !== sum)) {
+          for (const m of members) ops.onPoison!(m, SYNC_GROUP_CHECKSUM_MISMATCH);
           continue;
         }
         ops.groupSavepoint!();

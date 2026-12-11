@@ -2912,6 +2912,8 @@ function runMigrations(database: Database): void {
     `ALTER TABLE sync_changelog ADD COLUMN group_id TEXT`,
     `ALTER TABLE sync_changelog ADD COLUMN group_seq INTEGER`,
     `ALTER TABLE sync_changelog ADD COLUMN group_size INTEGER`,
+    // B2-G1 §11.6 — Prüfsumme der Gruppe (Vollständigkeit, Inhalt, Reihenfolge), beim Abschluss; nur Größe > 1.
+    `ALTER TABLE sync_changelog ADD COLUMN group_checksum TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_sync_changelog_group ON sync_changelog(group_id, group_seq) WHERE group_id IS NOT NULL`,
     // RECOVERY (§15.3) — lokale Markierungen der gespiegelten Primary-only-Tabellen (Trigger, primary-mirror.ts) und die
     // Marke „Bestand einmal eingereiht". Beide nie synchronisiert.

@@ -328,7 +328,8 @@ CREATE TABLE IF NOT EXISTS sync_changelog (
   change_id   TEXT,              -- B2-I1: dauerhafte Kennung (Zufalls-UUID), NULL = historisch
   group_id    TEXT,              -- B2-G1: Vorgangsgruppe (äußerste Transaktion), NULL = historisch (Einzelgruppe)
   group_seq   INTEGER,           -- B2-G1: Position in der Gruppe (1..n)
-  group_size  INTEGER            -- B2-G1: gesetzt beim äußersten Commit (Abschluss); NULL bei gesetzter group_id = offen
+  group_size  INTEGER,           -- B2-G1: gesetzt beim äußersten Commit (Abschluss); NULL bei gesetzter group_id = offen
+  group_checksum TEXT            -- B2-G1 §11.6: SHA-256 der Gruppe (group-checksum.ts), beim Abschluss; nur Größe > 1
 );
 
 -- ── SYNC CHANGE QUARANTINE (M6-B3A §9) ──

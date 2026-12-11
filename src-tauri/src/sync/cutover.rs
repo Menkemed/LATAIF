@@ -1352,7 +1352,7 @@ mod tests {
             table_name: "products".into(),
             record_id: id.into(),
             action: "update".into(),
-            data: format!("{{\"id\":\"{id}\"}}"), group_id: None, group_seq: None, group_size: None
+            data: format!("{{\"id\":\"{id}\"}}"), group_id: None, group_seq: None, group_size: None, group_checksum: None
         }
     }
 

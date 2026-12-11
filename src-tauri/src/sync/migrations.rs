@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS sync_group_staging (
     user_id     TEXT,
     created_at  TEXT NOT NULL,
     staged_at   TEXT NOT NULL,
+    group_checksum TEXT,
     PRIMARY KEY (tenant_id, change_id),
     UNIQUE (tenant_id, group_id, group_seq)
 );
@@ -99,6 +100,7 @@ const V0022_SQL: &str = r#"
 ALTER TABLE sync_changelog ADD COLUMN group_id TEXT;
 ALTER TABLE sync_changelog ADD COLUMN group_seq INTEGER;
 ALTER TABLE sync_changelog ADD COLUMN group_size INTEGER;
+ALTER TABLE sync_changelog ADD COLUMN group_checksum TEXT;
 CREATE INDEX IF NOT EXISTS idx_sync_changelog_group ON sync_changelog (tenant_id, group_id, group_seq) WHERE group_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sync_group_staging (
     tenant_id   TEXT NOT NULL,
@@ -114,6 +116,7 @@ CREATE TABLE IF NOT EXISTS sync_group_staging (
     user_id     TEXT,
     created_at  TEXT NOT NULL,
     staged_at   TEXT NOT NULL,
+    group_checksum TEXT,
     PRIMARY KEY (tenant_id, change_id),
     UNIQUE (tenant_id, group_id, group_seq)
 );
@@ -2009,10 +2012,10 @@ mod tests {
         let before = columns(&conn, "sync_changelog");
         run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         let after = columns(&conn, "sync_changelog");
-        // B2-G2 (v0022) — drei weitere additive, nullbare Spalten für Vorgangsgruppen, ebenfalls hinten angefügt.
-        assert_eq!(after.len(), before.len() + 6);
+        // B2-G2 (v0022) — vier weitere additive, nullbare Spalten für Vorgangsgruppen (§11.6: mit Prüfsumme), hinten angefügt.
+        assert_eq!(after.len(), before.len() + 7);
         assert_eq!(&after[..before.len()], &before[..], "existing columns keep position");
-        assert_eq!(&after[before.len()..], &["record_revision", "operation_id", "protocol_version", "group_id", "group_seq", "group_size"]);
+        assert_eq!(&after[before.len()..], &["record_revision", "operation_id", "protocol_version", "group_id", "group_seq", "group_size", "group_checksum"]);
     }
 
     // ── 6. Nothing is auto-populated ─────────────────────────────────────────

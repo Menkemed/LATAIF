@@ -638,7 +638,8 @@ pub fn apply_legacy_push_batch_acked(
         match (&change.group_id, change.group_seq, change.group_size) {
             (None, None, None) => {}
             (Some(gid), Some(seq), Some(size))
-                if change.change_id.is_some() && is_change_id(gid) && size >= 1 && seq >= 1 && seq <= size => {}
+                if change.change_id.is_some() && is_change_id(gid) && size >= 1 && seq >= 1 && seq <= size
+                    && (size == 1 || change.group_checksum.as_deref().is_some_and(is_group_checksum)) => {}
             _ => {
                 eprintln!("[sync] push refused: SYNC_GROUP_INVALID");
                 return Err(PushBatchError::GroupInvalid);
@@ -754,17 +755,19 @@ pub fn apply_legacy_push_batch_acked(
         // Reihenfolge ihrer Positionen und in DIESER Transaktion, in den Log (zusammenhängende Ids).
         if let (Some(gid), Some(seq), Some(size)) = (&change.group_id, change.group_seq, change.group_size) {
             if size > 1 {
-                let staged: Option<(String, i64, i64, String, String, String, String)> = tx
+                let staged: Option<(String, i64, i64, String, String, String, String, Option<String>)> = tx
                     .query_row(
-                        "SELECT group_id, group_seq, group_size, table_name, record_id, action, data FROM sync_group_staging
+                        "SELECT group_id, group_seq, group_size, table_name, record_id, action, data, group_checksum FROM sync_group_staging
                           WHERE tenant_id = ?1 AND change_id = ?2",
                         rusqlite::params![tenant_id, cid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
                     )
                     .optional()?;
-                if let Some((g, s, n, t, rec, a, d)) = staged {
-                    // Wiederholung eines schon gestagten Teils (verlorene Antwort, Neustart): idempotent.
-                    if g == *gid && s == seq && n == size && t == change.table_name && rec == change.record_id && a == change.action && d == change.data {
+                if let Some((g, s, n, t, rec, a, d, sum)) = staged {
+                    // Wiederholung eines schon gestagten Teils (verlorene Antwort, Neustart): idempotent — nur unverändert,
+                    // mit derselben Prüfsumme (§11.6).
+                    if g == *gid && s == seq && n == size && t == change.table_name && rec == change.record_id && a == change.action && d == change.data
+                        && sum == change.group_checksum {
                         acks.push(PushAck { change_id: Some(cid.clone()), status: "staged", server_id: 0 });
                     } else {
                         conflicts.push(cid.clone());
@@ -772,22 +775,24 @@ pub fn apply_legacy_push_batch_acked(
                     continue;
                 }
                 // Alle Teile einer Gruppe nennen dieselbe Größe.
-                let other_size: Option<i64> = tx
+                let other: Option<(i64, Option<String>)> = tx
                     .query_row(
-                        "SELECT group_size FROM sync_group_staging WHERE tenant_id = ?1 AND group_id = ?2 LIMIT 1",
+                        "SELECT group_size, group_checksum FROM sync_group_staging WHERE tenant_id = ?1 AND group_id = ?2 LIMIT 1",
                         rusqlite::params![tenant_id, gid],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
-                if other_size.is_some_and(|n| n != size) {
+                // Alle Teile nennen dieselbe Größe und dieselbe Prüfsumme.
+                if other.as_ref().is_some_and(|(n, s)| *n != size || *s != change.group_checksum) {
                     eprintln!("[sync] push refused: SYNC_GROUP_INVALID (size mismatch)");
                     return Err(PushBatchError::GroupInvalid);
                 }
                 let inserted = tx.execute(
                     "INSERT OR IGNORE INTO sync_group_staging (tenant_id, branch_id, group_id, group_seq, group_size, change_id,
-                         table_name, record_id, action, data, user_id, created_at, staged_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
-                    rusqlite::params![tenant_id, branch_id, gid, seq, size, cid, change.table_name, change.record_id, change.action, change.data, user_id, now],
+                         table_name, record_id, action, data, user_id, created_at, staged_at, group_checksum)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+                    rusqlite::params![tenant_id, branch_id, gid, seq, size, cid, change.table_name, change.record_id, change.action, change.data, user_id, now,
+                                      change.group_checksum],
                 )?;
                 if inserted == 0 {
                     // Dieselbe Position mit einer anderen Kennung: widersprüchlich.
@@ -801,11 +806,18 @@ pub fn apply_legacy_push_batch_acked(
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
                 if count == size && lo == 1 && hi == size {
+                    // §11.6 — Vollständigkeit, Inhalt und Reihenfolge: die Prüfsumme über die gestagten Positionen muss der
+                    // genannten entsprechen; sonst geht NICHTS in den Log (ganzer Stapel zurück, Gruppe bleibt sichtbar gestagt).
+                    let computed = staged_group_checksum(&tx, tenant_id, gid, size)?;
+                    if change.group_checksum.as_deref() != Some(computed.as_str()) {
+                        eprintln!("[sync] push refused: SYNC_GROUP_INVALID (checksum mismatch)");
+                        return Err(PushBatchError::GroupInvalid);
+                    }
                     tx.execute(
                         "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
-                                                     operation_id, protocol_version, group_id, group_seq, group_size)
+                                                     operation_id, protocol_version, group_id, group_seq, group_size, group_checksum)
                          SELECT tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
-                                change_id, 3, group_id, group_seq, group_size
+                                change_id, 3, group_id, group_seq, group_size, group_checksum
                            FROM sync_group_staging WHERE tenant_id = ?1 AND group_id = ?2 ORDER BY group_seq",
                         rusqlite::params![tenant_id, gid],
                     )?;
@@ -1491,7 +1503,7 @@ async fn sync_pull_read(
             .prepare(
                 // B2-I2 — die Kennung reist mit (`operation_id`, NULL bei historischen Zeilen).
                 "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id,
-                        group_id, group_seq, group_size
+                        group_id, group_seq, group_size, group_checksum
                  FROM sync_changelog
                  WHERE tenant_id = ?1 AND id > ?2
                  ORDER BY id ASC LIMIT 1000",
@@ -1512,6 +1524,7 @@ async fn sync_pull_read(
                     group_id: row.get(8)?,
                     group_seq: row.get(9)?,
                     group_size: row.get(10)?,
+                    group_checksum: row.get(11)?,
                 })
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -1600,18 +1613,51 @@ pub fn extend_to_group_end(
     if size <= 1 || last.group_seq == Some(size) { return Ok(rows); }
     let last_id = last.id;
     let mut stmt = db.prepare(
-        "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id, group_id, group_seq, group_size
+        "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id, group_id, group_seq, group_size, group_checksum
            FROM sync_changelog WHERE tenant_id = ?1 AND group_id = ?2 AND id > ?3 ORDER BY id ASC",
     )?;
     let more = stmt.query_map(rusqlite::params![tenant_id, gid, last_id], |row| {
         Ok(SyncChange {
             id: row.get(0)?, table_name: row.get(1)?, record_id: row.get(2)?, branch_id: row.get(3)?, action: row.get(4)?,
             data: row.get(5)?, created_at: row.get(6)?, change_id: row.get(7)?, group_id: row.get(8)?, group_seq: row.get(9)?,
-            group_size: row.get(10)?,
+            group_size: row.get(10)?, group_checksum: row.get(11)?,
         })
     })?;
     for r in more { rows.push(r?); }
     Ok(rows)
+}
+
+/// B2-G1 §11.6 — 64 Kleinbuchstaben-Hex (SHA-256).
+fn is_group_checksum(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// B2-G1 §11.6 — kanonische Gruppenform v1, Byte für Byte wie `src/core/sync/group-checksum.ts`:
+/// `lataif-sync-group-v1\n<group_id>\n<size>\n` und je Position aufsteigend
+/// `<seq>\n<change_id>\n<table>\n<record_id>\n<action>\n<Byte-Länge data>\n<data>\n`; SHA-256 hex.
+pub fn group_checksum(group_id: &str, size: i64, rows: &[(i64, String, String, String, String, String)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted: Vec<&(i64, String, String, String, String, String)> = rows.iter().collect();
+    sorted.sort_by_key(|r| r.0);
+    let mut h = Sha256::new();
+    h.update(format!("lataif-sync-group-v1\n{group_id}\n{size}\n").as_bytes());
+    for (seq, cid, t, rec, a, d) in sorted {
+        h.update(format!("{seq}\n{cid}\n{t}\n{rec}\n{a}\n{}\n", d.len()).as_bytes());
+        h.update(d.as_bytes());
+        h.update(b"\n");
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn staged_group_checksum(tx: &rusqlite::Transaction<'_>, tenant_id: &str, gid: &str, size: i64) -> rusqlite::Result<String> {
+    let mut stmt = tx.prepare(
+        "SELECT group_seq, change_id, table_name, record_id, action, data FROM sync_group_staging
+          WHERE tenant_id = ?1 AND group_id = ?2 ORDER BY group_seq",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![tenant_id, gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(group_checksum(gid, size, &rows))
 }
 
 /// B2-G2 — `GROUP_STALLED`: Gruppen, deren Teile seit über 24 h unvollständig im Staging stehen (nie still gelöscht).
@@ -2034,7 +2080,7 @@ mod legacy_push_tests {
             table_name: table.into(),
             record_id: record_id.into(),
             action: action.into(),
-            data: format!("{{\"id\":\"{record_id}\"}}"), group_id: None, group_seq: None, group_size: None
+            data: format!("{{\"id\":\"{record_id}\"}}"), group_id: None, group_seq: None, group_size: None, group_checksum: None
         }
     }
 
@@ -2362,7 +2408,7 @@ mod legacy_push_tests {
             action: "update".into(),
             data: "{}".into(),
             created_at: "n".into(),
-            change_id: None, group_id: None, group_seq: None, group_size: None
+            change_id: None, group_id: None, group_seq: None, group_size: None, group_checksum: None
         }
     }
 
@@ -2823,7 +2869,7 @@ mod legacy_push_tests {
             table_name: "products".into(), // canonical, allowed — passes BOTH the denylist and charset
             record_id: "p1".into(),
             action: "update".into(),
-            data: "{\"BadColumn\": 1, \"another bad\": 2}".into(), group_id: None, group_seq: None, group_size: None, // invalid column names in the payload
+            data: "{\"BadColumn\": 1, \"another bad\": 2}".into(), group_id: None, group_seq: None, group_size: None, group_checksum: None, // invalid column names in the payload
         };
         let r = push(&mut conn, &[poisoned]);
         assert!(
@@ -2848,7 +2894,7 @@ mod legacy_push_tests {
             table_name: "products".into(),
             record_id: "p2".into(),
             action: "update".into(),
-            data: "{\"bad_column\": 1}".into(), group_id: None, group_seq: None, group_size: None
+            data: "{\"bad_column\": 1}".into(), group_id: None, group_seq: None, group_size: None, group_checksum: None
         };
         let r2 = push(&mut conn2, &[field_poison]);
         assert!(
@@ -2943,14 +2989,14 @@ mod legacy_push_tests {
             action: action.into(),
             data: data.into(),
             created_at: "n".into(),
-            change_id: None, group_id: None, group_seq: None, group_size: None
+            change_id: None, group_id: None, group_seq: None, group_size: None, group_checksum: None
         }
     }
     fn pull_d(id: i64, table: &str, action: &str, data: &str) -> SyncChange {
         pull_full(id, table, &format!("r{id}"), action, data)
     }
     fn pchg(table: &str, record: &str, action: &str, data: &str) -> SyncPushChange {
-        SyncPushChange { table_name: table.into(), record_id: record.into(), action: action.into(), data: data.into(), change_id: None, group_id: None, group_seq: None, group_size: None }
+        SyncPushChange { table_name: table.into(), record_id: record.into(), action: action.into(), data: data.into(), change_id: None, group_id: None, group_seq: None, group_size: None, group_checksum: None }
     }
     fn open_quarantine(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM sync_change_quarantine WHERE state='open'", [], |r| r.get(0)).unwrap()
@@ -3158,8 +3204,9 @@ mod legacy_push_tests {
         // ACTIVE → REVERSED), never deleted (57 → 59 insert, 41 → 43 update).
         // CUSTOMER ACCOUNT B1: party_offsets (invoice ↔ loan offset) is inserted and set REVERSED, never deleted
         // (59 → 60 insert, 43 → 44 update).
-        // RECOVERY (§15.3): 10 mirrored primary-only tables (10 insert, 8 update, no delete) → 70/52/39.
-        assert_eq!((ins, upd, del), (70, 52, 39),"insert/update/delete table counts (O1: some tables have all 3; O4: e.g. purchase_inbox has no delete)");
+        // RECOVERY (§15.3/§15.5): 10 mirrored primary-only tables (insert, update, delete each — a deletion outside the app
+        // must not be revived by a rebuild) → 70/54/49.
+        assert_eq!((ins, upd, del), (70, 54, 49),"insert/update/delete table counts (O1: some tables have all 3; O4: e.g. purchase_inbox has no delete)");
     }
 
     // O6 — a mixed batch with one disallowed operation writes NOTHING (all-or-nothing).
@@ -3381,7 +3428,15 @@ mod legacy_push_tests {
                 group_id: Some(G.into()),
                 group_seq: Some(seq),
                 group_size: Some(size),
+                group_checksum: if size > 1 { Some(summe(size)) } else { None },
             }
+        }
+        /// Prüfsumme der Standardgruppe G mit den Teilen n = 1..size (wie `teil(n, n, size)`).
+        fn summe(size: i64) -> String {
+            let rows: Vec<(i64, String, String, String, String, String)> = (1..=size)
+                .map(|k| (k, cid(k as u32), "products".into(), format!("p{k}"), "update".into(), format!(r#"{{"id":"p{k}"}}"#)))
+                .collect();
+            group_checksum(G, size, &rows)
         }
         fn acked(conn: &mut Connection, changes: &[SyncPushChange]) -> Result<Vec<PushAck>, PushBatchError> {
             apply_legacy_push_batch_acked(conn, "tenant-1", "branch-main", "self-desktop", "2026-12-11", changes)
@@ -3452,6 +3507,55 @@ mod legacy_push_tests {
             assert_eq!(staging(&conn), 0);
         }
 
+        // §11.6 — derselbe Vektor wie test/b2-sync/g3-group-checksum.test.ts (TS group-checksum.ts): Byte für Byte gleich.
+        #[test]
+        fn g3_pruefsumme_gleich_wie_typescript() {
+            let rows = vec![
+                (2, cid(2), "products".to_string(), "p2".to_string(), "delete".to_string(), "{}".to_string()),
+                (1, cid(1), "products".to_string(), "p1".to_string(), "update".to_string(), r#"{"id":"p1","name":"Ä\nx"}"#.to_string()),
+            ];
+            assert_eq!(group_checksum(G, 2, &rows), "6c0e7733c75ae2a51ce028d99a728f987d06d0dad707f663b837adbb6dbc549a");
+        }
+
+        #[test]
+        fn g3_pruefsumme_vollstaendigkeit_inhalt_reihenfolge_wiederholung() {
+            // fehlt bei Größe > 1 → abgelehnt
+            let mut conn = db_g();
+            let mut ohne = teil(1, 1, 2); ohne.group_checksum = None;
+            assert!(matches!(acked(&mut conn, &[ohne]), Err(PushBatchError::GroupInvalid)), "ohne Prüfsumme");
+            let mut kaputt = teil(1, 1, 2); kaputt.group_checksum = Some("xyz".into());
+            assert!(matches!(acked(&mut conn, &[kaputt]), Err(PushBatchError::GroupInvalid)), "keine SHA-256");
+            // falsche Prüfsumme (gültige Form) → beim Abschluss NICHTS im Log, ganzer Stapel zurück
+            let falsch = "0".repeat(64);
+            let mut a = teil(1, 1, 2); a.group_checksum = Some(falsch.clone());
+            let mut b = teil(2, 2, 2); b.group_checksum = Some(falsch.clone());
+            assert!(matches!(acked(&mut conn, &[a, b]), Err(PushBatchError::GroupInvalid)), "Prüfsumme passt nicht");
+            assert_eq!((log(&conn), staging(&conn)), (0, 0));
+            // Inhalt geändert (Teil 2 mit anderem Inhalt, Prüfsumme der echten Gruppe) → abgelehnt
+            let mut c = teil(2, 2, 2); c.data = r#"{"id":"p2","name":"anders"}"#.into();
+            assert!(matches!(acked(&mut conn, &[teil(1, 1, 2), c]), Err(PushBatchError::GroupInvalid)), "Inhalt");
+            assert_eq!((log(&conn), staging(&conn)), (0, 0));
+            // Reihenfolge vertauscht (Positionen getauscht) → abgelehnt
+            let mut d = teil(1, 2, 2); let mut e = teil(2, 1, 2);
+            d.group_checksum = Some(summe(2)); e.group_checksum = Some(summe(2));
+            assert!(matches!(acked(&mut conn, &[d, e]), Err(PushBatchError::GroupInvalid)), "Reihenfolge");
+            assert_eq!((log(&conn), staging(&conn)), (0, 0));
+            // in Teilen, Wiederholung unverändert → staged, dann vollständig → committed
+            assert_eq!(acked(&mut conn, &[teil(1, 1, 2)]).unwrap()[0].status, "staged");
+            assert_eq!(acked(&mut conn, &[teil(1, 1, 2)]).unwrap()[0].status, "staged", "unveränderte Wiederholung");
+            // Wiederholung desselben Teils mit anderer Prüfsumme → Konflikt, nichts geschrieben
+            let mut f = teil(1, 1, 2); f.group_checksum = Some("1".repeat(64));
+            assert!(matches!(acked(&mut conn, &[f]), Err(PushBatchError::ChangeIdConflict(_))), "geänderte Wiederholung");
+            // weiterer Teil mit anderer Prüfsumme als der gestagte → abgelehnt
+            let mut g = teil(2, 2, 2); g.group_checksum = Some("2".repeat(64));
+            assert!(matches!(acked(&mut conn, &[g]), Err(PushBatchError::GroupInvalid)), "Teile nennen verschiedene Prüfsummen");
+            assert_eq!(acked(&mut conn, &[teil(2, 2, 2)]).unwrap()[0].status, "committed");
+            assert_eq!((log(&conn), staging(&conn)), (2, 0));
+            let s: Vec<Option<String>> = conn.prepare("SELECT group_checksum FROM sync_changelog ORDER BY id").unwrap()
+                .query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+            assert_eq!(s, vec![Some(summe(2)), Some(summe(2))], "die Prüfsumme reist im Log mit (Pull)");
+        }
+
         #[test]
         fn g2_pull_fenster_schneidet_keine_gruppe() {
             let mut conn = db_g();
@@ -3462,7 +3566,7 @@ mod legacy_push_tests {
                 .query_map([], |row| Ok(SyncChange {
                     id: row.get(0)?, table_name: row.get(1)?, record_id: row.get(2)?, branch_id: row.get(3)?, action: row.get(4)?,
                     data: row.get(5)?, created_at: row.get(6)?, change_id: row.get(7)?, group_id: row.get(8)?, group_seq: row.get(9)?,
-                    group_size: row.get(10)?,
+                    group_size: row.get(10)?, group_checksum: None,
                 })).unwrap().map(|r| r.unwrap()).collect();
             let ext = extend_to_group_end(&conn, "tenant-1", first).unwrap();
             assert_eq!(ext.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 2, 3]);
@@ -3506,7 +3610,7 @@ mod legacy_push_tests {
                 record_id: record.into(),
                 action: "update".into(),
                 data: data.into(),
-                change_id: Some(id.into()), group_id: None, group_seq: None, group_size: None
+                change_id: Some(id.into()), group_id: None, group_seq: None, group_size: None, group_checksum: None
             }
         }
         fn acked(conn: &mut Connection, changes: &[SyncPushChange]) -> Result<Vec<PushAck>, PushBatchError> {

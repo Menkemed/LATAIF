@@ -38,7 +38,8 @@
     "agent_share_movements": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -240,7 +241,8 @@
     "cost_corrections": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -325,7 +327,8 @@
     "customer_credit_offsets": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -349,7 +352,8 @@
     "customer_credit_refunds": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -823,7 +827,8 @@
     "item_cost_entries": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -855,7 +860,8 @@
     "item_participations": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -885,7 +891,8 @@
     "item_partner_movements": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -1475,7 +1482,9 @@
     },
     "purchase_edits": {
       "allowed_operations": [
-        "insert"
+        "insert",
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -1930,7 +1939,8 @@
     "supplier_credit_refunds": {
       "allowed_operations": [
         "insert",
-        "update"
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
@@ -2034,7 +2044,9 @@
     },
     "vat_filings": {
       "allowed_operations": [
-        "insert"
+        "insert",
+        "update",
+        "delete"
       ],
       "record_id_field": "id",
       "allowed_fields": [
