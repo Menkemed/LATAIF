@@ -88,6 +88,9 @@ const LEGACY_LOCAL_NON_SYNC = new Set<string>([
   // v0.8.121 I COLLECTED: Abzüge und Anteilsbewegungen je Transfer — primary-only; PC2 liest/schreibt über die Brücke.
   'agent_transfer_collection',
   'agent_share_movements',
+  // ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026): Zuordnung Ausgabe ↔ Artikel, Arbeit ohne Kosten — primary-only wie
+  // cost_corrections; PC2 liest über item_costs.product.get (die Ausgaben selbst reisen normal).
+  'item_cost_entries',
 ]);
 const LOCAL_INACTIVE_MEDIA = new Set<string>(MEDIA_TABLES);
 const DEPRECATED_OR_UNREACHABLE_DDL = new Set<string>(); // none; see §2 note below.
@@ -132,7 +135,8 @@ for (const t of LEGACY_SYNC_APPLY) ok(actualLegacy.has(t), `sync_apply table ${t
 // v0.8.101 S5: +1 primary-only table customer_credit_offsets → 32.
 // ARTIKELVARIANTEN: +1 primary-only table product_models → 33.
 // v0.8.121 I COLLECTED: +2 primary-only tables agent_transfer_collection, agent_share_movements → 35.
-ok(LEGACY_LOCAL_NON_SYNC.size === 35, `legacy_local_non_sync = 35 (got ${LEGACY_LOCAL_NON_SYNC.size})`);
+// ADDITIONAL COSTS & ITEM HISTORY: +1 primary-only table item_cost_entries → 36.
+ok(LEGACY_LOCAL_NON_SYNC.size === 36, `legacy_local_non_sync = 36 (got ${LEGACY_LOCAL_NON_SYNC.size})`);
 ok(DEPRECATED_OR_UNREACHABLE_DDL.size === 0, 'deprecated_or_unreachable_ddl is empty (nothing unreachable)');
 
 // media: scanner sees them (anti-hiding), they equal MEDIA_TABLES, none is synced

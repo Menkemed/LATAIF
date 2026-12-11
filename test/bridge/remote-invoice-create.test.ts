@@ -225,6 +225,7 @@ const payloadFor = (customerId: string, lotId: string | null, unitPrice = 150) =
   // BULK METAL V1 — vier manuelle Lot-Aktionen und vier Lesebefehle gehören zum ausgelieferten Zustand.
   await import('../../src/core/bridge/bulk-metal-commands.ts');
   await import('../../src/core/bridge/stock-adjustment-commands.ts');
+  await import('../../src/core/bridge/item-cost-commands.ts');
   await import('../../src/core/bridge/party-commands.ts');
   // B1 OPENING ACCOUNTING — Eröffnungsbelege (Owner) und die Übersicht von Settings → Opening Balances.
   await import('../../src/core/bridge/opening-accounting-commands.ts');
@@ -237,7 +238,7 @@ const payloadFor = (customerId: string, lotId: string | null, unitPrice = 150) =
 
     + ',stock_adjustments.issue,stock_adjustments.cancel,stock_adjustments.add_old_stock'
 
-    + ',opening_balances.create,opening_balances.cancel,customers.settle,stock_adjustments.correct_initial,opening_accounts.create,opening_accounts.cancel,purchases.update,purchases.correct,purchases.void_payment,purchases.correct_payment_date,customers.settle_balance,customers.settlement_reverse,purchases.cancel_return,transfers.remove,invoices.correct_final_date,invoices.correct_vat,product_models.group,product_models.ungroup,product_models.merge_photos,transfers.set_collection,agents.share_movement,payments.change_method',
+    + ',opening_balances.create,opening_balances.cancel,customers.settle,stock_adjustments.correct_initial,opening_accounts.create,opening_accounts.cancel,purchases.update,purchases.correct,purchases.void_payment,purchases.correct_payment_date,customers.settle_balance,customers.settlement_reverse,purchases.cancel_return,transfers.remove,invoices.correct_final_date,invoices.correct_vat,product_models.group,product_models.ungroup,product_models.merge_photos,transfers.set_collection,agents.share_movement,payments.change_method,item_costs.change',
     `ALLOWLIST genau diese Namen stehen darauf (${JSON.stringify(registry.ALLOWED_MUTATIONS)})`);
 
   for (const op of ['products.delete', 'invoice.delete', 'purchase.create', 'anything.write']) {
@@ -250,16 +251,16 @@ const payloadFor = (customerId: string, lotId: string | null, unitPrice = 150) =
   const known = registry.knownCommands();
   const reads = known.filter((o) => o.endsWith('.list') || o.endsWith('.get'));
   // CENTRAL-UI-PARITY: dazu 47 Store-Auskuenfte, mit denen PC2 DIESELBE Oberflaeche fuellt
-  ok(known.length === 227, `ALLOWLIST produktiv zweihundertsechzehn Namen (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION) (${known.length})`);
+  ok(known.length === 229, `ALLOWLIST produktiv zweihundertsechzehn Namen (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION) (${known.length})`);
   // CENTRAL-UI-PARITY — 18 Auskuenfte aus C2 plus 48 typisierte Auskuenfte fuer die gemeinsame Oberflaeche.
-  ok(reads.length === 87 && known.includes('bridge.probe') && known.includes('invoices.create'),
+  ok(reads.length === 88 && known.includes('bridge.probe') && known.includes('invoices.create'),
     `ALLOWLIST eine Probe, achtundsiebzig Lesevorgaenge, hundertsechzehn Mutationen (BULK METAL V1 + STOCK CORRECTION) (${reads.length})`);
 
   // Und Rust prueft dieselbe Liste ein zweites Mal.
   const rs = src('src-tauri/src/bridge.rs');
   ok(/pub const OP_INVOICES_CREATE: &str = "invoices.create";/.test(rs), 'ALLOWLIST Rust kennt den Namen…');
   const list = rs.slice(rs.indexOf('pub const REMOTE_OPS'), rs.indexOf('];', rs.indexOf('pub const REMOTE_OPS')));
-  ok((list.match(/OP_[A-Z_]+/g) || []).length === 227, 'ALLOWLIST …und seine Liste ist genau zweihundertsechzehn Namen lang (PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION)');
+  ok((list.match(/OP_[A-Z_]+/g) || []).length === 229, 'ALLOWLIST …und seine Liste ist genau zweihundertsechzehn Namen lang (PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION)');
 
   // Der Umschlag wird in `lib.rs` VON HAND zusammengesetzt. Ein neues Feld an der Struktur
   // erreicht den Renderer deshalb nicht von selbst — genau daran scheiterte der erste Lauf:

@@ -92,9 +92,11 @@ for (const c of columns) check(isValidSyncIdentifier(c), `frontend column ${JSON
 // ARTIKELVARIANTEN (23.11.2026): +1 local table `product_models` (primary-only) with 1 previously-unseen column identifier (model_key) — canonical.
 // v0.8.121 I COLLECTED: +2 local tables `agent_transfer_collection`, `agent_share_movements` (primary-only, not synced) with 7
 // previously-unseen column identifiers — canonical.
-check(tables.size === 69, `frontend table count is 69 (got ${tables.size})`);
+// ADDITIONAL COSTS & ITEM HISTORY (11.12.2026): +1 local table `item_cost_entries` (primary-only) with 5 previously-unseen column
+// identifiers (entry_date, origin, removed_at, removed_by, remove_reason) — canonical.
+check(tables.size === 70, `frontend table count is 70 (got ${tables.size})`);
 // CUSTOM-ORDER Review: gold_payable_settlements.cost_mode (vat_status gibt es schon) — +1 → 272; party_offsets +10 → 282.
-check(columns.size === 291, `frontend distinct column count is 291 (got ${columns.size})`);
+check(columns.size === 296, `frontend distinct column count is 296 (got ${columns.size})`);
 
 console.log(
   `M6-B2DE4 identifier-grammar: ${pass}/${pass + fails.length} checks passed ` +

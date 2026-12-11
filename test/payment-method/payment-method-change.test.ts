@@ -941,7 +941,7 @@ function fall(p: {
   ok(registry.ALLOWED_MUTATIONS.includes('payments.change_method'), 'REG freigegeben (ALLOWED_MUTATIONS)');
   ok(/'payments\.change_method': owner\(/.test(src('src/core/bridge/command-permissions.ts')), 'REG Recht: nur ADMIN (owner)');
   ok(src('src-tauri/src/bridge.rs').includes('pub const OP_PAYMENTS_CHANGE_METHOD: &str = "payments.change_method";')
-    && /OP_PAYMENTS_CHANGE_METHOD,\s*\n\s*\/\/[^\n]*\n\s*OP_PRODUCTS_BY_PHOTO_GET,/.test(src('src-tauri/src/bridge.rs')), 'REG Rust-Fernliste');
+    && /OP_PAYMENTS_CHANGE_METHOD,\s*\n(?:\s*\/\/[^\n]*\n\s*OP_ITEM_COSTS_CHANGE,\s*\n\s*OP_ITEM_COSTS_PRODUCT_GET,\s*\n)?\s*\/\/[^\n]*\n\s*OP_PRODUCTS_BY_PHOTO_GET,/.test(src('src-tauri/src/bridge.rs')), 'REG Rust-Fernliste');
   ok(src('src/core/bridge/bridge-listener.ts').includes("import './payment-method-commands';"), 'REG Befehl am Primary geladen');
   for (const f of ['src/pages/invoices/InvoiceDetail.tsx', 'src/pages/purchases/PurchaseDetail.tsx', 'src/pages/expenses/ExpenseList.tsx', 'src/pages/repairs/RepairDetail.tsx', 'src/pages/orders/OrderDetail.tsx']) {
     ok(/<ChangePaymentMethod[^>]*\bkind=/.test(src(f)), `UI Knopf an ${f.split('/').pop()}`);

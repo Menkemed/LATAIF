@@ -909,7 +909,7 @@ M.gegenkonto = fails.length === 0;
     && /return repairCostAccount\(e\) \?\? orderCostAccount\(e\);/.test(ty)
     && (post.match(/!isRepairServiceLine\(line\.productId\)/g) ?? []).length === 2,
     '§10 postExpense bucht nach Eigentum; Rechnung und COGS-Nachtrag buchen für Reparaturzeilen keinen zweiten Wareneinsatz');
-  ok((store.match(/repairCostCategory\(/g) ?? []).length === 1 && /repairCostCategory\(scope\)/.test(booking),
+  ok((store.match(/repairCostCategory\(/g) ?? []).length === 1 && /repairCostCategory\(scope, repairId\)/.test(booking),
     '§10 EINE Kategorie-Regel für Zeilen und Kopfkosten (repairCostCategory)');
   ok(/if \(firstReady\) syncRepairHeaderCosts\(id, now, \{ capitalize: false \}\)/.test(store) && /const totalCost = computeRepairTotalCost\(repair, lineTotal, \{ headerFeeKept: repairHeaderFeeKeptInDb\(id\) \}\)/.test(store)
     && /return repairCostParts\(r, lineTotal, opts\)\.total/.test(store) && /const fullCost = repairTotalCostInHouse\(r\)/.test(store),
@@ -923,7 +923,7 @@ M.gegenkonto = fails.length === 0;
     && /account: 'EXPENSES_OPERATING', direction: 'CREDIT', amount, metadata: \{ repairId: input\.repairId, kind: 'repair_own_work' \}/.test(post)
     && !/Paid with the repair \(in-house cost\)/.test(store),
     '§10 Zeile im Haus / eigene Kosten ohne Zahlweg: aktivierte Eigenleistung (Haben EXPENSES_OPERATING) — keine künstliche Verbindlichkeit, kein künstlicher Geldfluss');
-  ok(ALLOWED_MUTATIONS.length === 139, `§10 Registry unverändert: 127 Buchungen (bis v0.8.94: zuletzt purchases.correct_payment_date) (${ALLOWED_MUTATIONS.length}) — keine neue Fähigkeit`);
+  ok(ALLOWED_MUTATIONS.length === 140, `§10 Registry unverändert: 127 Buchungen (bis v0.8.94: zuletzt purchases.correct_payment_date) (${ALLOWED_MUTATIONS.length}) — keine neue Fähigkeit`);
 }
 
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — post-parity pp-13 + pp-14 repair cost accounting: ${PASS} passed, ${fails.length} failed`);
