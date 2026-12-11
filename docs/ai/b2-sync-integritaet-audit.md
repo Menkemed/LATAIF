@@ -1131,3 +1131,62 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
   ausschließlich über den Sync-Server verliert sie — wie alle Primary-only-Tabellen (`cost_corrections`, `purchase_edits`,
   `vat_filings` …): Ausgaben, Zahlungen und Hauptbuch bleiben, Artikelzuordnungen und Arbeiten ohne Kosten fehlen. Nicht behoben;
   die spätere Recovery-Überarbeitung muss die Primary-only-Tabellen ausdrücklich einbeziehen (Details: docs/ai/item-costs.md).
+
+## 15. Datenintegrität & Recovery (11.12.2026, lokal, nicht released)
+
+Branch feature/item-costs (desktop-b1), auf Additional Costs (b32c996f). Kein Bump, kein Push, kein Release.
+
+### 15.1 F-132-1 Changelog-Fehlersicherheit (e144e9cc)
+- `trackChange` verschluckt keinen Fehler mehr. In einer Transaktion: rollback-only und Fehler → vollständiger Rollback von
+  Daten, Hauptbuch und Changelog, auch wenn ein Aufrufer den Fehler fängt. Ohne Transaktion: Fehler `SYNC_TRACK_FAILED` an den
+  Aufrufer (keine falsche Erfolgsmeldung).
+- Hauptbuch-Tracking (`trackLedgerEntries`) schluckt nicht mehr und liegt bei Einzelbuchungen vor dem COMMIT.
+- Unverändert: ohne eingerichteten Abgleich bzw. im Client-Modus kein Eintrag und kein Fehler; Start-/Migrationswege (§13.1).
+- Meldung beim Fehlschlag: `SYNC_TRACK_FAILED: a sync change-log entry could not be written …` (f44c7fea, bestehender Wortlaut).
+- **Grenze:** ein ungeklammerter Einzelschritt (ohne Transaktion) ist beim Fehlschlag schon geschrieben; er meldet den Fehler,
+  rollt aber nicht zurück. Die bekannten Hausfolgen laufen seit Release B in Transaktionen.
+
+### 15.2 G1/G2 Vorgangsgruppen (927c3b02)
+- Lokal: `sync_changelog.group_id/group_seq/group_size`. Eine Gruppe je äußerster Transaktion (verschachtelte Ebenen gehören
+  dazu); Abschluss beim Verlassen der äußersten Ebene vor dem SQL-COMMIT, zählt nach (fehlt ein Eintrag → Rollback). Ohne
+  Transaktion vollständige Einzelgruppen. Historische Einträge bleiben ungruppiert (keine nachträgliche Gruppierung).
+- Push: Gruppenangaben mit; Teil ≤100 je Lauf, Rumpfgrenze unverändert. Antwort `staged` → lokal `synced = 3` (wartet, nie
+  gelöscht); `committed`/`duplicate` eines Teils → die ganze Gruppe erledigt. Verlorene Antwort/Neustart: idempotente
+  Wiederholung (Kennung). Zu großer Eintrag oder Kennungskonflikt hält die ganze Gruppe und jede spätere Gruppe derselben
+  Datensätze fest (`synced = 2`, `syncGroupStatus()`).
+- Server (Migration v22): Teile von Gruppen > 1 dauerhaft in `sync_group_staging`; vollständig (Anzahl = Größe, Positionen
+  lückenlos) → in EINER Transaktion zusammenhängend in den Log. Gruppenangaben werden geprüft (400 `SYNC_GROUP_INVALID`).
+  Pull-Fenster endet nie mitten in einer Gruppe. `stalled_groups` (> 24 h unvollständig) in der Pull-Antwort; Staging wird nie
+  automatisch gelöscht. Einzelgruppen und Einträge ohne Gruppe gehen wie bisher direkt in den Log.
+- Empfänger: Gruppe per SAVEPOINT ganz oder gar nicht; vergiftetes Mitglied → ganze Gruppe in die Quarantäne
+  (`SYNC_GROUP_MEMBER_QUARANTINED`), unvollständig angekommene Gruppe → `SYNC_GROUP_INCOMPLETE`. I1/I2 (Kennung, Idempotenz,
+  Eigenecho) und Fassungsschutz unverändert.
+- **Abweichung vom Vertrag §11.6:** keine Prüfsumme und keine eigene Art `maintenance` — Anzahl, lückenlose Positionen und
+  eindeutige Kennungen tragen die Vollständigkeit. Festgehaltene Gruppen werden nicht automatisch aufgelöst (sichtbar, manuell).
+
+### 15.3 Recovery der Primary-only-Tabellen (0c602ba2)
+- Gespiegelt (10): vat_filings, item_participations, item_partner_movements, purchase_edits, cost_corrections,
+  supplier_credit_refunds, customer_credit_refunds, customer_credit_offsets, agent_share_movements, item_cost_entries.
+  Manifest 60 → 70 Tabellen. Liste: `src/core/sync/primary-mirror.ts` (Drift-Gate liest sie).
+- Weg: Trigger je Tabelle/Operation markieren die Zeile in `sync_mirror_dirty` (dieselbe Anweisung wie die Änderung, jeder
+  Schreiber, auch künftige). Beim äußersten Commit werden die Markierungen Einträge der Vorgangsgruppe (Schnappschuss, neue
+  Kennung) — atomar mit Daten und Hauptbuch. Ohne Transaktion: Nachtrag beim nächsten Push als Einzelgruppe. Bestand einmal je
+  Tabelle als Schnappschuss (`sync_mirror_baseline`), keine erfundene Historie. Anwenden = Upsert, keine Hausfolge, keine
+  Buchung wird erneut ausgeführt; Markierungen aus dem Pull-Anwenden werden verworfen (kein Echo-Kreislauf).
+- Beleg: isolierter Wiederaufbau einer leeren DB nur aus dem Server-Log — Primary-only-Tabellen, Ausgaben, Hauptbuch, Einkauf,
+  Lose identisch, keine Doppelbuchung, VAT-Periodensperre wirkt (test/b2-sync/r1-primary-mirror-recovery.test.ts).
+- **Grenzen:**
+  - `product_models`, `agent_transfer_collection`: Schlüssel nicht `id` (der Sync-Vertrag kennt nur `id`) → weiter nur in der
+    vollständigen Sicherung. tax_payments: Entscheidung R6D „Sync nicht erforderlich“ bleibt → nur Sicherung. Altgold-Handel (scrap_trades, scrap_trade_lines, scrap_trade_payments): Bildspalten
+    (images_purchase/images_sale) reisen nach der Medienregel nicht über den Legacy-Abgleich → nur Sicherung. Ebenso technische Tabellen (bulk_lot_sequences, document_sequences, mobile_upload_receipts …).
+  - Ein Wiederaufbau nur aus dem Server braucht weiterhin die ausdrückliche Entscheidung (Stand 0 für diesen Server); ohne sie
+    meldet der Pull `recovery-required` (Schutz unverändert, keine Bedienoberfläche dafür).
+  - Server-Log enthält diese Geldbelege jetzt ebenfalls (gleiche Mandantentrennung und Rechte wie alle Log-Tabellen; PC2 liest
+    den Legacy-Log nicht).
+  - Die vollständige Sicherung/Wiederherstellung (`lataif.db`) bleibt unverändert der primäre Weg.
+
+### 15.4 Original-Worktree (Befund 11.12.2026)
+- Die 18 nicht committeten Änderungen in `E:\software\lataif\desktop` sind vollständig in origin/main 6366ddf3 enthalten bzw.
+  dort weiterentwickelt (lifecycle-commands: `acknowledgeVatShortfall`; InvoiceCreate-Hinweis auch auf main entfernt).
+- Nicht in main, getrennt aufzubewahren: docs/ai/audits/mixed-invoice-e1-e13.md, docs/ai/audits/mixed-invoice-implementation-plan.md,
+  docs/previews/mixed-invoice-preview.html. Beide Stashes geschützt; der Worktree wurde nicht bereinigt, zurückgesetzt oder aktualisiert.
