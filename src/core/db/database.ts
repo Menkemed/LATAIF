@@ -18,6 +18,7 @@ import SCHEMA from './schema.sql?raw';
 import { applyMediaSchema } from './media-schema';
 import { isTransactionActive, markSavePending } from './transaction-context';
 import { B1_MIGRATION_SQL } from '../operations/migration';
+import { syncMirrorTriggers } from '../sync/primary-mirror';
 import { SKU_SEQUENCES_DDL } from '../products/sku-sequence';
 import { A1_UPGRADE_SQL } from './a1-upgrade';
 import { COMMAND_LEDGER_DDL, COMMAND_LEDGER_INDEX } from '@/core/bridge/command-ledger';
@@ -2912,7 +2913,13 @@ function runMigrations(database: Database): void {
     `ALTER TABLE sync_changelog ADD COLUMN group_seq INTEGER`,
     `ALTER TABLE sync_changelog ADD COLUMN group_size INTEGER`,
     `CREATE INDEX IF NOT EXISTS idx_sync_changelog_group ON sync_changelog(group_id, group_seq) WHERE group_id IS NOT NULL`,
+    // RECOVERY (§15.3) — lokale Markierungen der gespiegelten Primary-only-Tabellen (Trigger, primary-mirror.ts) und die
+    // Marke „Bestand einmal eingereiht". Beide nie synchronisiert.
+    `CREATE TABLE IF NOT EXISTS sync_mirror_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, record_id TEXT NOT NULL, action TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS sync_mirror_baseline (table_name TEXT PRIMARY KEY, queued_at TEXT NOT NULL, rows INTEGER NOT NULL)`,
   ];
+  // RECOVERY (§15.3) — die Trigger der gespiegelten Primary-only-Tabellen (Tabellenliste: core/sync/primary-mirror.ts).
+  migrations.push(...syncMirrorTriggers());
   for (const sql of migrations) {
     try { database.run(sql); } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

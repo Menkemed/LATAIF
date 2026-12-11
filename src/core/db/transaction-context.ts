@@ -57,6 +57,13 @@ export function setSyncGroupCloser(fn: (groupId: string, size: number) => void):
   groupCloser = fn;
 }
 
+// RECOVERY (§15.3) — läuft beim Verlassen der äußersten Ebene VOR dem Gruppenabschluss, in derselben Transaktion:
+// sync-service trägt hier die markierten Zeilen der gespiegelten Primary-only-Tabellen in die Gruppe ein.
+let preCommitHook: (() => void) | null = null;
+export function setSyncPreCommitHook(fn: () => void): void {
+  preCommitHook = fn;
+}
+
 /** Die Gruppe für den nächsten Changelog-Eintrag: in einer Transaktion die offene (Größe folgt beim Abschluss). */
 export function nextSyncGroupSlot(newId: () => string): { groupId: string; seq: number; size: number | null } {
   if (txDepth === 0) return { groupId: newId(), seq: 1, size: 1 };
@@ -132,6 +139,7 @@ export function leaveNestedTransaction(): boolean {
   assertNotRollbackOnly();
   // B2-G1 — die äußerste Ebene schließt ihre Gruppe, bevor der Aufrufer committet (dieselbe SQL-Transaktion). Wirft
   // der Abschluss, bleibt die Ebene offen: der catch des Aufrufers rollt alles zurück, nichts wird committet.
+  if (txDepth === 1 && preCommitHook) preCommitHook();
   if (txDepth === 1 && openGroup) {
     const g = openGroup;
     if (!groupCloser) throw new Error('B2-G1: a sync group is open but no closer is registered');

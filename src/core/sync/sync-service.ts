@@ -6,7 +6,8 @@
 
 import { getDatabase, saveDatabase, saveDatabaseDurably } from '../db/database';
 import { query } from '../db/helpers';
-import { isTransactionActive, markRollbackOnly, nextSyncGroupSlot, setSyncGroupCloser } from '../db/transaction-context';
+import { isTransactionActive, markRollbackOnly, nextSyncGroupSlot, setSyncGroupCloser, setSyncPreCommitHook } from '../db/transaction-context';
+import { flushSyncMirror, queueSyncMirrorBaseline, syncMirrorMark, dropSyncMirrorAfter } from './primary-mirror';
 import { commitPulledBatch, applyChangesAtomic } from './durable-cursor';
 // M6-B2DE4 §5 — the apply path (denylist, identifier gates, applyUpsert, the DELETE branch and
 // the applySyncChange dispatcher) lives in the node-safe `apply-change.ts` so the behavioral gate
@@ -169,6 +170,15 @@ export function isSyncConfigured(): boolean {
 // Abgleich (oder im Client-Modus) entsteht kein Eintrag und kein Fehlschlag: dort ist keiner nötig.
 let trackFailures = 0;
 
+// RECOVERY (§15.3) — vor dem Gruppenabschluss: markierte Zeilen der Primary-only-Tabellen (primary-mirror.ts) werden
+// Einträge DIESER Gruppe. Ohne Abgleich (oder im Client-Modus) werden die Markierungen nur verworfen.
+setSyncPreCommitHook(() => {
+  let db: ReturnType<typeof getDatabase>;
+  try { db = getDatabase(); } catch { return; }   // Gerüste ohne Business-DB
+  if (syncMirrorMark(db) === 0) return;            // nichts markiert (Normalfall) — kein weiterer Zugriff
+  flushSyncMirror(db, trackChange, isSyncConfigured() && !isClientMode());
+});
+
 // B2-G1 — der Abschluss einer Gruppe: alle ihre Einträge bekommen die Größe, in DERSELBEN Transaktion wie die Daten.
 // Stimmt die Zahl nicht (ein Eintrag fehlt), ist die Gruppe nicht vollständig: Fehler → die Transaktion rollt zurück.
 setSyncGroupCloser((groupId, size) => {
@@ -254,6 +264,11 @@ export async function pushChanges(): Promise<number> {
   if (isTransactionActive()) throw new Error('[Sync] push darf nicht in einer aktiven Transaktion laufen');
 
   const db0 = getDatabase();
+  // RECOVERY (§15.3) — Bestand der Primary-only-Tabellen einmal einreihen, dann Markierungen aus Schreibvorgängen ohne
+  // Transaktion nachtragen (je Datensatz eine Einzelgruppe). Beides vor der Auswahl, damit es in diesem Lauf mitgeht.
+  if (queueSyncMirrorBaseline(db0, new Date().toISOString()) > 0) console.info('[Sync] primary-only rows queued once for the server log (recovery baseline)');
+  if (flushSyncMirror(db0, trackChange, true) > 0) saveDatabase();
+
   // B2-G1 — eine nach dem Commit noch offene Gruppe (ohne Größe) ist eine Unregelmäßigkeit: sie geht nie halb hinaus.
   // Sie wird als Ganzes festgehalten (`synced = 2`, sichtbar über `syncGroupStatus`), wie ein abgelehnter Eintrag.
   const open = query(`SELECT DISTINCT group_id FROM sync_changelog WHERE synced = 0 AND group_id IS NOT NULL AND group_size IS NULL`)
@@ -539,7 +554,8 @@ async function pullChanges(): Promise<number> {
   // zum Mergen anbieten kann.
   const insertedProductIds: string[] = [];
   let ownSuperseded = 0;
-  let groupMark: { ins: number; own: number } | null = null;   // B2-G2 — Stand vor dem Sicherungspunkt einer Gruppe
+  let groupMark: { ins: number; own: number } | null = null;
+  let mirrorMark = 0;   // RECOVERY — höchste Spiegel-Markierung vor dem Anwenden   // B2-G2 — Stand vor dem Sicherungspunkt einer Gruppe
   // M2 / M2-A — Sicherheitsreihenfolge (durable-cursor.ts): apply batch ATOMAR → AWAIT durable
   // save → erst DANN den Cursor vorruecken.
   //   M2:   der Cursor rueckt nur nach bestaetigtem durablem Save vor (saveDatabaseDurably wirft
@@ -557,7 +573,8 @@ async function pullChanges(): Promise<number> {
       // deren Zustand mit-verwerfen → dann lieber laut scheitern (kein Cursor-Advance) als still.
       if (isTransactionActive()) throw new Error('[Sync] pull apply darf nicht in einer aktiven Transaktion laufen');
       applyChangesAtomic(changes, {
-        begin: () => db.run('BEGIN'),
+        // RECOVERY — was das Anwenden an Spiegel-Markierungen erzeugt (eigenes Echo, Wiederaufbau), wird nicht erneut eingereiht.
+        begin: () => { mirrorMark = syncMirrorMark(db); db.run('BEGIN'); },
         applyChange: (change) => {
           const photo = prepared.rejected.get(change);
           if (photo) {
@@ -600,6 +617,7 @@ async function pullChanges(): Promise<number> {
         // `writeCursor` geht nie rueckwaerts — ein kleineres Fenster senkt den Stand nicht.
         commit: () => {
           if (durable) writeCursor(db, durable.fingerprint, Number(last_sync_id), new Date().toISOString());
+          dropSyncMirrorAfter(db, mirrorMark);
           db.run('COMMIT');
         },
         rollback: () => { db.run('ROLLBACK'); insertedProductIds.length = 0; ownSuperseded = 0; },

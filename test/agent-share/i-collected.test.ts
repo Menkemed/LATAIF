@@ -754,7 +754,9 @@ for (const scheme of ['MARGIN', 'VAT_10', 'ZERO'] as const) {
   ok(/OP_TRANSFERS_SET_COLLECTION: &str = "transfers\.set_collection"/.test(rust) && /OP_AGENTS_SHARE_MOVEMENT: &str = "agents\.share_movement"/.test(rust),
     'RUST beide Namen bekannt');
   const contract = src('src/core/sync/sync-business-schema.json');
-  ok(!/agent_share_movements|agent_transfer_collection/.test(contract), 'SYNC neue Tabellen nur am Primary (nicht im Abgleichsvertrag)');
+  // RECOVERY (§15.3): agent_share_movements reist jetzt über die Spiegelung in den Server-Log (Wiederaufbau nur aus dem Server);
+  // agent_transfer_collection bleibt primary-only (Schlüssel transfer_id, nicht id).
+  ok(/"agent_share_movements"/.test(contract) && !/agent_transfer_collection/.test(contract), 'SYNC agent_share_movements gespiegelt (Recovery), agent_transfer_collection nur am Primary');
   ok(!/agent_share|AGENT_SHARE/.test(src('src/core/consignment/consignment-finance.ts')), 'CONSIGNMENT unberührt');
 }
 

@@ -94,7 +94,8 @@ for (const c of columns) check(isValidSyncIdentifier(c), `frontend column ${JSON
 // previously-unseen column identifiers — canonical.
 // ADDITIONAL COSTS & ITEM HISTORY (11.12.2026): +1 local table `item_cost_entries` (primary-only) with 5 previously-unseen column
 // identifiers (entry_date, origin, removed_at, removed_by, remove_reason) — canonical.
-check(tables.size === 70, `frontend table count is 70 (got ${tables.size})`);
+// RECOVERY (§15.3): +2 local tables `sync_mirror_dirty`, `sync_mirror_baseline` (never synced) — canonical identifiers.
+check(tables.size === 72, `frontend table count is 72 (got ${tables.size})`);
 // CUSTOM-ORDER Review: gold_payable_settlements.cost_mode (vat_status gibt es schon) — +1 → 272; party_offsets +10 → 282.
 check(columns.size === 296, `frontend distinct column count is 296 (got ${columns.size})`);
 

@@ -63,34 +63,31 @@ const LEGACY_LOCAL_NON_SYNC = new Set<string>([
   'branches', 'categories', 'document_sequences', 'events', 'kpi_cache', 'ledger_sequence',
   // POST-PARITY R7A (PP-10): production_inputs/production_outputs are synced now (legacy_sync_apply).
   'scrap_trade_lines', 'scrap_trade_payments', 'scrap_trades',
-  'sessions', 'settings', 'sync_change_quarantine', 'sync_changelog', 'tax_payments', 'tenants',
+  'sessions', 'settings', 'sync_change_quarantine', 'sync_changelog', 'tenants',
   'user_branches', 'users',
   // VAT-PERIOD-LOCK — the explicit "VAT filed" record: written on the primary only, like tax_payments; never synced.
-  'vat_filings',
   // PARTNER-ITEMS — joint-purchase shares and partner item money: primary-only like vat_filings; never synced.
-  'item_participations', 'item_partner_movements',
   // MOBILE-04B2A2 — local cross-DB source binding for the mobile upload drain worker; never synced.
   'mobile_upload_receipts',
   // BULK METAL V1 — the BM lot-number counter per branch: primary-only like document_sequences; never synced.
   'bulk_lot_sequences',
   // PURCHASE-EDIT Phase 2 — edit log and cost corrections: primary-only like vat_filings; PC2 reads them through the bridge.
-  'purchase_edits', 'cost_corrections',
   // CONSIGNMENT D3 — receipts on a consignor's open repayment: primary-only like cost_corrections; PC2 reads them through
   // the bridge (the ledger rows and the supplier credit sync normally).
-  'supplier_credit_refunds',
   // MIXED-INVOICE P1c — payouts on a customer's open refund (invoice correction): primary-only like supplier_credit_refunds;
   // PC2 reads them through the bridge (the ledger rows and the customer credit sync normally).
-  'customer_credit_refunds',
   // v0.8.101 S5: Store Credit gegen Partnerforderung (Variante B) — primary-only wie customer_credit_refunds.
-  'customer_credit_offsets',
   // ARTIKELVARIANTEN (23.11.2026): Modell-Zuordnung je Artikel — primary-only wie vat_filings; PC2 liest sie über store.products.get.
   'product_models',
   // v0.8.121 I COLLECTED: Abzüge und Anteilsbewegungen je Transfer — primary-only; PC2 liest/schreibt über die Brücke.
   'agent_transfer_collection',
-  'agent_share_movements',
   // ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026): Zuordnung Ausgabe ↔ Artikel, Arbeit ohne Kosten — primary-only wie
   // cost_corrections; PC2 liest über item_costs.product.get (die Ausgaben selbst reisen normal).
-  'item_cost_entries',
+  // RECOVERY (§15.3, 11.12.2026): 11 bisher Primary-only-Geschäftstabellen (vat_filings, item_participations,
+  // item_partner_movements, purchase_edits, cost_corrections, supplier_credit_refunds, customer_credit_refunds,
+  // customer_credit_offsets, agent_share_movements, item_cost_entries, tax_payments) reisen jetzt über primary-mirror.ts in den Server-Log (Wiederaufbau nur aus dem Server).
+  // Lokal neu: die Markierungen der Spiegelung und die Bestandsmarke — nie synchronisiert.
+  'sync_mirror_dirty', 'sync_mirror_baseline',
 ]);
 const LOCAL_INACTIVE_MEDIA = new Set<string>(MEDIA_TABLES);
 const DEPRECATED_OR_UNREACHABLE_DDL = new Set<string>(); // none; see §2 note below.
@@ -127,7 +124,8 @@ for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++
 // B1 OPENING ACCOUNTING: +1 synced table opening_account_items (the opening document) → 57.
 // CUSTOM-ORDER K2/K3a: +2 synced tables order_deposit_applications, gold_payable_settlements → 59.
 // CUSTOMER ACCOUNT B1: +1 synced table party_offsets (invoice ↔ loan offset) → 60.
-ok(LEGACY_SYNC_APPLY.size === 60, `legacy_sync_apply = 60 sync allowlist tables (got ${LEGACY_SYNC_APPLY.size})`);
+// RECOVERY (§15.3): +11 gespiegelte Primary-only-Tabellen → 71.
+ok(LEGACY_SYNC_APPLY.size === 71, `legacy_sync_apply = 71 sync allowlist tables (got ${LEGACY_SYNC_APPLY.size})`);
 for (const t of LEGACY_SYNC_APPLY) ok(actualLegacy.has(t), `sync_apply table ${t} is present in the legacy DDL`);
 // PURCHASE-EDIT Phase 2: +2 primary-only tables purchase_edits, cost_corrections → 29.
 // CONSIGNMENT D3: +1 primary-only table supplier_credit_refunds → 30.
@@ -136,7 +134,8 @@ for (const t of LEGACY_SYNC_APPLY) ok(actualLegacy.has(t), `sync_apply table ${t
 // ARTIKELVARIANTEN: +1 primary-only table product_models → 33.
 // v0.8.121 I COLLECTED: +2 primary-only tables agent_transfer_collection, agent_share_movements → 35.
 // ADDITIONAL COSTS & ITEM HISTORY: +1 primary-only table item_cost_entries → 36.
-ok(LEGACY_LOCAL_NON_SYNC.size === 36, `legacy_local_non_sync = 36 (got ${LEGACY_LOCAL_NON_SYNC.size})`);
+// RECOVERY (§15.3): −11 (jetzt gespiegelt) +2 (sync_mirror_dirty, sync_mirror_baseline) → 27.
+ok(LEGACY_LOCAL_NON_SYNC.size === 27, `legacy_local_non_sync = 27 (got ${LEGACY_LOCAL_NON_SYNC.size})`);
 ok(DEPRECATED_OR_UNREACHABLE_DDL.size === 0, 'deprecated_or_unreachable_ddl is empty (nothing unreachable)');
 
 // media: scanner sees them (anti-hiding), they equal MEDIA_TABLES, none is synced

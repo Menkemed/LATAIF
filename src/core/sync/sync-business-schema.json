@@ -35,6 +35,33 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "agent_share_movements": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "agent_id",
+        "amount",
+        "basis",
+        "branch_id",
+        "created_at",
+        "created_by",
+        "id",
+        "kind",
+        "method",
+        "note",
+        "occurred_at",
+        "reverse_reason",
+        "reversed_at",
+        "reversed_by",
+        "target_transfer_id",
+        "transfer_id"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "agent_transfers": {
       "allowed_operations": [
         "insert",
@@ -210,6 +237,42 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "cost_corrections": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "booking_date",
+        "branch_id",
+        "correction_number",
+        "created_at",
+        "created_by",
+        "economic_date",
+        "edit_id",
+        "id",
+        "invoice_id",
+        "invoice_line_id",
+        "kind",
+        "new_unit_cost",
+        "old_unit_cost",
+        "product_id",
+        "purchase_id",
+        "purchase_line_id",
+        "quantity",
+        "reversed_at",
+        "reversed_reason",
+        "sale_tax_scheme",
+        "status",
+        "unit_delta",
+        "vat_estimate",
+        "vat_status"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "credit_applications": {
       "allowed_operations": [
         "insert",
@@ -255,6 +318,53 @@
         "status",
         "total_amount",
         "vat_amount"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "customer_credit_offsets": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "branch_id",
+        "created_at",
+        "created_by",
+        "customer_credit_id",
+        "customer_id",
+        "id",
+        "movement_id",
+        "offset_date",
+        "offset_number",
+        "purchase_line_id",
+        "reversed_at",
+        "reversed_by"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "customer_credit_refunds": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "branch_id",
+        "created_at",
+        "created_by",
+        "customer_credit_id",
+        "customer_id",
+        "id",
+        "invoice_id",
+        "method",
+        "note",
+        "paid_at",
+        "reference"
       ],
       "required_fields": [],
       "immutable_fields": []
@@ -706,6 +816,99 @@
         "vat_amount",
         "vat_rate_snapshot",
         "version"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "item_cost_entries": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "action_id",
+        "amount",
+        "branch_id",
+        "category",
+        "created_at",
+        "created_by",
+        "description",
+        "entry_date",
+        "expense_id",
+        "id",
+        "origin",
+        "payload_hash",
+        "product_id",
+        "remove_reason",
+        "removed_at",
+        "removed_by",
+        "revision",
+        "status",
+        "supplier_id",
+        "updated_at",
+        "updated_by"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "item_participations": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "branch_id",
+        "cost_share",
+        "created_at",
+        "created_by",
+        "ended_at",
+        "ended_reason",
+        "epoch_id",
+        "from_il_rowid",
+        "id",
+        "line_total",
+        "partner_id",
+        "party",
+        "product_id",
+        "purchase_id",
+        "purchase_line_id",
+        "quantity",
+        "share_bp",
+        "to_il_rowid",
+        "unit_cost"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "item_partner_movements": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "basis_json",
+        "branch_id",
+        "cancelled_at",
+        "cancelled_by",
+        "created_at",
+        "created_by",
+        "epoch_id",
+        "group_id",
+        "id",
+        "invoice_id",
+        "invoice_line_id",
+        "kind",
+        "method",
+        "note",
+        "occurred_at",
+        "partner_id",
+        "purchase_id",
+        "purchase_line_id",
+        "purchase_return_id"
       ],
       "required_fields": [],
       "immutable_fields": []
@@ -1270,6 +1473,27 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "purchase_edits": {
+      "allowed_operations": [
+        "insert"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "branch_id",
+        "correction_kind",
+        "edit_no",
+        "edited_at",
+        "edited_by",
+        "id",
+        "kinds",
+        "new_snapshot",
+        "old_snapshot",
+        "purchase_id",
+        "reason"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "purchase_inbox": {
       "allowed_operations": [
         "insert",
@@ -1703,6 +1927,29 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "supplier_credit_refunds": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "branch_id",
+        "consignment_id",
+        "created_at",
+        "created_by",
+        "id",
+        "method",
+        "note",
+        "received_at",
+        "reference",
+        "supplier_credit_id",
+        "supplier_id"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "supplier_credits": {
       "allowed_operations": [
         "insert",
@@ -1781,6 +2028,48 @@
         "title",
         "type",
         "version"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "tax_payments": {
+      "allowed_operations": [
+        "insert",
+        "update"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "branch_id",
+        "created_at",
+        "created_by",
+        "id",
+        "note",
+        "paid_at",
+        "quarter",
+        "reference",
+        "source",
+        "year"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "vat_filings": {
+      "allowed_operations": [
+        "insert"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "branch_id",
+        "created_at",
+        "filed_at",
+        "filed_by",
+        "id",
+        "invoice_count",
+        "note",
+        "quarter",
+        "snapshot_json",
+        "year"
       ],
       "required_fields": [],
       "immutable_fields": []
