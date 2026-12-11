@@ -1144,7 +1144,7 @@ Branch feature/item-costs (desktop-b1), auf Additional Costs (b32c996f). Kein Bu
 - Unverändert: ohne eingerichteten Abgleich bzw. im Client-Modus kein Eintrag und kein Fehler; Start-/Migrationswege (§13.1).
 - Meldung beim Fehlschlag: `SYNC_TRACK_FAILED: a sync change-log entry could not be written …` (f44c7fea, bestehender Wortlaut).
 - **Grenze:** ein ungeklammerter Einzelschritt (ohne Transaktion) ist beim Fehlschlag schon geschrieben; er meldet den Fehler,
-  rollt aber nicht zurück. Die bekannten Hausfolgen laufen seit Release B in Transaktionen.
+  rollt aber nicht zurück. Die bekannten Hausfolgen laufen seit Release B in Transaktionen. **Geschlossen in §15.5 Punkt 1.**
 
 ### 15.2 G1/G2 Vorgangsgruppen (927c3b02)
 - Lokal: `sync_changelog.group_id/group_seq/group_size`. Eine Gruppe je äußerster Transaktion (verschachtelte Ebenen gehören
@@ -1161,7 +1161,7 @@ Branch feature/item-costs (desktop-b1), auf Additional Costs (b32c996f). Kein Bu
 - Empfänger: Gruppe per SAVEPOINT ganz oder gar nicht; vergiftetes Mitglied → ganze Gruppe in die Quarantäne
   (`SYNC_GROUP_MEMBER_QUARANTINED`), unvollständig angekommene Gruppe → `SYNC_GROUP_INCOMPLETE`. I1/I2 (Kennung, Idempotenz,
   Eigenecho) und Fassungsschutz unverändert.
-- **Abweichung vom Vertrag §11.6:** keine Prüfsumme und keine eigene Art `maintenance` — Anzahl, lückenlose Positionen und
+- **Abweichung vom Vertrag §11.6:** (Prüfsumme nachgezogen in §15.5) keine eigene Art `maintenance` (begründet §15.5 Punkt 4) — Anzahl, lückenlose Positionen und
   eindeutige Kennungen tragen die Vollständigkeit. Festgehaltene Gruppen werden nicht automatisch aufgelöst (sichtbar, manuell).
 
 ### 15.3 Recovery der Primary-only-Tabellen (0c602ba2)
@@ -1190,3 +1190,34 @@ Branch feature/item-costs (desktop-b1), auf Additional Costs (b32c996f). Kein Bu
   dort weiterentwickelt (lifecycle-commands: `acknowledgeVatShortfall`; InvoiceCreate-Hinweis auch auf main entfernt).
 - Nicht in main, getrennt aufzubewahren: docs/ai/audits/mixed-invoice-e1-e13.md, docs/ai/audits/mixed-invoice-implementation-plan.md,
   docs/previews/mixed-invoice-preview.html. Beide Stashes geschützt; der Worktree wurde nicht bereinigt, zurückgesetzt oder aktualisiert.
+
+### 15.5 Vertragsabschluss (7b8e7105, lokal, nicht released)
+
+1. **Ungeklammerte Einzelschritte** (Inventar §11: Klasse B und die restlichen C-Wege `markReturned`, `recordSales`, Medienpfade,
+   `updateProduct`, `authStore`) — zentral in `trackChange`: scheitert der Eintrag außerhalb einer Transaktion, entsteht eine
+   dauerhafte Nachtrags-Marke (`sync_mirror_dirty`). Der nächste Lauf trägt den dann aktuellen Stand nach (Zeile da → insert/update,
+   weg → delete; angelegt und wieder gelöscht → nichts). Der Aufrufer sieht weiter `SYNC_TRACK_FAILED` (kein falscher Erfolg).
+   Grenze: ist die Datenbank gar nicht beschreibbar (auch die Marke scheitert), bleibt nur die Fehlermeldung.
+2. **Gruppenprüfsumme** SHA-256 über die kanonische Form v1 (`src/core/sync/group-checksum.ts` = `routes.rs` `group_checksum`,
+   gemeinsamer Vektor). Beim Abschluss in derselben Transaktion (`sync_changelog.group_checksum`, nur Größe > 1). Primary prüft vor
+   dem Senden (verändert → festgehalten). Server (v22 erweitert, unveröffentlicht): Pflicht bei Größe > 1, alle Teile dieselbe,
+   Wiederholung nur unverändert, beim Abschluss über das Staging nachgerechnet — sonst nichts im Log. Log speichert sie, Pull liefert
+   sie, Empfänger prüft → `SYNC_GROUP_CHECKSUM_MISMATCH` (ganze Gruppe Quarantäne).
+3. **Keine Umgehung:** jede Push-Runde hält auch später entstandene Gruppen fest, die einen Datensatz einer festgehaltenen berühren
+   (transitiv). Eine Folgegruppe überholt keine unvollständige (Auswahl nach id). Cursor = Server-Ende; Neuaufbau zeigt weder die
+   festgehaltene noch eine abhängige Gruppe.
+4. **Gruppenart `maintenance`: nicht umgesetzt (für den Sicherheitsvertrag nicht nötig).** Kein Start-/Wartungsweg schreibt
+   Changelog (§13.1). Schnappschuss und Nachtrag sind vollständige Einzelgruppen je Datensatz mit vollem Zeilenstand, idempotent.
+   Server und Empfänger prüfen jede Gruppe gleich (Vollständigkeit, Prüfsumme, Atomarität); eine Art änderte keine Prüfung. Wird
+   ein Wartungsweg meldepflichtig, kommt die Art mit ihm.
+5. **Recovery-Schnappschuss:** vollständig (alle 10 Tabellen), einmalig, übersteht Netzabbruch und verlorene Antwort ohne Doppel.
+   Neu: `delete` auch für die 10 Tabellen (Vertrag 70/54/49), sonst lebte eine Löschung außerhalb der App beim Neuaufbau wieder auf.
+6. **Echter Push/Pull:** `test/e2e/b2-group-sync.e2e.mjs` 18/0 — echte App, eingebauter Rust-Server, HTTP, Dateien: Gruppe mit 250
+   Einträgen, harter Abbruch mit Teilen im Staging (nichts im Log), Neustart, Gruppe einmal und zusammenhängend mit Prüfsumme,
+   Staging leer; veränderte Gruppe bleibt am Primary; fremde Gruppe (120) ganz angewandt, falsche Prüfsumme → Quarantäne;
+   Cursor auf der Platte = Server-Ende; Neustart ohne Doppel.
+
+Nachweise: `test/b2-sync/g3-contract-closeout.test.ts` 31/0, alle b2-sync grün, cargo (b2_g2 inkl. Prüfsumme) grün, Pins mit Abgleich
+125: 121 grün, 4 = bestätigte Altfehler. **Offen (unverändert):** ausgeschlossene Recovery-Tabellen (product_models,
+agent_transfer_collection, tax_payments, Altgold-Handel), Neuaufbau nur über Cursor 0 ohne Bedienung, die 8 bestätigten Altfehler.
+
