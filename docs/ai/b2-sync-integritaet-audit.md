@@ -1238,3 +1238,32 @@ Alle übrigen Neuanlagen laufen über Häuser/Fernbefehle in Transaktionen (Klas
 (Schnellanlage: Fehler → kein Kunde, Retry genau einer), insert-durability 30/30 (Artikel: Fehler → nichts bleibt, Retry genau einer),
 r5d 257/0 (Pin nachgezogen).
 
+### 15.7 FINAL RECOVERY COVERAGE — die übrigen 6 Primary-only-Tabellen (schließt die Ausnahmen aus §15.3/§15.5)
+
+Gespiegelt wie die 10 Tabellen aus §15.3 (Trigger → `sync_mirror_dirty` → Eintrag der Vorgangsgruppe beim äußersten Commit; ohne
+Transaktion Nachtrag als Einzelgruppe; Bestand einmal als Schnappschuss; insert/update/delete): `tax_payments`, `product_models`,
+`agent_transfer_collection`, `scrap_trades`, `scrap_trade_lines`, `scrap_trade_payments`. Vertrag 76 Tabellen, 76/60/55.
+
+- **Abweichende Schlüssel:** der Vertrag nennt je Tabelle `record_id_field` (`product_id`, `transfer_id`, sonst `id`). Trigger,
+  Schnappschuss, `trackChange` (Zeile lesen), Einspielen (Upsert/Delete) und Server-Vertrag (Rust `TableContract.key`) nutzen sie.
+  Der Server speichert ohnehin nur `record_id`; kein Schlüssel wird umgeschrieben.
+- **Keine Bilddaten:** `images_purchase`/`images_sale` (Kopf + Positionen) stehen in `CHANGELOG_OMIT` (reisen nie) und NICHT im
+  Vertrag — ein Eintrag mit Bildspalte wird abgewiesen. Beim Einspielen bleiben vorhandene Spalten unberührt; die Fotos sind Medien
+  (`media_links`, eigener Weg) und werden nicht angefasst.
+- **Altgold vollständig:** Kopf, Positionen, Zahlungen eines Vorgangs (`inOneTransaction`) sind EINE Gruppe — ganz oder gar nicht;
+  scheitert ein Eintrag, rollt der ganze Beleg samt Buchungen zurück. Das Ändern (Positionen/Zahlungen ersetzt) wird mit delete+insert
+  in derselben Gruppe abgebildet.
+- **Kein Doppel:** Einspielen ist reines Upsert der Zeile (keine Hausfolge, keine Buchung); doppelt eingespielt = unverändert.
+- **R6D** gilt weiter (keine Anzeige/Logik auf PC2), erweitert nur um die Wiederherstellung aus dem Sync-Server.
+- **Bestand / Historie:** vorhandene Zeilen werden einmal als Schnappschuss eingereiht (keine erfundene Historie, keine Änderung an
+  Geschäftsdaten); künftige über die Trigger.
+
+Nachweise: g3-contract-closeout 44/0 (P5 Schnappschuss aller 16 Tabellen; P7 Rollback Altgold, eine Gruppe, keine Bildspalte, Schlüssel,
+Wiederaufbau nur aus dem Server-Log identisch, gelöschte Zeile bleibt weg, vorhandene Bildspalte bleibt, doppeltes Einspielen ohne
+Doppel/Buchung, Bildspalte abgewiesen), r1 16/0, manifest-drift, sync-integrity-audit 28/0, cargo `sync::` 733/0,
+E2E b2-group-sync Phase R7 (echter Server: 8 Zeilen unter eigenem Schlüssel genau einmal, keine Bilddaten, Neustart ohne Doppel).
+
+Grenzen (offen, unverändert): Alt-Bildwerte in den Altgold-Spalten, die nicht in Medien umgezogen sind, stehen nur in der
+vollständigen Sicherung; ein älterer Empfänger (PC2 0.8.101/0.8.133) kennt die 6 Tabellen nicht und stellt ihre Einträge in
+Quarantäne (PC2 muss vor dem Wiedereinschalten auf diese Version); Neuaufbau nur über Cursor 0; die 8 bestätigten Altfehler.
+
