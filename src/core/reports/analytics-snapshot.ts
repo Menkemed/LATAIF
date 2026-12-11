@@ -478,7 +478,7 @@ export function financeFor(ctx: BusinessReadContext) {
          AND internal_cost > 0
          AND NOT EXISTS (SELECT 1 FROM expenses e
                WHERE e.related_module = 'repair' AND e.related_entity_id = r.id AND e.supplier_id IS NULL
-                 AND e.category IN ('Inventory', 'RepairServiceCost') AND e.status != 'CANCELLED'
+                 AND e.category IN ('Inventory', 'RepairServiceCost', 'RepairCosts') AND e.status != 'CANCELLED'
                  AND NOT EXISTS (SELECT 1 FROM repair_lines l WHERE l.expense_id = e.id))
          GROUP BY internal_paid_from`,
         [branchId]

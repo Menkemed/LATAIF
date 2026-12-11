@@ -5,6 +5,7 @@
 import { create } from 'zustand';
 import type { Expense, ExpenseCategory, ExpensePayment } from '@/core/models/types';
 import { isBookedRepairCost, isBookedOrderCost } from '@/core/models/types';
+import { releaseItemCostsOfExpense } from '@/core/products/item-cost-entries';
 import { getDatabase } from '@/core/db/database';
 import { query } from '@/core/db/helpers';
 import { trackUpdate, trackDelete } from '@/core/sync/track';
@@ -282,6 +283,8 @@ export const useExpenseStore = create<ExpenseStore>((set, get) => ({
       }
       // v0.8.118 — jede Zahlung dem Abgleich melden (sonst kann ein späteres Einspielen sie zurückbringen).
       deleteExpensePaymentsTracked(id);
+      // ADDITIONAL COSTS (Owner 11.12.2026) — die Artikelzuordnungen dieser Ausgabe enden mit ihr (Historie: entfernt).
+      releaseItemCostsOfExpense(id, now, `expense ${String(query('SELECT expense_number FROM expenses WHERE id = ?', [id])[0]?.expense_number ?? '')} deleted`);
       db.run('DELETE FROM expenses WHERE id = ?', [id]);
       trackDelete('expenses', id);
       commitLedgerTransaction();

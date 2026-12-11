@@ -2558,6 +2558,35 @@ function runMigrations(database: Database): void {
       created_by TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_cost_corrections_invoice_line ON cost_corrections(invoice_line_id)`,
+    // ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026) — Kosten und Arbeiten an einem Artikel. Die Kost selbst ist IMMER eine
+    // Ausgabe (`expense_id`, Betriebsaufwand); diese Zeile ordnet sie (anteilig) dem Artikel zu oder hält eine Arbeit ohne Kosten
+    // fest (origin NOTE, amount 0, keine Buchung). Primary-only wie cost_corrections; PC2 liest über item_costs.product.get.
+    `CREATE TABLE IF NOT EXISTS item_cost_entries (
+      id TEXT PRIMARY KEY,
+      branch_id TEXT NOT NULL,
+      product_id TEXT NOT NULL REFERENCES products(id),
+      entry_date TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('SHIPPING','REPAIR','POLISHING','SPARE_PARTS','OTHER')),
+      description TEXT,
+      amount REAL NOT NULL DEFAULT 0,
+      expense_id TEXT REFERENCES expenses(id),
+      supplier_id TEXT,
+      origin TEXT NOT NULL CHECK (origin IN ('CREATED','LINKED','NOTE')),
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','REMOVED')),
+      action_id TEXT,
+      payload_hash TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT,
+      updated_at TEXT,
+      updated_by TEXT,
+      removed_at TEXT,
+      removed_by TEXT,
+      remove_reason TEXT,
+      revision INTEGER NOT NULL DEFAULT 1
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_item_cost_entries_product ON item_cost_entries(product_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_item_cost_entries_expense ON item_cost_entries(expense_id, status)`,
+    `CREATE INDEX IF NOT EXISTS idx_item_cost_entries_action ON item_cost_entries(branch_id, action_id)`,
     `CREATE INDEX IF NOT EXISTS idx_cost_corrections_invoice ON cost_corrections(invoice_id)`,
     `CREATE INDEX IF NOT EXISTS idx_cost_corrections_purchase ON cost_corrections(purchase_id)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS uq_cost_corrections_number ON cost_corrections(branch_id, correction_number)`,
@@ -2886,6 +2915,15 @@ function runMigrations(database: Database): void {
       }
     }
   }
+
+  // ADDITIONAL COSTS E1 (Owner 11.12.2026) — Stichtag: ab jetzt angelegte eigene Reparaturen buchen ihre Kosten als Aufwand;
+  // ältere behalten ihre Buchungsform (repair-cost-booking `repairCapitalizes`). Einmal je Datenbank, nie überschrieben.
+  try {
+    const seit = new Date().toISOString();
+    database.run(`INSERT INTO settings (branch_id, key, value, category, updated_at)
+       SELECT 'branch-main', 'repairs.own_cost_expense_since', ?, 'system', ?
+       WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'repairs.own_cost_expense_since')`, [seit, seit]);
+  } catch (err) { console.warn('Repair cost cutover not set:', err); }
 
   // STOCK CORRECTION — eine schon mit der alten Richtungsregel (nur ISSUE) angelegte Belegtabelle einmal umbauen.
   try { widenStockAdjustmentDirections(database); } catch (err) { console.warn('Stock adjustment table not widened:', err); }

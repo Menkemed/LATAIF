@@ -28,7 +28,7 @@ import { trackInsert, trackUpdate } from '@/core/sync/track';
 import { postEntries, postExpense, postGoldConversionCredit, hasLedgerEntries } from '@/core/ledger/posting';
 import type { Expense, GoldBucket, GoldPayable } from '@/core/models/types';
 import { KARAT_PURITY } from './purity';
-import { shiftOwnRepairCost } from '@/core/repairs/repair-cost-booking';
+import { repairCapitalizes, shiftOwnRepairCost } from '@/core/repairs/repair-cost-booking';
 import { isJointPurchaseLine } from '@/core/partners/item-participation-house';
 
 /**
@@ -41,6 +41,8 @@ function jointWorkshopGoldTarget(repairId: string | undefined): { repairId: stri
   const r = query(`SELECT r.id, r.product_id, r.lot_id, COALESCE(r.repair_scope, '') AS scope, pr.stock_status
                      FROM repairs r LEFT JOIN products pr ON pr.id = r.product_id WHERE r.id = ?`, [repairId])[0];
   if (!r || r.scope !== 'OWN' || !r.product_id || String(r.stock_status ?? '') === 'sold') return null;
+  // E1 (Owner 11.12.2026) — eigene Reparaturkosten sind künftig Aufwand; nur eine alte aktivierende Reparatur bleibt dabei.
+  if (!repairCapitalizes(String(r.id))) return null;
   const lot = r.lot_id
     ? query('SELECT purchase_line_id FROM stock_lots WHERE id = ?', [String(r.lot_id)])[0]
     : query(`SELECT purchase_line_id FROM stock_lots WHERE product_id = ? AND status = 'ACTIVE' AND qty_remaining > 0

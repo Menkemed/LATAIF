@@ -9,7 +9,7 @@ import { newRepairHeaderCostIssue, repairCostParts } from '@/core/repairs/repair
 import { decideRepairType, type RepairTypeDecision } from '@/core/repairs/repair-type-rule';
 import {
   assertCostCorrectionOpen, assertRepairCostUnsettled, hasOwnWork, ownRepairCapitalized, repairBookedCosts, ownWorkBookedAt, repairCostCategory, repairHeaderCostsBooked, reverseOwnWork,
-  shiftOwnRepairCost, syncOwnWork, syncRepairHeaderCosts,
+  shiftOwnRepairCost, syncOwnWork, syncRepairHeaderCosts, repairCapitalizes,
   repairHeaderFeeKeptInDb, repairHeaderFeeWorkshop, changeRepairLineCostDateInHouse, type RepairCostDateChanged,
 } from '@/core/repairs/repair-cost-booking';
 import { assertRepairCostDay, lineCostDayFor, newLineCostDay, REPAIR_COST_DATE_REQUIRED } from '@/core/repairs/repair-cost-date';
@@ -538,7 +538,7 @@ function commitRepairLineExpenses(repairId: string): void {
   const repairNumber = repair.repair_number as string;
   const internalPaidFrom = repair.internal_paid_from as string | null;
   // POST-PARITY PP-13 — an eigener Ware ist die Werkstattschuld kapitalisiert (Soll INVENTORY), sonst Aufwand.
-  const category = repairCostCategory(repair.repair_scope as string | null);
+  const category = repairCostCategory(repair.repair_scope as string | null, repairId);
   const scope = (repair.repair_scope as string | null) ?? 'CUSTOMER';
   let branchId: string, userId: string;
   try { branchId = currentBranchId(); userId = currentUserId(); }
@@ -1141,7 +1141,8 @@ export const useRepairStore = create<RepairStore>((set, get) => ({
           // OWN-Item: gesamter Repair-Cost auf Artikel + Los (das gewählte, sonst das älteste aktive —
           // FIFO wie der Verkauf). Idempotent: nur beim ersten Übergang nach READY (completedAt-Riegel).
           if (repair.productId && firstReady) {
-            if (totalCost > 0) shiftOwnRepairCost(repair, totalCost, now, 'ready');
+            // E1 (Owner 11.12.2026) — nur eine alte aktivierende Reparatur hebt den Einstand; sonst bleibt er, die Kosten sind Aufwand.
+            if (totalCost > 0 && repairCapitalizes(id)) shiftOwnRepairCost(repair, totalCost, now, 'ready');
             // Own-Item: kein Pickup-Schritt — Produkt geht direkt zurück in Bestand.
             db.run(
               `UPDATE products SET stock_status = 'in_stock', updated_at = ? WHERE id = ?`,

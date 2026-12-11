@@ -39,14 +39,32 @@ const EPS = 0.0005;
 const F = (n: unknown): number => Math.round((Number(n) || 0) * 1000);
 const str = (v: unknown): string | undefined => (v === null || v === undefined || v === '' ? undefined : String(v));
 
-/** Die Kategorie der Reparaturkosten nach Eigentum: eigene Ware → „Inventory", Kundenware → „RepairServiceCost". */
-export function repairCostCategory(scope: string | null | undefined): ExpenseCategory {
-  return scope === 'OWN' ? 'Inventory' : 'RepairServiceCost';
+/**
+ * ADDITIONAL COSTS & ITEM HISTORY E1 (Owner 11.12.2026) — Kosten eigener Reparaturen sind künftig Betriebsaufwand („RepairCosts"),
+ * nicht mehr Einstand. Stichtag: die Einstellung `repairs.own_cost_expense_since`, einmal beim ersten Start mit dieser Version
+ * gesetzt (database.ts). Eine eigene Reparatur, die VOR dem Stichtag angelegt wurde, bleibt bis zu ihrem Ende in der alten
+ * Buchungsform (Einstand) — nichts wird umgebucht. Ohne Stichtag (Datenbank vor dem ersten Start dieser Version) gilt die alte Form.
+ */
+export const REPAIR_OWN_COST_EXPENSE_SINCE = 'repairs.own_cost_expense_since';
+export function repairCapitalizes(repairId: string | null | undefined): boolean {
+  if (!repairId) return false;
+  const r = query('SELECT repair_scope, created_at FROM repairs WHERE id = ?', [repairId])[0];
+  if (!r || r.repair_scope !== 'OWN') return false;
+  const since = String(query('SELECT MIN(value) AS v FROM settings WHERE key = ?', [REPAIR_OWN_COST_EXPENSE_SINCE])[0]?.v ?? '');
+  if (!since) return true;
+  return String(r.created_at ?? '') < since;
 }
 
-/** Steht der Einstand dieser Reparatur schon im Artikel? Bei eigener Ware geschieht das einmal, bei „ready". */
-export function ownRepairCapitalized(r: Pick<Repair, 'repairScope' | 'completedAt' | 'status'>): boolean {
-  return r.repairScope === 'OWN' && !!r.completedAt && canonicalRepairStatus(r.status) === 'READY';
+/** Die Kategorie der Reparaturkosten: Kundenware → „RepairServiceCost" (COGS); eigene Ware → „RepairCosts" (Aufwand), nur eine
+ *  alte, schon aktivierende eigene Reparatur (`repairCapitalizes`) weiter „Inventory". */
+export function repairCostCategory(scope: string | null | undefined, repairId?: string | null): ExpenseCategory {
+  if (scope !== 'OWN') return 'RepairServiceCost';
+  return repairCapitalizes(repairId) ? 'Inventory' : 'RepairCosts';
+}
+
+/** Steht der Einstand dieser Reparatur schon im Artikel? Nur eine alte aktivierende eigene Reparatur, einmal bei „ready". */
+export function ownRepairCapitalized(r: Pick<Repair, 'id' | 'repairScope' | 'completedAt' | 'status'>): boolean {
+  return r.repairScope === 'OWN' && !!r.completedAt && canonicalRepairStatus(r.status) === 'READY' && repairCapitalizes(r.id);
 }
 
 /** Sind die Kopfkosten (eigene Arbeit, Altgebühr) gebucht? Einmal bei „ready" — danach folgen sie jeder Änderung. */
@@ -159,6 +177,9 @@ export function ownWorkBookedAt(sourceId: string, amount: number): boolean {
  */
 export function syncOwnWork(sourceId: string, repairId: string, scope: string | null | undefined, target: number, now: string, occurredAt?: string,
   opts: { mirror?: boolean } = {}): void {
+  // E1 — eigene Arbeit an eigener Ware wird nur in einer alten (vor dem Stichtag angelegten) Reparatur auf INVENTORY umgegliedert; sonst
+  // bleibt sie, was sie ist (Lohn/Material = Betriebsaufwand), und es wird nichts gebucht.
+  if (scope === 'OWN' && !repairCapitalizes(repairId)) target = 0;
   const posted = ownWorkPosted(sourceId);
   if (F(posted) === F(target)) return;
   // Owner 19.11.2026 — eine KORREKTUR (Betrag einer gebuchten Zeile) nimmt die alte Buchung an ihrem eigenen Tag zurück
@@ -245,7 +266,7 @@ function headerExpenses(repairId: string): { own?: Record<string, unknown>; fee?
   const rows = query(
     `SELECT e.* FROM expenses e
       WHERE e.related_module = 'repair' AND e.related_entity_id = ? AND e.status != 'CANCELLED'
-        AND e.category IN ('Inventory', 'RepairServiceCost')
+        AND e.category IN ('Inventory', 'RepairServiceCost', 'RepairCosts')
         AND NOT EXISTS (SELECT 1 FROM repair_lines l WHERE l.expense_id = e.id)
       ORDER BY e.created_at, e.id`, [repairId]);
   return { own: rows.find((e) => !e.supplier_id), fee: rows.find((e) => !!e.supplier_id) };
@@ -318,7 +339,7 @@ export function syncRepairHeaderCosts(repairId: string, now: string, opts: { cap
   }
   const scope = str(r.repair_scope) ?? 'CUSTOMER';
   const nr = str(r.repair_number) ?? '';
-  const base = { repairId, branchId: str(r.branch_id) ?? '', category: repairCostCategory(scope), now, paidFrom: str(r.internal_paid_from) };
+  const base = { repairId, branchId: str(r.branch_id) ?? '', category: repairCostCategory(scope, repairId), now, paidFrom: str(r.internal_paid_from) };
   if (paidFrom) {
     // Real bezahlt: EINE Ausgabe, bezahlt über den Zahlweg (Soll INVENTORY/COGS, über A/P gegen Kasse/Bank).
     syncOwnWork(repairId, repairId, scope, 0, now);
@@ -400,7 +421,8 @@ export function changeRepairLineCostDateInHouse(
     if (alt && alt.code !== 'REPAIR_COST_DATE_INVALID') {
       throw new RepairActionRejected(alt.code, `${alt.message} — the booked cost is not moved out of it`);
     }
-    if (str(r.repair_scope) === 'OWN' && ownRepairItemSold(str(r.product_id), str(r.lot_id))) {
+    // E1 — nur eine alte aktivierende Reparatur hat ihren Einstand im Wareneinsatz; Aufwand-Kosten dürfen auch nach dem Verkauf wandern.
+    if (str(r.repair_scope) === 'OWN' && repairCapitalizes(repairId) && ownRepairItemSold(str(r.product_id), str(r.lot_id))) {
       throw new RepairActionRejected('REPAIR_COST_ALREADY_SOLD',
         'the repaired item is already sold — its cost is part of the cost of sales; the cost date is not changed any more');
     }

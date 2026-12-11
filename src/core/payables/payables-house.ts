@@ -34,6 +34,7 @@
 import { v4 as uuid } from 'uuid';
 import type { Expense, ExpenseCategory, PurchasePayment, PurchaseStatus } from '@/core/models/types';
 import { isBookedRepairCost, isBookedOrderCost } from '@/core/models/types';
+import { followExpenseAmount } from '@/core/products/item-cost-entries';
 import { getDatabase } from '@/core/db/database';
 import { query, currentBranchId, currentUserId, getNextDocumentNumber } from '@/core/db/helpers';
 import { trackInsert, trackUpdate, trackDelete, trackPayment, trackStatusChange } from '@/core/sync/track';
@@ -502,6 +503,8 @@ export function updateExpenseInHouse(
   if (kartengebuehr && amountChanged) db.run('UPDATE expenses SET paid_amount = ? WHERE id = ?', [nextAmount, expenseId]);
   const status = kartengebuehr ? 'PAID' : computeExpenseSettlement(nextAmount, Number(row.paid_amount) || 0, creditPaid, String(row.status)).status;
   if (status !== row.status) db.run('UPDATE expenses SET status = ? WHERE id = ?', [status, expenseId]);
+  // ADDITIONAL COSTS (Owner 11.12.2026) — die Artikelzuordnungen folgen dem neuen Betrag (anteilig, Fils, Rest auf dem letzten).
+  if (amountChanged) followExpenseAmount(expenseId, nextAmount, ctx.now, ctx.userId);
 
   if ((amountChanged || dateChanged) && hasLedgerEntries('EXPENSE', expenseId)) {
     reverseSource('EXPENSE', expenseId, ctx.now, opts.mirrorOriginalDates ? { mirrorOriginalDates: true } : {});

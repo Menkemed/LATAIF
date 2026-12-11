@@ -1731,7 +1731,9 @@ export function repairCostAccount(e: { category?: string | null; relatedModule?:
   return null;
 }
 export function isBookedRepairCost(e: { category?: string | null; relatedModule?: string | null }): boolean {
-  return repairCostAccount(e) !== null;
+  // E1 (Owner 11.12.2026) — die Kosten einer eigenen Reparatur sind jetzt „RepairCosts" (Aufwand); auch sie gehören der
+  // Reparaturzeile und gehen nur mit ihr (Konto bleibt EXPENSES_OPERATING, `repairCostAccount` unverändert).
+  return repairCostAccount(e) !== null || (e.relatedModule === 'repair' && e.category === 'RepairCosts');
 }
 
 // CUSTOM-ORDER K1 — die Kostenzeile einer Custom-Order (Arbeitslohn, Material vom Lieferanten; Bezug 'order',
