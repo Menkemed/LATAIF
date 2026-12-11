@@ -237,7 +237,7 @@ export function trackChange(tableName: string, recordId: string, action: 'insert
     trackFailures++;
     console.error('[Sync] a sync change-log entry could not be written:', err);
     if (isTransactionActive()) markRollbackOnly('a sync change-log entry could not be written');
-    throw new Error(`SYNC_TRACK_FAILED: the change to ${tableName} could not be recorded for sync — ${isTransactionActive() ? 'the whole action is undone' : 'the action is reported as failed'} (${err instanceof Error ? err.message : String(err)})`, { cause: err });
+    throw new Error(`SYNC_TRACK_FAILED: a sync change-log entry could not be written for ${tableName} — ${isTransactionActive() ? 'the whole action is undone' : 'the action is reported as failed'} (${err instanceof Error ? err.message : String(err)})`, { cause: err });
   }
 }
 
