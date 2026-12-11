@@ -1127,3 +1127,7 @@ Goldverbindlichkeit, Angebot, Artikel sowie die Agenten-Transfers. Kein G1/G2, k
   Tabelle item_cost_entries, Befehl item_costs.change (ADMIN/MANAGER) + Auskunft item_costs.product.get, PC2 über den Primary.
 - E1: eigene Reparaturen ab Stichtag settings repairs.own_cost_expense_since als Aufwand (RepairCosts); Historie unverändert.
 - Branch feature/item-costs (desktop-b1), kein Bump, kein Push, kein Release.
+- **Recovery-Befund (offen):** Backup/Restore der `lataif.db` enthält `item_cost_entries` (sicher). Eine Wiederherstellung
+  ausschließlich über den Sync-Server verliert sie — wie alle Primary-only-Tabellen (`cost_corrections`, `purchase_edits`,
+  `vat_filings` …): Ausgaben, Zahlungen und Hauptbuch bleiben, Artikelzuordnungen und Arbeiten ohne Kosten fehlen. Nicht behoben;
+  die spätere Recovery-Überarbeitung muss die Primary-only-Tabellen ausdrücklich einbeziehen (Details: docs/ai/item-costs.md).

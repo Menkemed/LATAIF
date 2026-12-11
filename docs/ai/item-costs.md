@@ -67,3 +67,14 @@ Nachgezogene Zählpins: Mutationen 139→140, REMOTE_OPS 227→229, Auskünfte 8
 Zwei-App-E2E test/e2e/item-costs.e2e.mjs (isoliert, Port 3011): 14/0 — Primary Add cost über zwei Artikel (15/15),
 PC2 Add cost, Link expense, Work without cost, Remove (eigene Ausgabe storniert), Einkaufspreis/Los unverändert,
 Hauptbuch ausgeglichen, vier item_costs.change vom PC2, kein lokaler DB-Zugriff am PC2.
+
+## Recovery-Befund (offen, Owner 11.12.2026)
+
+- **Backup/Restore: sicher.** Die Sicherung kopiert die ganze `lataif.db` (`src-tauri/src/media/backup.rs`); `item_cost_entries`
+  ist darin enthalten, ein Restore bringt alle Zuordnungen und Arbeiten ohne Kosten vollständig zurück.
+- **Wiederherstellung ausschließlich über den Sync-Server: nicht gesichert.** `item_cost_entries` ist primary-only (kein Changelog),
+  der Server hält nur synchronisierte Tabellen. Die Ausgaben selbst (`expenses`, Zahlungen, Hauptbuch) überleben; die Zuordnung
+  Ausgabe ↔ Artikel, die Anteile und die Arbeiten ohne Kosten gingen verloren. Das gilt gleich für alle Primary-only-Tabellen
+  (u. a. `cost_corrections`, `purchase_edits`, `vat_filings`).
+- **Status:** dokumentiert, nicht behoben. Bei der späteren Recovery-Überarbeitung sind die Primary-only-Tabellen ausdrücklich
+  zu berücksichtigen. Bis dahin sichern die Sicherungen auf E: und F: diese Daten.
