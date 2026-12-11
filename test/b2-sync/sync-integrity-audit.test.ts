@@ -55,7 +55,7 @@ const SVC = src('src/core/sync/sync-service.ts');
 const APPLY = src('src/core/sync/apply-change.ts');
 const ROUTES = src('src-tauri/src/sync/routes.rs');
 const SHARED = src('src/core/data/shared-write.ts');
-ok(/const result = db\.exec\(`SELECT COUNT\(\*\) FROM \$\{table\} WHERE id = \?`, \[id\]\);[\s\S]*?db\.run\(`UPDATE \$\{table\} SET \$\{setClause\} WHERE id = \?`/.test(APPLY)
+ok(/const result = db\.exec\(`SELECT COUNT\(\*\) FROM \$\{table\} WHERE \$\{pk\} = \?`, \[id\]\);[\s\S]*?db\.run\(`UPDATE \$\{table\} SET \$\{setClause\} WHERE \$\{pk\} = \?`/.test(APPLY)
   && !/revision\s*[<>]/.test(APPLY.slice(APPLY.indexOf('export function applyUpsert'), APPLY.indexOf('export function changeContractViolation'))),
   'CODE applyUpsert: existiert die Zeile, wird überschrieben — ohne Fassungs-, Zeit- oder Herkunftsvergleich');
 ok(/FROM sync_changelog\s+WHERE tenant_id = \?1 AND id > \?2\s+ORDER BY id ASC LIMIT 1000/.test(ROUTES)
@@ -63,7 +63,7 @@ ok(/FROM sync_changelog\s+WHERE tenant_id = \?1 AND id > \?2\s+ORDER BY id ASC L
   'CODE Server: Pull liefert ALLE Einträge ab dem Stand (auch die eigenen); der Legacy-Push speichert keine Herkunft/Fassung/Kennung');
 ok(/ADD COLUMN record_revision INTEGER;\s*ALTER TABLE sync_changelog ADD COLUMN operation_id TEXT;/.test(src('src-tauri/src/sync/migrations.rs')),
   'CODE Server-Log hat die Spalten record_revision/operation_id schon (heute vom Legacy-Push nicht befüllt)');
-ok(/const rows = query\(`SELECT \* FROM \$\{tableName\} WHERE id = \?`, \[recordId\]\);\s*if \(rows\.length > 0\) syncData = rows\[0\];/.test(SVC),
+ok(/const rows = query\(`SELECT \* FROM \$\{tableName\} WHERE \$\{syncRecordKey\(tableName\)\} = \?`, \[recordId\]\);\s*if \(rows\.length > 0\) syncData = rows\[0\];/.test(SVC),
   'CODE trackChange schreibt die GANZE aktuelle Zeile in den Changelog (Schnappschuss, nicht die Änderung)');
 ok(/WHERE synced = 0 ORDER BY id ASC LIMIT 100`/.test(SVC) && /const pushed = await pushChanges\(\);\s*const pulled = await pullChanges\(\);/.test(SVC),
   'CODE ein Sync-Lauf schiebt höchstens 100 eigene Einträge und holt danach ALLES bis zum Kopf (auch Echos)');

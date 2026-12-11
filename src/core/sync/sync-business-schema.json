@@ -63,6 +63,27 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "agent_transfer_collection": {
+      "allowed_operations": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "record_id_field": "transfer_id",
+      "allowed_fields": [
+        "branch_id",
+        "deduct_card_fees",
+        "deduct_vat",
+        "invoice_id",
+        "mode",
+        "planned_mode",
+        "transfer_id",
+        "updated_at",
+        "updated_by"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "agent_transfers": {
       "allowed_operations": [
         "insert",
@@ -1369,6 +1390,20 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "product_models": {
+      "allowed_operations": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "record_id_field": "product_id",
+      "allowed_fields": [
+        "model_key",
+        "product_id"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "production_inputs": {
       "allowed_operations": [
         "insert",
@@ -1863,6 +1898,85 @@
       "required_fields": [],
       "immutable_fields": []
     },
+    "scrap_trade_lines": {
+      "allowed_operations": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "branch_id",
+        "created_at",
+        "id",
+        "karat",
+        "line_key",
+        "notes",
+        "position",
+        "profit",
+        "purchase_price",
+        "sale_price",
+        "scrap_trade_id",
+        "weight_grams"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "scrap_trade_payments": {
+      "allowed_operations": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "created_at",
+        "direction",
+        "id",
+        "method",
+        "position",
+        "scrap_trade_id"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "scrap_trades": {
+      "allowed_operations": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "branch_id",
+        "buyer_name",
+        "buyer_phone",
+        "buyer_supplier_id",
+        "created_at",
+        "created_by",
+        "id",
+        "karat",
+        "notes",
+        "payment_method_purchase",
+        "payment_method_sale",
+        "profit",
+        "purchase_price",
+        "sale_price",
+        "seller_customer_id",
+        "seller_name",
+        "seller_phone",
+        "status",
+        "sync_status",
+        "trade_date",
+        "trade_number",
+        "updated_at",
+        "version",
+        "weight_grams"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
     "stock_adjustments": {
       "allowed_operations": [
         "insert",
@@ -2038,6 +2152,29 @@
         "title",
         "type",
         "version"
+      ],
+      "required_fields": [],
+      "immutable_fields": []
+    },
+    "tax_payments": {
+      "allowed_operations": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "record_id_field": "id",
+      "allowed_fields": [
+        "amount",
+        "branch_id",
+        "created_at",
+        "created_by",
+        "id",
+        "note",
+        "paid_at",
+        "quarter",
+        "reference",
+        "source",
+        "year"
       ],
       "required_fields": [],
       "immutable_fields": []

@@ -61,6 +61,8 @@ struct RawManifest {
 pub struct TableContract {
     pub fields: HashSet<String>,
     pub ops: HashSet<String>,
+    /// §15.7 — die Schlüsselspalte (record_id_field): `id`, bei product_models `product_id`, agent_transfer_collection `transfer_id`.
+    pub key: String,
 }
 pub struct SyncSchema {
     pub max_payload_bytes: usize,
@@ -73,8 +75,8 @@ static SCHEMA: OnceLock<SyncSchema> = OnceLock::new();
 /// The parsed manifest (parsed once). A malformed manifest is a build-time invariant — the file is
 /// generated and drift-gated — so a parse failure or an unsupported version panics loudly rather
 /// than degrading to "allow nothing" or "allow everything". `schema_version` and `record_id_field`
-/// are validated HERE (the only supported version is 1; every record id is `id`) and then not
-/// stored, since nothing downstream needs to read them.
+/// are validated HERE (the only supported version is 1; the record id field is a canonical identifier
+/// that is itself an allowed field — §15.7: `id`, or e.g. `product_id`).
 pub fn schema() -> &'static SyncSchema {
     SCHEMA.get_or_init(|| {
         let raw: RawManifest = serde_json::from_str(MANIFEST_JSON)
@@ -84,12 +86,16 @@ pub fn schema() -> &'static SyncSchema {
             .tables
             .into_iter()
             .map(|(k, v)| {
-                assert_eq!(v.record_id_field, "id", "{k}: record_id_field must be id");
+                assert!(
+                    super::sync_policy::is_valid_sync_identifier(&v.record_id_field) && v.allowed_fields.contains(&v.record_id_field),
+                    "{k}: record_id_field must be a canonical allowed field"
+                );
                 (
                     k,
                     TableContract {
                         fields: v.allowed_fields.into_iter().collect(),
                         ops: v.allowed_operations.into_iter().collect(),
+                        key: v.record_id_field,
                     },
                 )
             })
@@ -284,7 +290,7 @@ mod tests {
     #[test]
     fn every_manifest_field_is_canonical_and_records_have_id() {
         for (t, c) in &schema().tables {
-            assert!(c.fields.contains("id"), "{t} allowed_fields must include id");
+            assert!(c.fields.contains(&c.key), "{t} allowed_fields must include its record id field");
             for f in &c.fields {
                 assert!(
                     super::super::sync_policy::is_valid_sync_identifier(f),
@@ -303,7 +309,9 @@ mod tests {
         assert!(is_business_table("invoices"));
         assert!(validate_business_table("products").is_ok());
         // canonical but not synced (server base tables / non-sync tables) → not allowed
-        for unknown in ["tenants", "branches", "categories", "settings", "tax_payments", "some_future_table"] {
+        // §15.7 — tax_payments ist seit der Wiederherstellungs-Absicherung im Vertrag.
+        assert!(is_business_table("tax_payments"));
+        for unknown in ["tenants", "branches", "categories", "settings", "some_future_table"] {
             assert!(!is_business_table(unknown), "{unknown} must not be allow-listed");
             assert_eq!(validate_business_table(unknown), Err(ERR_TABLE_NOT_ALLOWED));
         }

@@ -314,7 +314,8 @@ const links = (db: Db, type: string, id: string): number =>
   let code = '';
   try { applyChange.applySyncChange(db as never, chg('scrap_trade_lines', 'x', 'update', { id: 'x', images_purchase: JSON.stringify([altbild(40)]) }) as never); }
   catch (e) { code = String((e as { code?: string }).code ?? ''); }
-  ok(code === 'SYNC_TABLE_NOT_ALLOWED', `§8 Altgold-Positionen stehen nicht im Abgleich — ein alter Rechner erreicht sie dort nicht (${code})`);
+  // §15.7 (FINAL RECOVERY COVERAGE): die Altgold-Tabellen reisen jetzt — OHNE Bildspalten: ein Alt-Foto wird vom Vertrag abgewiesen.
+  ok(code === 'SYNC_FIELD_NOT_ALLOWED', `§8 Altgold-Positionen: Bildspalte nicht im Vertrag — ein alter Rechner bringt kein Alt-Foto hinein (${code})`);
 }
 
 // ── §9 Lieferant: sein Altfoto kommt über den Abgleich nicht zurück ─────────────────────────

@@ -523,7 +523,8 @@ void current;
   ok(changeContractViolation('ledger_entries', 'update', '{"id":"l1"}') === 'SYNC_OPERATION_NOT_ALLOWED', '11 ledger_entries update bleibt verboten');
   ok(changeContractViolation('credit_applications', 'update', '{"id":"c1"}') === 'SYNC_OPERATION_NOT_ALLOWED', '11 credit_applications update bleibt verboten');
   // RECOVERY (§15.3): item_participations wird jetzt gespiegelt; product_models bleibt nur am Primary (Schlüssel nicht id).
-  ok(changeContractViolation('product_models', 'insert', '{"id":"x"}') === 'SYNC_TABLE_NOT_ALLOWED', '11 nur am Primary geführte Tabelle bleibt draußen');
+  // §15.7 (FINAL RECOVERY COVERAGE): product_models reist jetzt (Schlüssel product_id); ein fremdes Feld bleibt abgewiesen.
+  ok(changeContractViolation('product_models', 'insert', '{"id":"x"}') === 'SYNC_FIELD_NOT_ALLOWED', '11 product_models: Feld id gibt es dort nicht (fail-closed)');
   ok(changeContractViolation('users', 'update', '{}') === 'SYNC_CONTROL_PLANE_TABLE_FORBIDDEN', '11 Steuertabelle bleibt verboten');
   // Echo: der eigene Server spielt die Einträge zurück — nichts ändert sich, nichts doppelt, keine Fassung springt.
   const stand = (): string => zustand(db) + all(db, 'SELECT id, revision, gross_amount FROM invoices ORDER BY id');

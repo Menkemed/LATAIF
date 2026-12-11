@@ -12,7 +12,7 @@ import { commitPulledBatch, applyChangesAtomic } from './durable-cursor';
 // M6-B2DE4 §5 — the apply path (denylist, identifier gates, applyUpsert, the DELETE branch and
 // the applySyncChange dispatcher) lives in the node-safe `apply-change.ts` so the behavioral gate
 // can drive the REAL functions against a real sql.js database. Same implementation, one home.
-import { applySyncChange, assertSyncIdentifier, SyncPoisonError } from './apply-change';
+import { applySyncChange, assertSyncIdentifier, SyncPoisonError, syncRecordKey } from './apply-change';
 import { changelogPayload } from './changelog-payload';
 import { groupChecksum } from './group-checksum';
 import { prepareRecordImages, syncMediaGovernance, SYNC_RECORD_IMAGE_REJECTED } from './pulled-record-images';
@@ -231,7 +231,7 @@ export function trackChange(tableName: string, recordId: string, action: 'insert
       // one — turns a non-canonical name into SQL. record_id stays a bound parameter.
       assertSyncIdentifier('table', tableName);
       try {
-        const rows = query(`SELECT * FROM ${tableName} WHERE id = ?`, [recordId]);
+        const rows = query(`SELECT * FROM ${tableName} WHERE ${syncRecordKey(tableName)} = ?`, [recordId]);
         if (rows.length > 0) syncData = rows[0];
       } catch { /* Tabelle ohne id-Spalte → Fallback auf Caller-data */ }
     }

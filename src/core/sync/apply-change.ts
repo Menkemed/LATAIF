@@ -241,6 +241,11 @@ const BUSINESS_TABLES: Map<string, CompiledContract> = new Map(
 const MAX_PAYLOAD_CHARS = SCHEMA.limits.max_payload_bytes;
 const MAX_FIELDS = SCHEMA.limits.max_fields;
 
+/** §15.7 — die Schlüsselspalte einer Abgleich-Tabelle (Vertrag `record_id_field`; Standard `id`, z. B. product_models → product_id). */
+export function syncRecordKey(table: string): string {
+  return BUSINESS_TABLES.get(table)?.recordIdField || 'id';
+}
+
 /** M6-B3A §4 — is this table in the business allowlist (a canonical, explicitly-contracted table)? */
 export function isBusinessSyncTable(table: string): boolean {
   return BUSINESS_TABLES.has(table);
@@ -358,7 +363,10 @@ export function applyUpsert(db: SqlDb, table: string, id: string, data: Record<s
   assertSyncIdentifier('table', table);
   // v0.4.1 — `id` aus den Spalten herausfiltern. Die /mobile-Capture-Seite schickt `id` MIT im
   // data-Objekt. Ohne diesen Filter entsteht `INSERT INTO t (id, id, …)` → der Change scheitert.
-  const keys = Object.keys(data).filter(k => k !== 'id');
+  // §15.7 — die Schlüsselspalte des Vertrags (product_models: product_id); sie wird gebunden, nie gesetzt.
+  const pk = syncRecordKey(table);
+  assertSyncIdentifier('column', pk);
+  const keys = Object.keys(data).filter(k => k !== 'id' && k !== pk);
   if (keys.length === 0) return;
   // Every remaining key is interpolated as a column identifier below.
   for (const k of keys) assertSyncIdentifier('column', k);
@@ -372,7 +380,7 @@ export function applyUpsert(db: SqlDb, table: string, id: string, data: Record<s
     return typeof v === 'object' ? JSON.stringify(v) : v;
   });
 
-  const result = db.exec(`SELECT COUNT(*) FROM ${table} WHERE id = ?`, [id]);
+  const result = db.exec(`SELECT COUNT(*) FROM ${table} WHERE ${pk} = ?`, [id]);
   const exists = result.length > 0 && (result[0].values[0][0] as number) > 0;
 
   if (exists) {
@@ -382,12 +390,12 @@ export function applyUpsert(db: SqlDb, table: string, id: string, data: Record<s
     // (`WHEN NEW.revision = OLD.revision → +1`), und ein zweiter Rechner, der den Datensatz davor
     // geöffnet hat, bekäme ein `RECORD_CHANGED`, obwohl niemand etwas geändert hat. Stehen alle
     // genannten Spalten schon so da, wird nicht geschrieben. Jede echte Abweichung schreibt wie bisher.
-    const cur = db.exec(`SELECT ${keys.join(', ')} FROM ${table} WHERE id = ?`, [id]);
+    const cur = db.exec(`SELECT ${keys.join(', ')} FROM ${table} WHERE ${pk} = ?`, [id]);
     const row = cur[0]?.values?.[0];
     if (row && keys.every((_, i) => sameSqlValue(row[i], values[i]))) return;
-    db.run(`UPDATE ${table} SET ${setClause} WHERE id = ?`, [...values, id]);
+    db.run(`UPDATE ${table} SET ${setClause} WHERE ${pk} = ?`, [...values, id]);
   } else {
-    const allKeys = ['id', ...keys];
+    const allKeys = [pk, ...keys];
     const placeholders = allKeys.map(() => '?').join(', ');
     db.run(`INSERT INTO ${table} (${allKeys.join(', ')}) VALUES (${placeholders})`, [id, ...values]);
   }
@@ -484,6 +492,6 @@ export function applySyncChange(db: SqlDb, change: ApplyChange): void {
   } else if (change.action === 'delete') {
     // §5 — DELETE carries no data contract: the canonical, allow-listed table is validated above
     // and `record_id` is a bound parameter. Nothing else is required.
-    db.run(`DELETE FROM ${change.table_name} WHERE id = ?`, [change.record_id]);
+    db.run(`DELETE FROM ${change.table_name} WHERE ${syncRecordKey(change.table_name)} = ?`, [change.record_id]);
   }
 }

@@ -312,6 +312,63 @@ ok(serverHead() === headBefore && cursorOnDisk() === curBefore, `W restart: no n
 ok(num(BIZ_DB, "SELECT COUNT(*) FROM customers WHERE id LIKE 'e2ef-%'") === NF && num(BIZ_DB, "SELECT COUNT(*) FROM sync_change_quarantine WHERE reason_code = 'SYNC_GROUP_CHECKSUM_MISMATCH'") === 2,
   'W nothing applied twice, quarantine unchanged');
 
+// ── R7 (§15.7): die 6 übrigen Primary-only-Tabellen über den ECHTEN Server — Schlüsselspalten, keine Bilddaten, kein Doppel ──
+{
+  const db = new DatabaseSync(BIZ_DB);
+  try {
+    db.exec('BEGIN');
+    const ST = 'e2e-st-1';
+    db.prepare(`INSERT INTO scrap_trades (id, branch_id, trade_number, seller_name, buyer_name, weight_grams, karat, purchase_price, sale_price, profit,
+                trade_date, images_purchase, images_sale, status, created_at, updated_at, version, sync_status)
+                VALUES (?,?,?,?,?,15,'21K',140,170,30,'2026-12-09','["legacy-kopf"]','[]','completed',?,?,1,'pending')`).run(ST, BRANCH, 'SCR-E2E-1', 'S', 'B', NOW, NOW);
+    for (const [k, w] of [[1, 10], [2, 5]]) {
+      db.prepare(`INSERT INTO scrap_trade_lines (id, scrap_trade_id, position, weight_grams, karat, purchase_price, sale_price, profit, images_purchase, images_sale, created_at, branch_id)
+                  VALUES (?,?,?,?,'21K',70,85,15,'["legacy-zeile"]','[]',?,?)`).run(`e2e-stl-${k}`, ST, k, w, NOW, BRANCH);
+    }
+    for (const [k, d, a] of [[1, 'OUT', 140], [2, 'IN', 170]]) {
+      db.prepare(`INSERT INTO scrap_trade_payments (id, scrap_trade_id, direction, method, amount, position, created_at) VALUES (?,?,?,'cash',?,1,?)`).run(`e2e-stp-${k}`, ST, d, a, NOW);
+    }
+    db.prepare(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('e2e-tp-1',?,2026,3,12,'bank',?,?)`).run(BRANCH, NOW, NOW);
+    // Modell = mindestens 2 echte Artikel (ein Modell mit einem Artikel / ohne Artikel räumt die App beim Start auf).
+    const CAT = String(db.prepare('SELECT id FROM categories LIMIT 1').get()?.id ?? 'cat-w');
+    for (const p of ['e2e-pm-1', 'e2e-pm-2']) {
+      db.prepare(`INSERT INTO products (id, branch_id, category_id, brand, name, sku, quantity, condition, scope_of_delivery, purchase_price, purchase_currency,
+                  planned_sale_price, stock_status, tax_scheme, days_in_stock, images, attributes, source_type, created_at, updated_at)
+                  VALUES (?,?,?,'E2E',?,?,1,'New','[]',100,'BHD',150,'in_stock','VAT_10',0,'[]','{}','OWN',?,?)`).run(p, BRANCH, CAT, 'M ' + p, 'SKU-' + p, NOW, NOW);
+      db.prepare(`INSERT INTO product_models (product_id, model_key) VALUES (?, 'e2e-mk')`).run(p);
+    }
+    db.prepare(`INSERT INTO agent_transfer_collection (transfer_id, branch_id, mode, updated_at) VALUES ('e2e-atc-1',?,'CUSTOMER',?)`).run(BRANCH, NOW);
+    db.exec('COMMIT');
+  } finally { db.close(); }
+}
+ok(num(BIZ_DB, "SELECT COUNT(*) FROM sync_mirror_dirty WHERE table_name IN ('scrap_trades','scrap_trade_lines','scrap_trade_payments','tax_payments','product_models','agent_transfer_collection')") === 9,
+  'R7 the triggers of the real database marked all 9 rows (writer-agnostic)');
+const head7 = serverHead();
+c = await startApp();
+await ensureSignedIn(c);
+{
+  const end = Date.now() + 120000;
+  while (Date.now() < end && !(num(BIZ_DB, 'SELECT COUNT(*) FROM sync_mirror_dirty') === 0 && num(BIZ_DB, 'SELECT COUNT(*) FROM sync_changelog WHERE synced = 0') === 0 && cursorOnDisk() >= serverHead() && serverHead() > head7)) await sleep(1500);
+  await sleep(2000);
+}
+await stopApp(c);
+{
+  const keys = [['scrap_trades', 'e2e-st-1'], ['scrap_trade_lines', 'e2e-stl-1'], ['scrap_trade_lines', 'e2e-stl-2'], ['scrap_trade_payments', 'e2e-stp-1'], ['scrap_trade_payments', 'e2e-stp-2'],
+                ['tax_payments', 'e2e-tp-1'], ['product_models', 'e2e-pm-1'], ['agent_transfer_collection', 'e2e-atc-1'], ['product_models', 'e2e-pm-2']];
+  const rows = keys.map(([t, id]) => dbQ(SRV_DB, 'SELECT action, data FROM sync_changelog WHERE table_name = ? AND record_id = ?', [t, id]));
+  ok(rows.every((r) => r.length === 1 && r[0].action === 'insert'), `R7 the real server accepted every row exactly once under its own key (${rows.map((r) => r.length).join('')})`);
+  ok(JSON.parse(rows[6][0]?.data ?? '{}').model_key === 'e2e-mk' && JSON.parse(rows[7][0]?.data ?? '{}').mode === 'CUSTOMER', 'R7 product_id / transfer_id rows carry their data');
+  ok(num(SRV_DB, "SELECT COUNT(*) FROM sync_changelog WHERE data LIKE '%legacy-%' OR data LIKE '%images_purchase%' OR data LIKE '%images_sale%'") === 0, 'R7 no image column / image data in the server log');
+  ok(dbQ(BIZ_DB, "SELECT images_purchase FROM scrap_trade_lines WHERE id = 'e2e-stl-1'")[0]?.images_purchase === '["legacy-zeile"]', 'R7 the local image value stays untouched (own echo)');
+  ok(num(BIZ_DB, 'SELECT COUNT(*) FROM sync_change_quarantine') === 2 && cursorOnDisk() === serverHead(), 'R7 no new quarantine, cursor = head');
+}
+const head7b = serverHead();
+c = await startApp();
+await ensureSignedIn(c);
+await sleep(10000);
+await stopApp(c);
+ok(serverHead() === head7b && num(BIZ_DB, 'SELECT COUNT(*) FROM scrap_trade_lines WHERE scrap_trade_id = ?', ['e2e-st-1']) === 2, 'R7 restart: nothing sent twice, nothing duplicated');
+
 console.log(`\n${FAIL === 0 ? 'PASS' : 'FAIL'} — B2 group sync e2e (real Primary ↔ Server): ${PASS} passed, ${FAIL} failed`);
 if (FAIL) { for (const f of fails) console.log('   - ' + f); process.exit(1); }
 console.log('B2_REAL_PUSH_PULL_MULTIPART_GROUPS_PROVED');

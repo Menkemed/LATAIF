@@ -13,11 +13,11 @@
 //     ist das ein reines Upsert der Zeile — keine Buchung, keine Hausfolge wird erneut ausgeführt;
 //   • Änderungen, die der Pull selbst anwendet (eigenes Echo, Wiederaufbau), werden nicht erneut eingereiht.
 // Nicht gespiegelt: rein technische lokale Tabellen (Zähler, Empfangsquittungen, Wartung) — Liste unten ist abschließend.
-// Nicht gespiegelt (Grenze): product_models und agent_transfer_collection — ihr Schlüssel ist nicht `id` (product_id /
-// transfer_id), der Sync-Vertrag kennt nur `id`. Sie bleiben in der vollständigen Sicherung (lataif.db) gesichert.
-// Nicht gespiegelt (Entscheidung R6D „Sync nicht erforderlich“): tax_payments — nur Sicherung.
-// Nicht gespiegelt (Grenze): der Altgold-Handel (scrap_trades, scrap_trade_lines, scrap_trade_payments) — Kopf und Zeilen tragen
-// Bildspalten (images_purchase/images_sale), die nach der Medienregel nicht über den Legacy-Abgleich reisen; nur Sicherung.
+// FINAL RECOVERY COVERAGE (§15.7): auch product_models (Schlüssel product_id) und agent_transfer_collection (transfer_id)
+// — der Vertrag nennt je Tabelle ihre Schlüsselspalte (record_id_field); tax_payments (R6D gilt weiter für PC2/Anzeige,
+// erweitert nur um die Wiederherstellung); der Altgold-Handel (Kopf, Positionen, Zahlungen; ein Vorgang = eine Gruppe) —
+// seine Bildspalten images_purchase/images_sale reisen NIE (changelog-payload.ts CHANGELOG_OMIT): die Fotos sind Medien
+// (media_links), am Empfänger bleiben vorhandene Spalten unberührt.
 
 import SYNC_BUSINESS_SCHEMA from './sync-business-schema.json' with { type: 'json' };
 
@@ -25,8 +25,12 @@ import SYNC_BUSINESS_SCHEMA from './sync-business-schema.json' with { type: 'jso
 const SYNC_TABLES = new Set(Object.keys((SYNC_BUSINESS_SCHEMA as unknown as { tables: Record<string, unknown> }).tables));
 
 /** Eine gespiegelte Tabelle mit den Operationen ihrer Schreiber (der Drift-Test liest genau diese Aufrufe). */
-function syncMirror(table: string, ops: ReadonlyArray<'insert' | 'update' | 'delete'>): { table: string; ops: ReadonlyArray<'insert' | 'update' | 'delete'> } {
-  return { table, ops };
+function syncMirror(table: string, ops: ReadonlyArray<'insert' | 'update' | 'delete'>, key = 'id'): { table: string; ops: ReadonlyArray<'insert' | 'update' | 'delete'>; key: string } {
+  return { table, ops, key };
+}
+/** Die Schlüsselspalte einer Abgleich-Tabelle (Vertrag: record_id_field; Standard id). */
+export function syncKeyOf(table: string): string {
+  return (SYNC_BUSINESS_SCHEMA as unknown as { tables: Record<string, { record_id_field?: string }> }).tables[table]?.record_id_field ?? 'id';
 }
 
 export const SYNC_MIRRORED_TABLES = [
@@ -40,6 +44,13 @@ export const SYNC_MIRRORED_TABLES = [
   syncMirror('customer_credit_offsets', ['insert', 'update', 'delete']),
   syncMirror('agent_share_movements', ['insert', 'update', 'delete']),
   syncMirror('item_cost_entries', ['insert', 'update', 'delete']),
+  // §15.7 — die übrigen geschäftsrelevanten Primary-only-Tabellen.
+  syncMirror('tax_payments', ['insert', 'update', 'delete']),
+  syncMirror('product_models', ['insert', 'update', 'delete'], 'product_id'),
+  syncMirror('agent_transfer_collection', ['insert', 'update', 'delete'], 'transfer_id'),
+  syncMirror('scrap_trades', ['insert', 'update', 'delete']),
+  syncMirror('scrap_trade_lines', ['insert', 'update', 'delete']),
+  syncMirror('scrap_trade_payments', ['insert', 'update', 'delete']),
 ] as const;
 
 const OLD_OR_NEW: Record<string, string> = { insert: 'NEW', update: 'NEW', delete: 'OLD' };
@@ -48,10 +59,10 @@ const SQL_OP: Record<string, string> = { insert: 'INSERT', update: 'UPDATE', del
 /** Die Trigger: je Tabelle und Operation einer (idempotent). Die Tabellen sync_mirror_dirty/_baseline stehen in database.ts. */
 export function syncMirrorTriggers(): string[] {
   const out: string[] = [];
-  for (const { table, ops } of SYNC_MIRRORED_TABLES) {
+  for (const { table, ops, key } of SYNC_MIRRORED_TABLES) {
     for (const op of ops) {
       out.push(`CREATE TRIGGER IF NOT EXISTS trg_sync_mirror_${table}_${op} AFTER ${SQL_OP[op]} ON ${table}
-        BEGIN INSERT INTO sync_mirror_dirty (table_name, record_id, action) VALUES ('${table}', ${OLD_OR_NEW[op]}.id, '${op}'); END`);
+        BEGIN INSERT INTO sync_mirror_dirty (table_name, record_id, action) VALUES ('${table}', ${OLD_OR_NEW[op]}.${key}, '${op}'); END`);
     }
   }
   return out;
@@ -96,7 +107,7 @@ export function flushSyncMirror(db: MirrorDb, track: Track, enabled: boolean): n
     }
     for (const e of seen.values()) {
       if (!SYNC_TABLES.has(e.table)) continue;
-      const exists = has(db, `SELECT 1 FROM ${e.table} WHERE id = ?`, [e.id]);
+      const exists = has(db, `SELECT 1 FROM ${e.table} WHERE ${syncKeyOf(e.table)} = ?`, [e.id]);
       if (exists) { track(e.table, e.id, e.inserted ? 'insert' : 'update', {}); n++; }
       else if (!e.inserted) { track(e.table, e.id, 'delete', {}); n++; }
     }
@@ -111,13 +122,13 @@ export function flushSyncMirror(db: MirrorDb, track: Track, enabled: boolean): n
  */
 export function queueSyncMirrorBaseline(db: MirrorDb, now: string): number {
   let total = 0;
-  for (const { table } of SYNC_MIRRORED_TABLES) {
+  for (const { table, key } of SYNC_MIRRORED_TABLES) {
     try {
       if (has(db, 'SELECT 1 FROM sync_mirror_baseline WHERE table_name = ?', [table])) continue;
       db.run(
         `INSERT INTO sync_mirror_dirty (table_name, record_id, action)
-         SELECT ?, id, 'insert' FROM ${table}
-          WHERE id NOT IN (SELECT record_id FROM sync_changelog WHERE table_name = ?) ORDER BY rowid`,
+         SELECT ?, ${key}, 'insert' FROM ${table}
+          WHERE ${key} NOT IN (SELECT record_id FROM sync_changelog WHERE table_name = ?) ORDER BY ${key === 'id' ? 'rowid' : key}`,
         [table, table],
       );
       const k = Number(db.exec('SELECT changes()')[0]?.values?.[0]?.[0] ?? 0);

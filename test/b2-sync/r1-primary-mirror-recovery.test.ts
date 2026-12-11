@@ -195,7 +195,7 @@ async function syncBisLeer(max = 20): Promise<void> { for (let i = 0; i < max &&
 function stand(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const t of SYNC_TABLES) {
-    try { out[t] = JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY id`)[0]?.values ?? []); } catch { /* Tabelle fehlt */ }
+    try { out[t] = JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY ${mirror.syncKeyOf(t)}`)[0]?.values ?? []); } catch { /* Tabelle fehlt */ }
   }
   return out;
 }
@@ -269,7 +269,7 @@ const MIRRORED = mirror.SYNC_MIRRORED_TABLES.map((m) => m.table);
 /** Wie am Primary: die Trigger der Spiegelung (database.ts legt sie beim Start an). */
 const mitTriggern = (): void => { for (const s of mirror.syncMirrorTriggers()) db.run(s); };
 const marken = (): number => n(db, 'SELECT COUNT(*) FROM sync_mirror_dirty');
-const tabelle = (t: string): string => JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY id`)[0]?.values ?? []);
+const tabelle = (t: string): string => JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY ${mirror.syncKeyOf(t)}`)[0]?.values ?? []);
 const vat = (id: string, q: number): void => db.run(
   `INSERT INTO vat_filings (id, branch_id, year, quarter, filed_at, filed_by, note, invoice_count, snapshot_json, created_at)
    VALUES (?, 'branch-main', 2026, ?, ?, 'user-test', 'Q', 0, '{}', ?)`, [id, q, NOW, NOW]);
@@ -329,10 +329,10 @@ const vat = (id: string, q: number): void => db.run(
   const a = await ic.changeItemCostsOnPrimary({ actionId: 'r6-ic-1-xxxxxxxx', action: 'add', productIds: ['p1'], category: 'SHIPPING', description: 'DHL', amount: 45.5, entryDate: '2026-12-09', supplierId: 'sup-1' } as never, () => {});
   const b = await ic.changeItemCostsOnPrimary({ actionId: 'r6-ic-2-xxxxxxxx', action: 'note', productIds: ['p1'], category: 'POLISHING', description: 'Politur ohne Kosten', entryDate: '2026-12-09' } as never, () => {});
   posting.beginLedgerTransaction(); vat('vf-r6', 3); posting.commitLedgerTransaction();
-  db.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tp-r6', 'branch-main', 2026, 3, 12, 'bank', ?, ?)`, [NOW, NOW]);   // R6D: nicht gespiegelt
+  db.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tp-r6', 'branch-main', 2026, 3, 12, 'bank', ?, ?)`, [NOW, NOW]);   // §15.7: R6D erweitert — gespiegelt (nur Wiederherstellung)
   await bisLeer();
   ok(!!a && !!b && n(db, 'SELECT COUNT(*) FROM item_cost_entries') === 2 && outbox() === 0 && marken() === 0, 'R6 Primary: Zusatzkost + Arbeit ohne Kosten, VAT-Sperre — alles gesendet');
-  ok(!(server.log as GRow[]).some((x) => x.table_name === 'tax_payments') && marken() === 0, 'R6 tax_payments bleibt nach Entscheidung R6D draußen (keine Markierung, kein Log-Eintrag)');
+  ok((server.log as GRow[]).filter((x) => x.table_name === 'tax_payments' && x.record_id === 'tp-r6').length === 1 && marken() === 0, 'R6 tax_payments (§15.7, R6D nur für die Wiederherstellung erweitert): genau EIN Log-Eintrag, keine Restmarke');
   const vorher: Record<string, string> = {};
   for (const t of [...MIRRORED, 'expenses', 'ledger_entries', 'purchases', 'purchase_lines', 'stock_lots']) vorher[t] = tabelle(t);
   const ledgerVorher = n(db, 'SELECT COUNT(*) FROM ledger_entries');

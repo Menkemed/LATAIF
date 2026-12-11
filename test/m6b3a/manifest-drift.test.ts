@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import MANIFEST from '../../src/core/sync/sync-business-schema.json' with { type: 'json' };
 import { isValidSyncIdentifier, isControlPlaneTable, changeContractViolation } from '../../src/core/sync/apply-change.ts';
+import { CHANGELOG_OMIT } from '../../src/core/sync/changelog-payload.ts';
 
 let pass = 0;
 const fails: string[] = [];
@@ -52,10 +53,10 @@ for (const rel of readdirSync(join(repo, 'src'), { recursive: true, encoding: 'u
 // RECOVERY (§15.3) — gespiegelte Primary-only-Tabellen: ihre Schreiber laufen über Trigger, die Tabelle und Operationen
 // stehen als `syncMirror('<tabelle>', [ops])` in core/sync/primary-mirror.ts (einzige Quelle, hier einzeln gelesen).
 const MIRROR_SRC = readFileSync(join(repo, 'src/core/sync/primary-mirror.ts'), 'utf8');
-const MIRRORED = [...MIRROR_SRC.matchAll(/syncMirror\('([a-z_]+)',\s*\[([^\]]*)\]\)/g)]
+const MIRRORED = [...MIRROR_SRC.matchAll(/syncMirror\('([a-z_]+)',\s*\[([^\]]*)\](?:,\s*'[a-z_]+')?\)/g)]
   .map((m) => ({ t: m[1], ops: [...m[2].matchAll(/'(insert|update|delete)'/g)].map((x) => x[1]) }));
 for (const m of MIRRORED) synced.add(m.t);
-check(MIRRORED.length === 10, `recovery mirror lists 10 primary-only tables (${MIRRORED.length})`);
+check(MIRRORED.length === 16, `recovery mirror lists 16 primary-only tables (§15.7: 10 + 6) (${MIRRORED.length})`);
 check(synced.size >= 40, `found a plausible synced-table set (${synced.size})`);
 check(setEq(manifestTables, synced),
   `manifest tables == actually-synced tables. only-in-manifest=[${[...manifestTables].filter(t => !synced.has(t))}] ` +
@@ -101,8 +102,13 @@ for (const m of schemaSrc.matchAll(/ALTER TABLE\s+([A-Za-z0-9_]+)\s+ADD COLUMN\s
   set.add(m[2]);
   cols.set(m[1], set);
 }
+// §15.7 — die Alt-Bildspalten des Altgold-Handels reisen NIE (Medienregel): ausdrücklich nur lokal, nicht im Vertrag.
+const LOCAL_ONLY: Record<string, readonly string[]> = { scrap_trades: CHANGELOG_OMIT.scrap_trades ?? [], scrap_trade_lines: CHANGELOG_OMIT.scrap_trade_lines ?? [] };
+check(LOCAL_ONLY.scrap_trades.length === 2 && LOCAL_ONLY.scrap_trade_lines.length === 2, '§15.7 scrap image columns are changelog-omitted');
 for (const t of manifestTables) {
-  const extracted = cols.get(t);
+  const extracted0 = cols.get(t);
+  const extracted = extracted0 && new Set([...extracted0].filter(c => !(LOCAL_ONLY[t] ?? []).includes(c)));
+  for (const c of LOCAL_ONLY[t] ?? []) check(!manifest.tables[t].allowed_fields.includes(c), `${t}.${c}: image column never in the contract`);
   const declared = new Set(manifest.tables[t].allowed_fields);
   check(!!extracted && setEq(declared, extracted!),
     `${t}: manifest allowed_fields == live schema columns. ` +
@@ -127,7 +133,7 @@ for (const t of manifestTables) {
   const r = db.exec(`PRAGMA table_info(${t})`);
   const runtime = r.length ? r[0].values.map(v => String(v[1])) : [];
   const declared = new Set(manifest.tables[t].allowed_fields);
-  const missing = runtime.filter(c => !declared.has(c));
+  const missing = runtime.filter(c => !declared.has(c) && !(LOCAL_ONLY[t] ?? []).includes(c));
   check(runtime.length > 0, `${t}: exists at runtime`);
   check(missing.length === 0, `${t}: every runtime column is allow-listed (missing: [${missing}])`);
 }
@@ -140,8 +146,10 @@ for (const t of manifestTables) {
   check(isValidSyncIdentifier(t), `${t}: table is a canonical identifier`);
   check(!isControlPlaneTable(t), `${t}: not a control-plane/internal denylist entry`);
   const c = manifest.tables[t];
-  check(c.record_id_field === 'id', `${t}: record_id_field is id`);
-  check(c.allowed_fields.includes('id'), `${t}: allowed_fields includes id`);
+  // §15.7 — Schlüsselspalte: id, außer product_models (product_id) und agent_transfer_collection (transfer_id).
+  const KEY: Record<string, string> = { product_models: 'product_id', agent_transfer_collection: 'transfer_id' };
+  check(c.record_id_field === (KEY[t] ?? 'id'), `${t}: record_id_field is ${KEY[t] ?? 'id'}`);
+  check(c.allowed_fields.includes(c.record_id_field), `${t}: allowed_fields includes its record id field`);
   for (const f of c.allowed_fields) check(isValidSyncIdentifier(f), `${t}.${f}: field is a canonical identifier`);
   for (const op of c.allowed_operations) check(['insert', 'update', 'delete'].includes(op), `${t}: op ${op} valid`);
 }
@@ -252,7 +260,8 @@ for (const t of manifestTables) {
 // gold_payable_settlements (BHD-Begleichung einer Order-Goldschuld) → 59/43/39.
 // CUSTOMER ACCOUNT B1 — party_offsets (Verrechnung Rechnung ↔ Darlehen): insert und update (REVERSED), nie delete → 60/44/39.
 // RECOVERY (§15.3) — 10 gespiegelte Primary-only-Tabellen: je insert, update, delete (§15.5: keine Wiederbelebung) → 70/54/49.
-check(iC === 70 && uC === 54 && dC === 49, `operation counts insert=${iC} update=${uC} delete=${dC} (expected 70/54/49 — incl. the 10 recovery-mirrored primary-only tables, incl. the party offsets (B1), the order deposit applications and gold payable settlements (K2/K3a), the purchase line removal, incl. the purchase payment void, incl. the mobile purchase_inbox insert, the R7A production child rows, the PRE-G5 gold usage history, the bulk lot movements, the invoice_lines update of the invoice edit, the agent settlement payment delete, the stock adjustment insert/update and the opening position insert/update)`);
+// §15.7 — + tax_payments, product_models, agent_transfer_collection, scrap_trades/_lines/_payments → 76/60/55.
+check(iC === 76 && uC === 60 && dC === 55, `operation counts insert=${iC} update=${uC} delete=${dC} (expected 76/60/55 — incl. the 10 recovery-mirrored primary-only tables, incl. the party offsets (B1), the order deposit applications and gold payable settlements (K2/K3a), the purchase line removal, incl. the purchase payment void, incl. the mobile purchase_inbox insert, the R7A production child rows, the PRE-G5 gold usage history, the bulk lot movements, the invoice_lines update of the invoice edit, the agent settlement payment delete, the stock adjustment insert/update and the opening position insert/update)`);
 
 // ── 5. Rust/TS semantic parity: the SAME shared fixture the Rust test runs. Both sides must map
 //    each vector to the same verdict → transitively, Rust and TS agree byte-for-byte. ──

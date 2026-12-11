@@ -289,7 +289,8 @@ export function recordTaxPaymentInHouse(raw: TaxPaymentInput, ctx: MoneyCtx): Ta
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, ctx.branchId, v.year, v.quarter, v.amount, v.source, paidAt, v.note ?? null, now, ctx.userId || null],
   );
-  // Kein Abgleich-Eintrag: `tax_payments` steht nicht im Abgleichsvertrag (Befund, gemeldet).
+  // Kein eigener trackChange: seit §15.7 schreibt der Spiegel-Trigger (primary-mirror.ts) den Eintrag in DIESER Transaktion
+  // (R6D gilt weiter für Anzeige/PC2 — erweitert nur um die Wiederherstellung aus dem Sync-Server).
   postTaxPayment({ id, amount: v.amount, source: v.source, paidAt, year: v.year, quarter: v.quarter, note: v.note });
   return { taxPaymentId: id, year: v.year, quarter: v.quarter, amount: v.amount, source: v.source, paidAt };
 }

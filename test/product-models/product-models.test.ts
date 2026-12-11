@@ -110,9 +110,10 @@ const modelRows = (db: Db): number => Number(one(db, 'SELECT COUNT(*) FROM produ
   ok(/WITHOUT ROWID/i.test(sql), 'S1 product_models ist WITHOUT ROWID');
   ok(all(db, 'PRAGMA table_info(product_models)').map((r) => r[1]).join(',') === 'product_id,model_key', 'S2 genau zwei Spalten (product_id, model_key)');
   ok(all(db, "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='product_models' AND sql IS NOT NULL").length === 0, 'S3 kein Zusatzindex');
-  ok(classifySyncTable('product_models') === 'unknown', 'S4 nicht im Abgleichsvertrag (classifySyncTable = unknown)');
+  // §15.7 (FINAL RECOVERY COVERAGE): jetzt im Vertrag, Schlüssel product_id (Recovery aus dem Sync-Server).
+  ok(classifySyncTable('product_models') === 'business', 'S4 im Abgleichsvertrag (Recovery, §15.7)');
   const manifest = JSON.parse(src('src/core/sync/sync-business-schema.json')) as { tables: Record<string, unknown> };
-  ok(!('product_models' in manifest.tables), 'S5 nicht in sync-business-schema.json');
+  ok((manifest.tables.product_models as { record_id_field?: string } | undefined)?.record_id_field === 'product_id', 'S5 in sync-business-schema.json mit record_id_field product_id');
   ok(!/product_models/.test(src('src/core/db/schema.sql')), 'S6 nur als Migration (database.ts), nicht in schema.sql');
 }
 

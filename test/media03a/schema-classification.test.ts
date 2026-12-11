@@ -62,8 +62,8 @@ const LEGACY_LOCAL_NON_SYNC = new Set<string>([
   'audit_log', 'authoritative_revisions', 'b1_applied_envelopes', 'b1_op_meta', 'b1_operations',
   'branches', 'categories', 'document_sequences', 'events', 'kpi_cache', 'ledger_sequence',
   // POST-PARITY R7A (PP-10): production_inputs/production_outputs are synced now (legacy_sync_apply).
-  'scrap_trade_lines', 'scrap_trade_payments', 'scrap_trades',
-  'sessions', 'settings', 'sync_change_quarantine', 'sync_changelog', 'tax_payments', 'tenants',
+  // §15.7 (FINAL RECOVERY COVERAGE): scrap_trades/_lines/_payments, tax_payments, product_models, agent_transfer_collection reisen jetzt.
+  'sessions', 'settings', 'sync_change_quarantine', 'sync_changelog', 'tenants',
   'user_branches', 'users',
   // VAT-PERIOD-LOCK — the explicit "VAT filed" record: written on the primary only, like tax_payments; never synced.
   // PARTNER-ITEMS — joint-purchase shares and partner item money: primary-only like vat_filings; never synced.
@@ -78,9 +78,7 @@ const LEGACY_LOCAL_NON_SYNC = new Set<string>([
   // PC2 reads them through the bridge (the ledger rows and the customer credit sync normally).
   // v0.8.101 S5: Store Credit gegen Partnerforderung (Variante B) — primary-only wie customer_credit_refunds.
   // ARTIKELVARIANTEN (23.11.2026): Modell-Zuordnung je Artikel — primary-only wie vat_filings; PC2 liest sie über store.products.get.
-  'product_models',
   // v0.8.121 I COLLECTED: Abzüge und Anteilsbewegungen je Transfer — primary-only; PC2 liest/schreibt über die Brücke.
-  'agent_transfer_collection',
   // ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026): Zuordnung Ausgabe ↔ Artikel, Arbeit ohne Kosten — primary-only wie
   // cost_corrections; PC2 liest über item_costs.product.get (die Ausgaben selbst reisen normal).
   // RECOVERY (§15.3, 11.12.2026): 10 bisher Primary-only-Geschäftstabellen (vat_filings, item_participations,
@@ -125,7 +123,8 @@ for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++
 // CUSTOM-ORDER K2/K3a: +2 synced tables order_deposit_applications, gold_payable_settlements → 59.
 // CUSTOMER ACCOUNT B1: +1 synced table party_offsets (invoice ↔ loan offset) → 60.
 // RECOVERY (§15.3): +10 gespiegelte Primary-only-Tabellen → 70.
-ok(LEGACY_SYNC_APPLY.size === 70, `legacy_sync_apply = 70 sync allowlist tables (got ${LEGACY_SYNC_APPLY.size})`);
+// §15.7 (FINAL RECOVERY COVERAGE): +6 → 76.
+ok(LEGACY_SYNC_APPLY.size === 76, `legacy_sync_apply = 76 sync allowlist tables (got ${LEGACY_SYNC_APPLY.size})`);
 for (const t of LEGACY_SYNC_APPLY) ok(actualLegacy.has(t), `sync_apply table ${t} is present in the legacy DDL`);
 // PURCHASE-EDIT Phase 2: +2 primary-only tables purchase_edits, cost_corrections → 29.
 // CONSIGNMENT D3: +1 primary-only table supplier_credit_refunds → 30.
@@ -135,7 +134,8 @@ for (const t of LEGACY_SYNC_APPLY) ok(actualLegacy.has(t), `sync_apply table ${t
 // v0.8.121 I COLLECTED: +2 primary-only tables agent_transfer_collection, agent_share_movements → 35.
 // ADDITIONAL COSTS & ITEM HISTORY: +1 primary-only table item_cost_entries → 36.
 // RECOVERY (§15.3): −10 (jetzt gespiegelt) +2 (sync_mirror_dirty, sync_mirror_baseline) → 28.
-ok(LEGACY_LOCAL_NON_SYNC.size === 28, `legacy_local_non_sync = 28 (got ${LEGACY_LOCAL_NON_SYNC.size})`);
+// §15.7 (FINAL RECOVERY COVERAGE): −6 → 22.
+ok(LEGACY_LOCAL_NON_SYNC.size === 22, `legacy_local_non_sync = 22 (got ${LEGACY_LOCAL_NON_SYNC.size})`);
 ok(DEPRECATED_OR_UNREACHABLE_DDL.size === 0, 'deprecated_or_unreachable_ddl is empty (nothing unreachable)');
 
 // media: scanner sees them (anti-hiding), they equal MEDIA_TABLES, none is synced

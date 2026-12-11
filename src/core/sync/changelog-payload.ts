@@ -25,6 +25,10 @@
 /** Spalten, die ein neuer Changelog-Eintrag je Tabelle NICHT mitträgt. */
 export const CHANGELOG_OMIT: Readonly<Record<string, readonly string[]>> = {
   products: ['image_embedding'],
+  // §15.7 — Altgold-Fotos sind Medien (media_links); die Alt-Bildspalten reisen nie über den Legacy-Abgleich und
+  // werden beim Einspielen nie gesetzt (vorhandene Werte/Verknüpfungen am Empfänger bleiben unberührt).
+  scrap_trades: ['images_purchase', 'images_sale'],
+  scrap_trade_lines: ['images_purchase', 'images_sale'],
 };
 
 /**

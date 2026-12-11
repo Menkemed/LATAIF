@@ -3170,7 +3170,9 @@ mod legacy_push_tests {
         for (table, contract) in &schema.tables {
             for op in ["insert", "update", "delete"] {
                 let mut conn = db();
-                let data = if op == "delete" { "{}" } else { r#"{"id":"x"}"# };
+                // §15.7 — eine Tabelle mit eigener Schlüsselspalte (product_models: product_id) trägt diese statt id.
+                let data = if op == "delete" { "{}".to_string() } else { format!(r#"{{"{}":"x"}}"#, contract.key) };
+                let data = data.as_str();
                 let r = push(&mut conn, &[pchg(table, "x", op, data)]);
                 if contract.ops.contains(op) {
                     assert!(r.is_ok(), "{table}/{op}: an allowed operation must be accepted, got {r:?}");
@@ -3205,8 +3207,8 @@ mod legacy_push_tests {
         // CUSTOMER ACCOUNT B1: party_offsets (invoice ↔ loan offset) is inserted and set REVERSED, never deleted
         // (59 → 60 insert, 43 → 44 update).
         // RECOVERY (§15.3/§15.5): 10 mirrored primary-only tables (insert, update, delete each — a deletion outside the app
-        // must not be revived by a rebuild) → 70/54/49.
-        assert_eq!((ins, upd, del), (70, 54, 49),"insert/update/delete table counts (O1: some tables have all 3; O4: e.g. purchase_inbox has no delete)");
+        // must not be revived by a rebuild) → 70/54/49; §15.7 + 6 Primary-only-Tabellen → 76/60/55.
+        assert_eq!((ins, upd, del), (76, 60, 55),"insert/update/delete table counts (O1: some tables have all 3; O4: e.g. purchase_inbox has no delete)");
     }
 
     // O6 — a mixed batch with one disallowed operation writes NOTHING (all-or-nothing).

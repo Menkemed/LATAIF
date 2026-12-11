@@ -223,7 +223,8 @@ marker('CENTRAL_UI_R6D_SSOT_UPDATED');
 // ══ §6 — tax_payments: Sync nicht erforderlich (NOT REQUIRED) ════════════════
 {
   const manifest = JSON.parse(src('src/core/sync/sync-business-schema.json')) as { tables: Record<string, unknown> };
-  ok(!('tax_payments' in manifest.tables), 'SYNC tax_payments steht nicht im Sync-Manifest — der Sync-Server nimmt die Tabelle nicht an');
+  // §15.7 (FINAL RECOVERY COVERAGE): R6D erweitert NUR um die Wiederherstellung — die Zeilen reisen über den Spiegel-Trigger, kein Schreibweg meldet selbst.
+  ok('tax_payments' in manifest.tables && /syncMirror\('tax_payments'/.test(src('src/core/sync/primary-mirror.ts')), 'SYNC tax_payments nur für die Wiederherstellung im Vertrag (Spiegel, §15.7)');
   ok(/"tax_payments"/.test(src('src-tauri/src/sync/sync_schema.rs')), 'SYNC der Rust-Vertrag führt tax_payments ausdrücklich als unbekannt (abgewiesen)');
   const { readdirSync } = await import('node:fs');
   const walk = (dir: string): string[] => readdirSync(resolvePath(repo, dir), { withFileTypes: true })
@@ -235,7 +236,9 @@ marker('CENTRAL_UI_R6D_SSOT_UPDATED');
     // VAT-PERIOD-LOCK — der Periodenschutz liest „bezahlt = zu" am Primary (Hausprüfung jeder Rechnungsänderung).
     'src/core/tax/vat-period-lock.ts',
     // v0.8.123 — „Change method“ einer Steuerzahlung: am Primary (Hausfolge), ohne Sync-Meldung (wie das Erfassen).
-    'src/core/payments/payment-method-change.ts'];
+    'src/core/payments/payment-method-change.ts',
+    // §15.7 — der Spiegel (Trigger, Recovery) nennt die Tabelle; er ist kein Leser/Schreiber der Fachlogik.
+    'src/core/sync/primary-mirror.ts'];
   ok(dateien.every((p) => erlaubt.includes(p)),
     `SYNC jeder Leser und Schreiber sitzt am Primary (Hausfolge, Auswertung, Abgleich, Nachbuchung, Schema) (${dateien.filter((p) => !erlaubt.includes(p)).join(', ') || 'keine anderen'})`);
   ok(readOps.STORE_READ_OPS.includes('store.analytics.get') && !/tax_payments/.test(codeOf(src('src/pages/analytics/AnalyticsPage.tsx'))),

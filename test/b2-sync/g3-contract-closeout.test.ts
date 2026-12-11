@@ -196,7 +196,7 @@ async function syncBisLeer(max = 20): Promise<void> { for (let i = 0; i < max &&
 function stand(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const t of SYNC_TABLES) {
-    try { out[t] = JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY id`)[0]?.values ?? []); } catch { /* Tabelle fehlt */ }
+    try { out[t] = JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY ${mirror.syncKeyOf(t)}`)[0]?.values ?? []); } catch { /* Tabelle fehlt */ }
   }
   return out;
 }
@@ -274,7 +274,7 @@ const MIRRORED = mirror.SYNC_MIRRORED_TABLES.map((m) => m.table);
 /** Wie am Primary: die Trigger der Spiegelung (database.ts legt sie beim Start an). */
 const mitTriggern = (): void => { for (const s of mirror.syncMirrorTriggers()) db.run(s); };
 const marken = (): number => n(db, 'SELECT COUNT(*) FROM sync_mirror_dirty');
-const tabelle = (t: string): string => JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY id`)[0]?.values ?? []);
+const tabelle = (t: string): string => JSON.stringify(db.exec(`SELECT * FROM ${t} ORDER BY ${mirror.syncKeyOf(t)}`)[0]?.values ?? []);
 const vat = (id: string, q: number): void => db.run(
   `INSERT INTO vat_filings (id, branch_id, year, quarter, filed_at, filed_by, note, invoice_count, snapshot_json, created_at)
    VALUES (?, 'branch-main', 2026, ?, ?, 'user-test', 'Q', 0, '{}', ?)`, [id, q, NOW, NOW]);
@@ -441,7 +441,7 @@ const cursor = (): number => n(db, 'SELECT last_sync_id FROM sync_cursor');
   ok(String(one(db, "SELECT first_name FROM customers WHERE id = 'cust-1'")) === 'H' && cursor() === 151, 'P3 Empfänger: Endstand H, Cursor 151');
 }
 
-// ══ P5 Recovery-Schnappschuss der 10 Tabellen: vollständig, wiederholbar, Unterbrechung, keine Wiederbelebung ════════
+// ══ P5 Recovery-Schnappschuss der 16 Tabellen (§15.7: + tax_payments, product_models, agent_transfer_collection, Altgold): vollständig, wiederholbar, Unterbrechung, keine Wiederbelebung ════════
 {
   await frisch(); reset();
   // Bestand VOR der Spiegelung (ohne Trigger, ohne Changelog) — je Tabelle 3 Zeilen, Pflichtspalten generisch befüllt.
@@ -454,7 +454,7 @@ const cursor = (): number => n(db, 'SELECT last_sync_id FROM sync_cursor');
     const names: string[] = []; const vals: unknown[] = [];
     for (const c of cols) {
       const [, name, type, notnull, dflt] = c as [number, string, string, number, unknown];
-      if (name === 'id') { names.push(name); vals.push(id); continue; }
+      if (name === mirror.syncKeyOf(t)) { names.push(name); vals.push(id); continue; }
       if ((!notnull || dflt !== null) && !(name.endsWith('_id') && !['branch_id', 'partner_id'].includes(name) && !erlaubt(name))) continue;
       names.push(name); vals.push(erlaubt(name) ?? (/INT|REAL|NUM/i.test(type) ? serial : name.endsWith('_json') ? '{}' : name === 'branch_id' ? 'branch-main' : /_at$|date/.test(name) ? NOW : 'x' + serial));
     }
@@ -474,7 +474,7 @@ const cursor = (): number => n(db, 'SELECT last_sync_id FROM sync_cursor');
   (globalThis as { fetch?: unknown }).fetch = f0;
   const queued = outbox();
   ok(fehler !== '' && queued === MIRRORED.length * 3 && n(db, "SELECT COUNT(*) FROM sync_changelog WHERE action = 'insert'") === MIRRORED.length * 3 && marken() === 0 && n(db, 'SELECT COUNT(*) FROM sync_mirror_baseline') === MIRRORED.length,
-    `P5 Bestand einmal eingereiht (${queued} = 1 vorhandener + 29 Schnappschuss), Unterbrechung verliert nichts`);
+    `P5 Bestand einmal eingereiht (${queued} = 1 vorhandener + ${queued - 1} Schnappschuss), Unterbrechung verliert nichts`);
   // vor dem nächsten Senden: eine Bestandszeile gelöscht, eine geändert
   db.run(`DELETE FROM ${MIRRORED[1]} WHERE id = ?`, [ids[MIRRORED[1]][1]]);
   db.run(`UPDATE ${MIRRORED[2]} SET id = id WHERE id = ?`, [ids[MIRRORED[2]][2]]);
@@ -491,12 +491,12 @@ const cursor = (): number => n(db, 'SELECT last_sync_id FROM sync_cursor');
   const del = logOf(MIRRORED[1], ids[MIRRORED[1]][1]);
   ok(del.length >= 1 && del[del.length - 1].action === 'delete', 'P5 gelöschter Bestandsdatensatz: zuletzt als delete im Log');
   const alle = MIRRORED.every((t) => ids[t].every((id) => id === ids[MIRRORED[1]][1] || logOf(t, id).length >= 1));
-  ok(alle, 'P5 vollständig: jeder Bestandsdatensatz aller 10 Tabellen steht im Server-Log');
+  ok(alle, 'P5 vollständig: jeder Bestandsdatensatz aller ${MIRRORED.length} Tabellen steht im Server-Log');
   const vorher: Record<string, string> = {}; for (const t of MIRRORED) vorher[t] = tabelle(t);
   await empfaenger();
   const abw = MIRRORED.filter((t) => tabelle(t) !== vorher[t]);
   ok(abw.length === 0 && n(db, `SELECT COUNT(*) FROM ${MIRRORED[1]} WHERE id = ?`, [ids[MIRRORED[1]][1]]) === 0,
-    `P5 Wiederaufbau: alle 10 Tabellen identisch, gelöschte Zeile nicht wiederbelebt (${abw.join(',') || 'gleich'})`);
+    `P5 Wiederaufbau: alle ${MIRRORED.length} Tabellen identisch, gelöschte Zeile nicht wiederbelebt (${abw.join(',') || 'gleich'})`);
   ok(n(db, 'SELECT COUNT(*) FROM sync_change_quarantine') === 0 && outbox() === 0 && marken() === 0, 'P5 keine Quarantäne, kein Echo');
 }
 
@@ -514,6 +514,86 @@ const cursor = (): number => n(db, 'SELECT last_sync_id FROM sync_cursor');
     '§15.6 Changelog scheitert → Kunde NICHT angelegt (kein Nachtrag nötig), die Maske sieht das Nein');
   await runOnPrimary(() => ({ customerId: useCustomerStore.getState().createCustomer(felder as never).id }), () => {});
   ok(n(db, "SELECT COUNT(*) FROM customers WHERE first_name = 'Schnell'") === 1 && outbox() === 1, '§15.6 erneuter Versuch legt genau EINEN Kunden an');
+}
+
+// ══ §15.7 FINAL RECOVERY COVERAGE: tax_payments, product_models, agent_transfer_collection, Altgold-Handel ══════════════
+{
+  await frisch(); reset(); mitTriggern();
+  const scrap = await import('../../src/core/metals/scrap-house.ts');
+  const { applySyncChange } = await import('../../src/core/sync/apply-change.ts');
+  const SECHS = ['tax_payments', 'product_models', 'agent_transfer_collection', 'scrap_trades', 'scrap_trade_lines', 'scrap_trade_payments'];
+  ok(SECHS.every((t) => MIRRORED.includes(t)) && mirror.syncKeyOf('product_models') === 'product_id' && mirror.syncKeyOf('agent_transfer_collection') === 'transfer_id',
+    'P7 die 6 Tabellen sind gespiegelt; Schlüssel product_id / transfer_id aus dem Vertrag');
+  const eingabe = (k: number) => ({
+    sellerName: 'Verkäufer', buyerName: 'Käufer', tradeDate: '2026-12-09',
+    lines: [{ weightGrams: 10, karat: '21K', purchasePrice: 100, salePrice: 120 + k }, { weightGrams: 5, karat: '18K', purchasePrice: 40, salePrice: 50 }],
+    paymentsOut: [{ method: 'cash', amount: 100 }, { method: 'bank', amount: 40 }], paymentsIn: [{ method: 'cash', amount: 170 + k }],
+  });
+  const scrapZeilen = (): number => n(db, 'SELECT COUNT(*) FROM scrap_trades') + n(db, 'SELECT COUNT(*) FROM scrap_trade_lines') + n(db, 'SELECT COUNT(*) FROM scrap_trade_payments');
+  const ledger0 = n(db, 'SELECT COUNT(*) FROM ledger_entries');
+
+  // Rollback: der Changelog-Eintrag einer Zahlung scheitert → der ganze Altgold-Beleg ist nicht da (keine Teilbuchung).
+  db.run(`CREATE TEMP TRIGGER p7_block BEFORE INSERT ON sync_changelog WHEN NEW.table_name = 'scrap_trade_payments' BEGIN SELECT RAISE(ABORT, 'P7 blocked'); END`);
+  let nein = ''; try { tx(() => { scrap.createScrapTradeInHouse(eingabe(0) as never, 'branch-main'); }); } catch (x) { nein = String((x as Error).message); }
+  db.run('DROP TRIGGER p7_block');
+  ok(nein !== '' && scrapZeilen() === 0 && marken() === 0 && n(db, "SELECT COUNT(*) FROM sync_changelog WHERE table_name LIKE 'scrap%'") === 0
+     && n(db, 'SELECT COUNT(*) FROM ledger_entries') === ledger0, 'P7 Rollback: Beleg, Positionen, Zahlungen, Buchungen, Marken — nichts bleibt');
+
+  // Anlegen: Kopf + 2 Positionen + 3 Zahlungen in EINER Gruppe; keine Bildspalte reist.
+  let r!: { tradeId: string; version: number };
+  tx(() => { r = scrap.createScrapTradeInHouse(eingabe(0) as never, 'branch-main') as never; });
+  await bisLeer();
+  const sl = (server.log as GRow[]).filter((x) => x.table_name.startsWith('scrap_'));
+  const sg = new Set(sl.map((x) => x.group_id));
+  ok(sl.length === 6 && sg.size === 1 && Number(sl[0].group_size) >= 6, `P7 Altgold-Beleg: Kopf, Positionen, Zahlungen in EINER Gruppe (${sl.length} Teile, ${sg.size} Gruppe)`);
+  ok(!(server.log as GRow[]).some((x) => /images_(purchase|sale)/.test(String(x.data))), 'P7 keine Bildspalte im Server-Log');
+
+  // Ändern (Positionen/Zahlungen werden ersetzt), Alt-Bildwert lokal, die übrigen 3 Tabellen über ihre echten Schlüssel.
+  tx(() => { r = scrap.updateScrapTradeInHouse(r.tradeId, r.version, eingabe(5) as never, 'branch-main') as never; });
+  db.run(`UPDATE scrap_trade_lines SET images_purchase = '["legacy-foto"]' WHERE scrap_trade_id = ?`, [r.tradeId]);
+  tx(() => {
+    db.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tp-7', 'branch-main', 2026, 3, 12, 'bank', ?, ?)`, [NOW, NOW]);
+    db.run(`INSERT INTO product_models (product_id, model_key) VALUES ('p-m1', 'mk-1'), ('p-m2', 'mk-1')`);
+    db.run(`INSERT INTO agent_transfer_collection (transfer_id, branch_id, mode, updated_at) VALUES ('at-1', 'branch-main', 'CUSTOMER', ?)`, [NOW]);
+  });
+  tx(() => {
+    db.run(`UPDATE tax_payments SET source = 'cash' WHERE id = 'tp-7'`);
+    db.run(`INSERT OR REPLACE INTO product_models (product_id, model_key) VALUES ('p-m2', 'mk-2')`);
+    db.run(`DELETE FROM product_models WHERE product_id = 'p-m1'`);
+    db.run(`INSERT INTO agent_transfer_collection (transfer_id, branch_id, mode, deduct_vat, updated_at) VALUES ('at-1', 'branch-main', 'CUSTOMER', 1, ?)
+            ON CONFLICT(transfer_id) DO UPDATE SET deduct_vat = excluded.deduct_vat`, [NOW]);
+  });
+  await bisLeer();
+  ok(!(server.log as GRow[]).some((x) => /legacy-foto|images_(purchase|sale)/.test(String(x.data))), 'P7 Alt-Bildwert reist auch beim Nachtrag nicht');
+  ok(logOf('product_models', 'p-m1').some((x) => x.action === 'delete') && logOf('agent_transfer_collection', 'at-1').length >= 2 && logOf('tax_payments', 'tp-7').length >= 2,
+    'P7 Einträge tragen die echte Schlüsselspalte als record_id (product_id / transfer_id / id)');
+
+  // Wiederaufbau NUR aus dem Server-Log: alle 6 Tabellen gleich (ohne Bildspalten), gelöschte Zeile nicht wiederbelebt.
+  const ohneBild = (t: string): string => {
+    const cols = (db.exec(`PRAGMA table_info(${t})`)[0].values as unknown[][]).map((c) => String(c[1])).filter((c) => !/^images_/.test(c));
+    return JSON.stringify(db.exec(`SELECT ${cols.join(',')} FROM ${t} ORDER BY ${mirror.syncKeyOf(t)}`)[0]?.values ?? []);
+  };
+  const vorher: Record<string, string> = {}; for (const t of SECHS) vorher[t] = ohneBild(t);
+  const lineId = String(one(db, 'SELECT id FROM scrap_trade_lines ORDER BY id LIMIT 1'));
+  await empfaenger();
+  const abw = SECHS.filter((t) => ohneBild(t) !== vorher[t]);
+  ok(abw.length === 0 && n(db, "SELECT COUNT(*) FROM product_models WHERE product_id = 'p-m1'") === 0 && n(db, 'SELECT COUNT(*) FROM scrap_trade_lines') === 2
+     && n(db, 'SELECT COUNT(*) FROM scrap_trade_payments') === 3, `P7 Wiederaufbau: 6 Tabellen identisch, Beleg vollständig, gelöschte Zeile bleibt weg (${abw.join(',') || 'gleich'})`);
+  ok(n(db, "SELECT COUNT(*) FROM scrap_trade_lines WHERE images_purchase LIKE '%legacy%'") === 0 && n(db, 'SELECT COUNT(*) FROM sync_change_quarantine') === 0 && outbox() === 0 && marken() === 0,
+    'P7 keine Bilddaten übertragen, keine Quarantäne, kein Echo');
+  const ledgerEmpf = n(db, 'SELECT COUNT(*) FROM ledger_entries');
+
+  // Vorhandene Medien-/Bildwerte am Empfänger bleiben; ein zweites Einspielen derselben Einträge bucht nichts doppelt.
+  db.run(`UPDATE scrap_trade_lines SET images_purchase = '["media:keep"]' WHERE id = ?`, [lineId]);
+  applySyncChange(db as never, { table_name: 'scrap_trade_lines', record_id: lineId, action: 'update', data: JSON.stringify({ id: lineId, notes: 'neu' }) } as never);
+  ok(one(db, 'SELECT images_purchase FROM scrap_trade_lines WHERE id = ?', [lineId]) === '["media:keep"]' && one(db, 'SELECT notes FROM scrap_trade_lines WHERE id = ?', [lineId]) === 'neu',
+    'P7 Einspielen lässt die vorhandene Bild-/Medienspalte unberührt');
+  const zaehl = (): string => SECHS.map((t) => n(db, `SELECT COUNT(*) FROM ${t}`)).join('/');
+  const z0 = zaehl();
+  for (const x of server.log as GRow[]) if (SECHS.includes(x.table_name)) applySyncChange(db as never, x as never);
+  ok(zaehl() === z0 && n(db, 'SELECT COUNT(*) FROM ledger_entries') === ledgerEmpf, `P7 doppeltes Einspielen: keine Doppelzeile, keine Buchung (${z0})`);
+  let bild = ''; try { applySyncChange(db as never, { table_name: 'scrap_trades', record_id: r.tradeId, action: 'update', data: JSON.stringify({ id: r.tradeId, images_sale: '["data:x"]' }) } as never); } catch (x) { bild = String((x as Error).message); }
+  ok(bild !== '' && n(db, "SELECT COUNT(*) FROM scrap_trades WHERE images_sale LIKE '%data:x%'") === 0, 'P7 ein Eintrag MIT Bildspalte wird abgewiesen (Vertrag), nichts gesetzt');
 }
 
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — B2 Vertragsabschluss (§15.5): ${PASS} passed, ${fails.length} failed`);
