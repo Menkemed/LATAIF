@@ -44,6 +44,32 @@ let outerCommitEffects: Array<{ key: string; run: () => void }> = [];
 
 export const TRANSACTION_ROLLBACK_ONLY = 'TRANSACTION_ROLLBACK_ONLY';
 
+// ── B2-G1: Vorgangsgruppe je äußerster Transaktion ──
+// Die Gruppe entsteht beim ersten Changelog-Eintrag der äußersten Transaktion (keine leeren Gruppen); verschachtelte
+// Ebenen schreiben in dieselbe. Beim Verlassen der äußersten Ebene — vor dem SQL-COMMIT, in derselben Transaktion —
+// setzt der Abschluss (`setSyncGroupCloser`, sync-service) die Größe. Ein Rollback verwirft Zeilen und Gruppe.
+// Ohne offene Transaktion ist jeder Eintrag eine vollständige Einzelgruppe (Größe 1).
+let openGroup: { id: string; size: number } | null = null;
+let groupCloser: ((groupId: string, size: number) => void) | null = null;
+
+/** sync-service meldet hier den Abschluss einer Gruppe an (UPDATE … group_size). */
+export function setSyncGroupCloser(fn: (groupId: string, size: number) => void): void {
+  groupCloser = fn;
+}
+
+/** Die Gruppe für den nächsten Changelog-Eintrag: in einer Transaktion die offene (Größe folgt beim Abschluss). */
+export function nextSyncGroupSlot(newId: () => string): { groupId: string; seq: number; size: number | null } {
+  if (txDepth === 0) return { groupId: newId(), seq: 1, size: 1 };
+  if (!openGroup) openGroup = { id: newId(), size: 0 };
+  openGroup.size++;
+  return { groupId: openGroup.id, seq: openGroup.size, size: null };
+}
+
+/** Nur für Tests/Diagnose: die offene Gruppe. */
+export function openSyncGroupForTest(): { id: string; size: number } | null {
+  return openGroup ? { ...openGroup } : null;
+}
+
 /** Fail-closed: diese Transaktion ist gescheitert und wird nur noch zurückgerollt. */
 export class TransactionRollbackOnly extends Error {
   readonly code = TRANSACTION_ROLLBACK_ONLY;
@@ -104,6 +130,14 @@ export function leaveNestedTransaction(): boolean {
     throw new Error('leaveNestedTransaction: no active transaction');
   }
   assertNotRollbackOnly();
+  // B2-G1 — die äußerste Ebene schließt ihre Gruppe, bevor der Aufrufer committet (dieselbe SQL-Transaktion). Wirft
+  // der Abschluss, bleibt die Ebene offen: der catch des Aufrufers rollt alles zurück, nichts wird committet.
+  if (txDepth === 1 && openGroup) {
+    const g = openGroup;
+    if (!groupCloser) throw new Error('B2-G1: a sync group is open but no closer is registered');
+    groupCloser(g.id, g.size);
+    openGroup = null;
+  }
   txDepth--;
   return txDepth === 0;
 }
@@ -190,4 +224,5 @@ export function resetTransactionContext(): void {
   rollbackOnly = null;
   ledgerLevels = [];
   outerCommitEffects = [];
+  openGroup = null;
 }

@@ -564,6 +564,9 @@ pub enum PushBatchError {
     /// content). Never overwritten, never silently dropped: the whole batch writes nothing and the conflicting
     /// kennungen are named in a 409 answer.
     ChangeIdConflict(Vec<String>),
+    /// B2-G2 — Gruppenangaben unvollständig oder widersprüchlich (nicht alle drei, Position außerhalb 1..n, keine
+    /// Kennung, andere Größe als die schon gestagten Teile). Ein fehlerhafter Antrag: 400, der Stapel schreibt nichts.
+    GroupInvalid,
     /// §11 — the batch committed to the changelog but the legacy-activity invalidation could
     /// not be written. This must fail the whole push: a client landing data while the
     /// "everything is enrolled" flag silently survives is exactly the state §11 forbids.
@@ -629,6 +632,16 @@ pub fn apply_legacy_push_batch_acked(
             if !is_change_id(cid) {
                 eprintln!("[sync] push refused: SYNC_CHANGE_ID_INVALID");
                 return Err(PushBatchError::ChangeIdInvalid);
+            }
+        }
+        // B2-G2 — Gruppe: alle drei Angaben oder keine, nur mit Kennung, Kennung der Gruppe eine UUID, 1 <= seq <= size.
+        match (&change.group_id, change.group_seq, change.group_size) {
+            (None, None, None) => {}
+            (Some(gid), Some(seq), Some(size))
+                if change.change_id.is_some() && is_change_id(gid) && size >= 1 && seq >= 1 && seq <= size => {}
+            _ => {
+                eprintln!("[sync] push refused: SYNC_GROUP_INVALID");
+                return Err(PushBatchError::GroupInvalid);
             }
         }
         if super::sync_policy::is_forbidden(&change.table_name) {
@@ -736,12 +749,112 @@ pub fn apply_legacy_push_batch_acked(
             }
             continue;
         }
-        tx.execute(
-            "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
-                                         operation_id, protocol_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 3)",
-            rusqlite::params![tenant_id, branch_id, change.table_name, change.record_id, change.action, change.data, user_id, now, cid],
-        )?;
+        // B2-G2 — ein Teil einer Gruppe mit mehr als einem Eintrag geht ins Staging, nie einzeln in den Log. Ist die
+        // Gruppe danach vollständig (Anzahl = Größe, Positionen 1..n lückenlos), wandert sie als Ganzes, in der
+        // Reihenfolge ihrer Positionen und in DIESER Transaktion, in den Log (zusammenhängende Ids).
+        if let (Some(gid), Some(seq), Some(size)) = (&change.group_id, change.group_seq, change.group_size) {
+            if size > 1 {
+                let staged: Option<(String, i64, i64, String, String, String, String)> = tx
+                    .query_row(
+                        "SELECT group_id, group_seq, group_size, table_name, record_id, action, data FROM sync_group_staging
+                          WHERE tenant_id = ?1 AND change_id = ?2",
+                        rusqlite::params![tenant_id, cid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                    )
+                    .optional()?;
+                if let Some((g, s, n, t, rec, a, d)) = staged {
+                    // Wiederholung eines schon gestagten Teils (verlorene Antwort, Neustart): idempotent.
+                    if g == *gid && s == seq && n == size && t == change.table_name && rec == change.record_id && a == change.action && d == change.data {
+                        acks.push(PushAck { change_id: Some(cid.clone()), status: "staged", server_id: 0 });
+                    } else {
+                        conflicts.push(cid.clone());
+                    }
+                    continue;
+                }
+                // Alle Teile einer Gruppe nennen dieselbe Größe.
+                let other_size: Option<i64> = tx
+                    .query_row(
+                        "SELECT group_size FROM sync_group_staging WHERE tenant_id = ?1 AND group_id = ?2 LIMIT 1",
+                        rusqlite::params![tenant_id, gid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if other_size.is_some_and(|n| n != size) {
+                    eprintln!("[sync] push refused: SYNC_GROUP_INVALID (size mismatch)");
+                    return Err(PushBatchError::GroupInvalid);
+                }
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO sync_group_staging (tenant_id, branch_id, group_id, group_seq, group_size, change_id,
+                         table_name, record_id, action, data, user_id, created_at, staged_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+                    rusqlite::params![tenant_id, branch_id, gid, seq, size, cid, change.table_name, change.record_id, change.action, change.data, user_id, now],
+                )?;
+                if inserted == 0 {
+                    // Dieselbe Position mit einer anderen Kennung: widersprüchlich.
+                    conflicts.push(cid.clone());
+                    continue;
+                }
+                let (count, lo, hi): (i64, i64, i64) = tx.query_row(
+                    "SELECT COUNT(*), COALESCE(MIN(group_seq), 0), COALESCE(MAX(group_seq), 0) FROM sync_group_staging
+                      WHERE tenant_id = ?1 AND group_id = ?2",
+                    rusqlite::params![tenant_id, gid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                if count == size && lo == 1 && hi == size {
+                    tx.execute(
+                        "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
+                                                     operation_id, protocol_version, group_id, group_seq, group_size)
+                         SELECT tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
+                                change_id, 3, group_id, group_seq, group_size
+                           FROM sync_group_staging WHERE tenant_id = ?1 AND group_id = ?2 ORDER BY group_seq",
+                        rusqlite::params![tenant_id, gid],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM sync_group_staging WHERE tenant_id = ?1 AND group_id = ?2",
+                        rusqlite::params![tenant_id, gid],
+                    )?;
+                    let server_id: i64 = tx.query_row(
+                        "SELECT id FROM sync_changelog WHERE tenant_id = ?1 AND operation_id = ?2",
+                        rusqlite::params![tenant_id, cid],
+                        |r| r.get(0),
+                    )?;
+                    // Frühere Teile DIESES Stapels sind jetzt ebenfalls festgeschrieben.
+                    for ack in acks.iter_mut() {
+                        if ack.status != "staged" { continue; }
+                        let Some(other) = ack.change_id.clone() else { continue };
+                        let moved: Option<i64> = tx
+                            .query_row(
+                                "SELECT id FROM sync_changelog WHERE tenant_id = ?1 AND operation_id = ?2 AND group_id = ?3",
+                                rusqlite::params![tenant_id, other, gid],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if let Some(id) = moved { ack.status = "committed"; ack.server_id = id; }
+                    }
+                    acks.push(PushAck { change_id: Some(cid.clone()), status: "committed", server_id });
+                } else {
+                    acks.push(PushAck { change_id: Some(cid.clone()), status: "staged", server_id: 0 });
+                }
+                continue;
+            }
+        }
+        if change.group_id.is_some() {
+            // B2-G2 — Einzelgruppe (Größe 1): direkt, mit ihren Gruppenangaben.
+            tx.execute(
+                "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
+                                             operation_id, protocol_version, group_id, group_seq, group_size)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 3, ?10, ?11, ?12)",
+                rusqlite::params![tenant_id, branch_id, change.table_name, change.record_id, change.action, change.data, user_id, now, cid,
+                                  change.group_id, change.group_seq, change.group_size],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO sync_changelog (tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at,
+                                             operation_id, protocol_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 3)",
+                rusqlite::params![tenant_id, branch_id, change.table_name, change.record_id, change.action, change.data, user_id, now, cid],
+            )?;
+        }
         acks.push(PushAck { change_id: Some(cid.clone()), status: "committed", server_id: tx.last_insert_rowid() });
     }
     if !conflicts.is_empty() {
@@ -984,6 +1097,7 @@ async fn sync_push_apply(
             StatusCode::INTERNAL_SERVER_ERROR
         }
         PushBatchError::ChangeIdInvalid => StatusCode::BAD_REQUEST,
+        PushBatchError::GroupInvalid => StatusCode::BAD_REQUEST,
         PushBatchError::ChangeIdConflict(_) => StatusCode::CONFLICT, // oben schon beantwortet
     })?;
     let count = acks.iter().filter(|a| a.status == "committed").count();
@@ -1376,7 +1490,8 @@ async fn sync_pull_read(
         let mut stmt = db
             .prepare(
                 // B2-I2 — die Kennung reist mit (`operation_id`, NULL bei historischen Zeilen).
-                "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id
+                "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id,
+                        group_id, group_seq, group_size
                  FROM sync_changelog
                  WHERE tenant_id = ?1 AND id > ?2
                  ORDER BY id ASC LIMIT 1000",
@@ -1394,11 +1509,15 @@ async fn sync_pull_read(
                     data: row.get(5)?,
                     created_at: row.get(6)?,
                     change_id: row.get(7)?,
+                    group_id: row.get(8)?,
+                    group_seq: row.get(9)?,
+                    group_size: row.get(10)?,
                 })
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .filter_map(|r| r.ok())
             .collect();
+        let rows = extend_to_group_end(&db, &claims.tenant_id, rows).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
         filter_forbidden_for_pull(rows, since_id)
     };
@@ -1465,7 +1584,45 @@ async fn sync_pull_read(
         // new address" from "a different server" before it applies anything.
         server_fingerprint: state.server_fingerprint.clone(),
         log_head,
+        stalled_groups: stalled_groups(&db, &claims.tenant_id),
     }))
+}
+
+/// B2-G2 — das Fenster (1000) schneidet nie eine Gruppe: endet es in einer Gruppe, kommen ihre übrigen Einträge mit.
+/// Gruppen liegen im Log zusammenhängend (eine Transaktion), daher genügen die folgenden Ids derselben Gruppe.
+pub fn extend_to_group_end(
+    db: &rusqlite::Connection,
+    tenant_id: &str,
+    mut rows: Vec<SyncChange>,
+) -> rusqlite::Result<Vec<SyncChange>> {
+    let Some(last) = rows.last() else { return Ok(rows) };
+    let (Some(gid), Some(size)) = (last.group_id.clone(), last.group_size) else { return Ok(rows) };
+    if size <= 1 || last.group_seq == Some(size) { return Ok(rows); }
+    let last_id = last.id;
+    let mut stmt = db.prepare(
+        "SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id, group_id, group_seq, group_size
+           FROM sync_changelog WHERE tenant_id = ?1 AND group_id = ?2 AND id > ?3 ORDER BY id ASC",
+    )?;
+    let more = stmt.query_map(rusqlite::params![tenant_id, gid, last_id], |row| {
+        Ok(SyncChange {
+            id: row.get(0)?, table_name: row.get(1)?, record_id: row.get(2)?, branch_id: row.get(3)?, action: row.get(4)?,
+            data: row.get(5)?, created_at: row.get(6)?, change_id: row.get(7)?, group_id: row.get(8)?, group_seq: row.get(9)?,
+            group_size: row.get(10)?,
+        })
+    })?;
+    for r in more { rows.push(r?); }
+    Ok(rows)
+}
+
+/// B2-G2 — `GROUP_STALLED`: Gruppen, deren Teile seit über 24 h unvollständig im Staging stehen (nie still gelöscht).
+pub fn stalled_groups(db: &rusqlite::Connection, tenant_id: &str) -> i64 {
+    let cutoff = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
+    db.query_row(
+        "SELECT COUNT(DISTINCT group_id) FROM sync_group_staging WHERE tenant_id = ?1 AND staged_at < ?2",
+        rusqlite::params![tenant_id, cutoff],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
 }
 
 // "Check Item": Produkt per SKU nachschlagen und volle Details (inkl. Foto) zurueckgeben.
@@ -1877,7 +2034,7 @@ mod legacy_push_tests {
             table_name: table.into(),
             record_id: record_id.into(),
             action: action.into(),
-            data: format!("{{\"id\":\"{record_id}\"}}"),
+            data: format!("{{\"id\":\"{record_id}\"}}"), group_id: None, group_seq: None, group_size: None
         }
     }
 
@@ -2072,7 +2229,8 @@ mod legacy_push_tests {
             .collect();
         for w in &writers {
             assert!(
-                w.contains("sync_changelog") || w.contains("sync_change_quarantine"),
+                // B2-G2 — sync_group_staging: Teile einer unvollständigen Gruppe, nur aus apply_legacy_push_batch (hinter dem Gate).
+                w.contains("sync_changelog") || w.contains("sync_change_quarantine") || w.contains("sync_group_staging"),
                 "unerwartete Schreibflaeche im Produktivcode: {w:?} — muss changelog (Gate) oder quarantine (B3A) sein"
             );
         }
@@ -2204,7 +2362,7 @@ mod legacy_push_tests {
             action: "update".into(),
             data: "{}".into(),
             created_at: "n".into(),
-            change_id: None,
+            change_id: None, group_id: None, group_seq: None, group_size: None
         }
     }
 
@@ -2296,7 +2454,8 @@ mod legacy_push_tests {
             forbidden.len(),
             // MOBILE-I1 — +1: v0019 `stock_checks`, local-only like the rest of this list.
             // v0.8.76 — +1: v0020 `mobile_upload_retry`, the inbox's retry state (internal like the claim).
-            35,
+            // B2-G2 — +1: v0022 `sync_group_staging`, parts of incomplete change groups (internal).
+            36,
             "control-plane + internal forbidden tables (incl. sync_change_quarantine, the v0010 CAS \
              tables, the v0011 operation-protocol changelog/audit sinks, the v0012/v0013 mobile-upload \
              inbox + claim tables, the v0014 mobile_runtime_scope binding, the v0015 \
@@ -2664,7 +2823,7 @@ mod legacy_push_tests {
             table_name: "products".into(), // canonical, allowed — passes BOTH the denylist and charset
             record_id: "p1".into(),
             action: "update".into(),
-            data: "{\"BadColumn\": 1, \"another bad\": 2}".into(), // invalid column names in the payload
+            data: "{\"BadColumn\": 1, \"another bad\": 2}".into(), group_id: None, group_seq: None, group_size: None, // invalid column names in the payload
         };
         let r = push(&mut conn, &[poisoned]);
         assert!(
@@ -2689,7 +2848,7 @@ mod legacy_push_tests {
             table_name: "products".into(),
             record_id: "p2".into(),
             action: "update".into(),
-            data: "{\"bad_column\": 1}".into(),
+            data: "{\"bad_column\": 1}".into(), group_id: None, group_seq: None, group_size: None
         };
         let r2 = push(&mut conn2, &[field_poison]);
         assert!(
@@ -2784,14 +2943,14 @@ mod legacy_push_tests {
             action: action.into(),
             data: data.into(),
             created_at: "n".into(),
-            change_id: None,
+            change_id: None, group_id: None, group_seq: None, group_size: None
         }
     }
     fn pull_d(id: i64, table: &str, action: &str, data: &str) -> SyncChange {
         pull_full(id, table, &format!("r{id}"), action, data)
     }
     fn pchg(table: &str, record: &str, action: &str, data: &str) -> SyncPushChange {
-        SyncPushChange { table_name: table.into(), record_id: record.into(), action: action.into(), data: data.into(), change_id: None }
+        SyncPushChange { table_name: table.into(), record_id: record.into(), action: action.into(), data: data.into(), change_id: None, group_id: None, group_seq: None, group_size: None }
     }
     fn open_quarantine(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM sync_change_quarantine WHERE state='open'", [], |r| r.get(0)).unwrap()
@@ -3192,6 +3351,128 @@ mod legacy_push_tests {
     // ═══════════════════════════════════════════════════════════════════════
     // B2-I1 — dauerhafte Änderungskennung: Idempotenz, Konflikt, Einzelbestätigung, Altbestand.
     // ═══════════════════════════════════════════════════════════════════════
+    /// B2-G2 — Vorgangsgruppen am Server: Staging bis vollständig, dann die ganze Gruppe zusammenhängend in den Log.
+    mod b2_g2 {
+        use super::*;
+
+        const G: &str = "11111111-2222-4333-8444-555555555555";
+        fn cid(n: u32) -> String { format!("00000000-0000-4000-8000-{n:012}") }
+        fn db_g() -> Connection {
+            let conn = db();
+            conn.execute_batch(
+                "ALTER TABLE sync_changelog ADD COLUMN record_revision INTEGER;
+                 ALTER TABLE sync_changelog ADD COLUMN operation_id TEXT;
+                 ALTER TABLE sync_changelog ADD COLUMN protocol_version INTEGER;",
+            )
+            .unwrap();
+            conn.execute_batch(crate::sync::migrations::V0021_LEGACY_CHANGE_IDENTITY.up_sql).unwrap();
+            conn.execute_batch(crate::sync::migrations::V0009_SYNC_SCHEMA_AND_QUARANTINE.up_sql).unwrap();
+            conn.execute_batch(crate::sync::migrations::V0022_LEGACY_CHANGE_GROUPS.up_sql).unwrap();
+            conn
+        }
+        fn teil(n: u32, seq: i64, size: i64) -> SyncPushChange {
+            SyncPushChange {
+                table_name: "products".into(),
+                record_id: format!("p{n}"),
+                action: "update".into(),
+                data: format!(r#"{{"id":"p{n}"}}"#),
+                change_id: Some(cid(n)),
+                group_id: Some(G.into()),
+                group_seq: Some(seq),
+                group_size: Some(size),
+            }
+        }
+        fn acked(conn: &mut Connection, changes: &[SyncPushChange]) -> Result<Vec<PushAck>, PushBatchError> {
+            apply_legacy_push_batch_acked(conn, "tenant-1", "branch-main", "self-desktop", "2026-12-11", changes)
+        }
+        fn log(conn: &Connection) -> i64 { conn.query_row("SELECT COUNT(*) FROM sync_changelog", [], |r| r.get(0)).unwrap() }
+        fn staging(conn: &Connection) -> i64 { conn.query_row("SELECT COUNT(*) FROM sync_group_staging", [], |r| r.get(0)).unwrap() }
+
+        #[test]
+        fn g2_ganze_gruppe_in_einem_stapel_landet_zusammenhaengend() {
+            let mut conn = db_g();
+            let a = acked(&mut conn, &[teil(1, 1, 3), teil(2, 2, 3), teil(3, 3, 3)]).unwrap();
+            assert!(a.iter().all(|x| x.status == "committed"), "{a:?}");
+            assert_eq!(log(&conn), 3);
+            assert_eq!(staging(&conn), 0);
+            let ids: Vec<(i64, i64)> = conn
+                .prepare("SELECT id, group_seq FROM sync_changelog ORDER BY id").unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+            assert_eq!(ids, vec![(1, 1), (2, 2), (3, 3)], "zusammenhängend, in Gruppenreihenfolge");
+        }
+
+        #[test]
+        fn g2_teilstapel_bleiben_im_staging_bis_vollstaendig() {
+            let mut conn = db_g();
+            let a = acked(&mut conn, &[teil(1, 1, 3), teil(2, 2, 3)]).unwrap();
+            assert!(a.iter().all(|x| x.status == "staged"), "{a:?}");
+            assert_eq!(log(&conn), 0, "keine Teilanwendung: nichts im Log");
+            assert_eq!(staging(&conn), 2);
+            // verlorene Antwort: derselbe Teil noch einmal → idempotent, weiter staged
+            let again = acked(&mut conn, &[teil(2, 2, 3)]).unwrap();
+            assert_eq!(again[0].status, "staged");
+            assert_eq!(staging(&conn), 2);
+            // letzter Teil → die ganze Gruppe wandert
+            let last = acked(&mut conn, &[teil(3, 3, 3)]).unwrap();
+            assert_eq!(last[0].status, "committed");
+            assert_eq!(log(&conn), 3);
+            assert_eq!(staging(&conn), 0);
+            // danach: Wiederholung eines frühen Teils → duplicate (schon im Log)
+            let dup = acked(&mut conn, &[teil(1, 1, 3)]).unwrap();
+            assert_eq!(dup[0].status, "duplicate");
+            assert_eq!(log(&conn), 3);
+        }
+
+        #[test]
+        fn g2_widerspruechliche_gruppenangaben_werden_abgelehnt() {
+            let mut conn = db_g();
+            let mut x = teil(1, 1, 2); x.group_size = None;
+            assert!(matches!(acked(&mut conn, &[x]), Err(PushBatchError::GroupInvalid)));
+            let mut y = teil(1, 3, 2); y.group_seq = Some(3);
+            assert!(matches!(acked(&mut conn, &[y]), Err(PushBatchError::GroupInvalid)));
+            let mut z = teil(1, 1, 2); z.change_id = None;
+            assert!(matches!(acked(&mut conn, &[z]), Err(PushBatchError::GroupInvalid)));
+            acked(&mut conn, &[teil(1, 1, 2)]).unwrap();
+            assert!(matches!(acked(&mut conn, &[teil(2, 2, 3)]), Err(PushBatchError::GroupInvalid)), "andere Größe");
+            // gleiche Position, andere Kennung → Konflikt, nichts geschrieben
+            assert!(matches!(acked(&mut conn, &[teil(9, 1, 2)]), Err(PushBatchError::ChangeIdConflict(_))));
+            assert_eq!(staging(&conn), 1);
+            assert_eq!(log(&conn), 0);
+        }
+
+        #[test]
+        fn g2_einzelgruppe_und_ohne_gruppe_unveraendert_direkt_im_log() {
+            let mut conn = db_g();
+            let mut s = teil(1, 1, 1); s.group_id = Some("22222222-3333-4444-8555-666666666666".into());
+            let mut h = teil(2, 1, 1); h.group_id = None; h.group_seq = None; h.group_size = None;
+            let a = acked(&mut conn, &[s, h]).unwrap();
+            assert!(a.iter().all(|x| x.status == "committed"));
+            assert_eq!(log(&conn), 2);
+            assert_eq!(staging(&conn), 0);
+        }
+
+        #[test]
+        fn g2_pull_fenster_schneidet_keine_gruppe() {
+            let mut conn = db_g();
+            acked(&mut conn, &[teil(1, 1, 3), teil(2, 2, 3), teil(3, 3, 3)]).unwrap();
+            let first: Vec<SyncChange> = conn
+                .prepare("SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id, group_id, group_seq, group_size
+                            FROM sync_changelog WHERE id <= 1").unwrap()
+                .query_map([], |row| Ok(SyncChange {
+                    id: row.get(0)?, table_name: row.get(1)?, record_id: row.get(2)?, branch_id: row.get(3)?, action: row.get(4)?,
+                    data: row.get(5)?, created_at: row.get(6)?, change_id: row.get(7)?, group_id: row.get(8)?, group_seq: row.get(9)?,
+                    group_size: row.get(10)?,
+                })).unwrap().map(|r| r.unwrap()).collect();
+            let ext = extend_to_group_end(&conn, "tenant-1", first).unwrap();
+            assert_eq!(ext.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+            assert_eq!(stalled_groups(&conn, "tenant-1"), 0);
+            acked(&mut conn, &[SyncPushChange { group_id: Some("33333333-4444-4555-8666-777777777777".into()), ..teil(7, 1, 2) }]).unwrap();
+            conn.execute("UPDATE sync_group_staging SET staged_at = '2020-01-01T00:00:00Z'", []).unwrap();
+            assert_eq!(stalled_groups(&conn, "tenant-1"), 1, "GROUP_STALLED sichtbar, nichts gelöscht");
+            assert_eq!(staging(&conn), 1);
+        }
+    }
+
     mod b2_i1 {
         use super::*;
         use crate::sync::{auth, primary, routes, AppState};
@@ -3215,6 +3496,7 @@ mod legacy_push_tests {
             .unwrap();
             conn.execute_batch(crate::sync::migrations::V0021_LEGACY_CHANGE_IDENTITY.up_sql).unwrap();
             conn.execute_batch(crate::sync::migrations::V0009_SYNC_SCHEMA_AND_QUARANTINE.up_sql).unwrap();
+            conn.execute_batch(crate::sync::migrations::V0022_LEGACY_CHANGE_GROUPS.up_sql).unwrap(); // B2-G2
             conn
         }
         fn mit(id: &str, record: &str, data: &str) -> SyncPushChange {
@@ -3223,7 +3505,7 @@ mod legacy_push_tests {
                 record_id: record.into(),
                 action: "update".into(),
                 data: data.into(),
-                change_id: Some(id.into()),
+                change_id: Some(id.into()), group_id: None, group_seq: None, group_size: None
             }
         }
         fn acked(conn: &mut Connection, changes: &[SyncPushChange]) -> Result<Vec<PushAck>, PushBatchError> {

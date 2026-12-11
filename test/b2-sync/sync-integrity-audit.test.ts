@@ -223,8 +223,10 @@ ok(/Sie erlaubt außerdem einen Schreibweg, der die Fassung ausdrücklich\s*--\s
 {
   const SC = /pub struct SyncChange \{([\s\S]*?)\}/.exec(src('src-tauri/src/sync/models.rs'))?.[1] ?? '';
   const felder = [...SC.matchAll(/pub (\w+):/g)].map((m) => m[1]);
-  ok(felder.length > 0 && !felder.some((f) => /operation|group|batch|txn|revision|origin|device/.test(f)),
-    `RV4 BEFUND der Pull-Eintrag trägt nur ${felder.join(', ')} — keine Vorgangs-, Gruppen-, Herkunfts- oder Fassungskennung`);
+  // B2-G2 — die Gruppe ist jetzt da (group_id/group_seq/group_size, ganz oder gar nicht angewandt); Herkunft und Fassung bleiben offen.
+  ok(felder.length > 0 && !felder.some((f) => /operation|batch|txn|revision|origin|device/.test(f))
+    && ['group_id', 'group_seq', 'group_size'].every((f) => felder.includes(f)),
+    `RV4 der Pull-Eintrag trägt ${felder.join(', ')} — Gruppe ja (B2-G2), keine Herkunfts- oder Fassungskennung`);
   const schema = JSON.parse(src('src/core/sync/sync-business-schema.json')) as { tables: Record<string, { allowed_fields: string[] }> };
   const mit = (t: string) => schema.tables[t].allowed_fields.includes('revision');
   ok(mit('invoices') && !mit('payments') && !mit('invoice_lines') && !schema.tables.ledger_entries.allowed_fields.includes('revision'),

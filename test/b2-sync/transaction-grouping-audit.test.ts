@@ -277,17 +277,17 @@ async function miss(vorgang: string, f: () => Promise<unknown> | unknown): Promi
   ok(/fn legacy_sync_caller_is_self\(claims: &Claims\) -> bool \{\s*claims\.sub == super::reauthorize::SELF_PRINCIPAL_ID/.test(R)
     && /if !legacy_sync_caller_is_self\(&claims\) \{\s*eprintln!\("\[sync\] push refused/.test(R),
     'IST nur der eigene Prozess des Primary darf schieben/holen (seit v0.8.59) — einziger Schreiber des Server-Logs');
-  ok(/pub struct SyncPushChange \{\s*pub table_name: String,\s*pub record_id: String,\s*pub action: String,\s*pub data: String,[\s\S]{0,300}?#\[serde\(default\)\]\s*pub change_id: Option<String>,\s*\}/.test(M),
-    'I1 der Push-Eintrag trägt eine optionale Änderungskennung — noch keine Gruppe, keine Fassung (G1/G2)');
+  ok(/pub struct SyncPushChange \{\s*pub table_name: String,\s*pub record_id: String,\s*pub action: String,\s*pub data: String,[\s\S]{0,300}?#\[serde\(default\)\]\s*pub change_id: Option<String>,[\s\S]{0,400}?pub group_id: Option<String>,[\s\S]{0,100}?pub group_seq: Option<i64>,[\s\S]{0,100}?pub group_size: Option<i64>,\s*\}/.test(M),
+    'I1 der Push-Eintrag trägt eine optionale Änderungskennung — G1/G2: und die Vorgangsgruppe; keine Fassung');
   ok(/Ok\(\(StatusCode::OK, Json\(serde_json::json!\(\{ "synced": count, "results": acks \}\)\)\)\)/.test(R), 'I1 die Push-Bestätigung nennt je Eintrag Kennung, Status und Server-Zeile');
   ok(/let tx = conn\.transaction_with_behavior\(rusqlite::TransactionBehavior::Immediate\)\?;[\s\S]{0,900}?INSERT INTO sync_changelog \(tenant_id, branch_id, table_name, record_id, action, data, user_id, created_at\)/.test(R),
     'IST ein Push-Stapel wird in EINER Server-Transaktion angelegt (Einträge eines Stapels liegen zusammenhängend)');
   ok(/ADD COLUMN record_revision INTEGER;\s*ALTER TABLE sync_changelog ADD COLUMN operation_id TEXT;\s*ALTER TABLE sync_changelog ADD COLUMN protocol_version INTEGER;/.test(MIG)
     && /CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changelog_change_identity\s*ON sync_changelog \(tenant_id, operation_id\) WHERE operation_id IS NOT NULL;/.test(MIG),
     'I1 operation_id trägt die Kennung, je Mandant eindeutig (Teilindex v0021); record_revision bleibt unbefüllt');
-  ok(/pub created_at: String,[\s\S]{0,400}?skip_serializing_if = "Option::is_none"\)\]\s*pub change_id: Option<String>,\s*\}/.test(M)
-    && /SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id/.test(R),
-    'I2 der Pull liefert die Kennung (operation_id) — keine Gruppe; historische Einträge ohne Schlüssel');
+  ok(/pub created_at: String,[\s\S]{0,400}?skip_serializing_if = "Option::is_none"\)\]\s*pub change_id: Option<String>,[\s\S]{0,700}?pub group_size: Option<i64>,\s*\}/.test(M)
+    && /SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id,\s+group_id, group_seq, group_size/.test(R),
+    'I2 der Pull liefert die Kennung (operation_id) und die Gruppe (G2); historische Einträge ohne Schlüssel');
   ok(/\[c\.table_name, c\.record_id, c\.action, c\.data \?\? ''\]\.join/.test(CUR), 'IST der Nachweis „eigener Anfang" beim Erstkontakt ist inhaltsbasiert (ownKey)');
   ok(/if \(!isSyncConfigured\(\)\) return;/.test(SVC.slice(SVC.indexOf('export function trackChange'))) && /sync\.clearSyncConfig\(\);\s*sync\.stopAutoSync\(\);/.test(src('src/pages/settings/SettingsPage.tsx')),
     'IST BEFUND „Trennen" löscht die Sync-Konfiguration — danach schreibt trackChange KEINE Changelog-Einträge mehr (Lücke beim Wiederanschluss)');

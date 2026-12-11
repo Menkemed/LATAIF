@@ -425,7 +425,7 @@ const HIST = `CREATE TEMP TRIGGER IF NOT EXISTS i2_historisch AFTER INSERT ON sy
   ok(/decideOwnEcho\(db, change, rawData\.get\(String\(change\.id\)\)\) === 'own-superseded'/.test(svc), 'WIRE das Anwenden entscheidet per decideOwnEcho (in der Anwende-Transaktion)');
   ok(/echo_pending = CASE WHEN change_id IS NULL THEN 1 ELSE 0 END/.test(src('src/core/sync/own-echo.ts')), 'WIRE die Inhaltsmarkierung nur für Einträge ohne Kennung');
   const R = src('src-tauri/src/sync/routes.rs');
-  ok(/SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id\s+FROM sync_changelog\s+WHERE tenant_id = \?1 AND id > \?2/.test(R), 'WIRE der Server-Pull liest operation_id');
+  ok(/SELECT id, table_name, record_id, branch_id, action, data, created_at, operation_id,\s+group_id, group_seq, group_size\s+FROM sync_changelog\s+WHERE tenant_id = \?1 AND id > \?2/.test(R), 'WIRE der Server-Pull liest operation_id (B2-G2: und die Gruppe)');
   ok(/skip_serializing_if = "Option::is_none"\)\]\s*pub change_id: Option<String>,/.test(src('src-tauri/src/sync/models.rs')), 'WIRE historisch: Schlüssel fehlt, keine erfundene Kennung');
   ok(/if \(isTransactionActive\(\)\) throw new Error\('\[Sync\] push darf nicht in einer aktiven Transaktion laufen'\);/.test(svc), 'WIRE G0-Schutz bleibt');
 }

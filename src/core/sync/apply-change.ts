@@ -136,6 +136,8 @@ const CONTROL_PLANE_TABLES: readonly string[] = [
 const INTERNAL_TABLES: readonly string[] = [
   'sync_changelog',
   'sync_change_quarantine',
+  // B2-G2 §v0022 — staging of incomplete change groups; server-only. Kept identical to sync_policy.rs.
+  'sync_group_staging',
   'canonical_records',
   'operations',
   // M6-B3B1 §14 — the server-authoritative CAS tables (v0010); server-only, never client-synced.

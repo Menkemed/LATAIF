@@ -2906,6 +2906,12 @@ function runMigrations(database: Database): void {
     // Einträge wird keine Kennung erfunden.
     `ALTER TABLE sync_changelog ADD COLUMN change_id TEXT`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_changelog_change_id ON sync_changelog(change_id) WHERE change_id IS NOT NULL`,
+    // B2-G1 — Vorgangsgruppen (docs/ai/b2-sync-integritaet-audit.md §8.5/§11.6/§15). Bestand bleibt NULL: historische
+    // Einträge werden nicht nachträglich gruppiert, sie gelten als Einzelgruppen. group_size = Abschlussmarke.
+    `ALTER TABLE sync_changelog ADD COLUMN group_id TEXT`,
+    `ALTER TABLE sync_changelog ADD COLUMN group_seq INTEGER`,
+    `ALTER TABLE sync_changelog ADD COLUMN group_size INTEGER`,
+    `CREATE INDEX IF NOT EXISTS idx_sync_changelog_group ON sync_changelog(group_id, group_seq) WHERE group_id IS NOT NULL`,
   ];
   for (const sql of migrations) {
     try { database.run(sql); } catch (err) {

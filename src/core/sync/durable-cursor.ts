@@ -73,7 +73,15 @@ export interface SyncChangeRef {
   data?: string;
   /** B2-I2 — die dauerhafte Kennung (I1), wenn der Server sie hat; fehlt bei historischen Einträgen. */
   change_id?: string;
+  /** B2-G2 — Vorgangsgruppe (fehlt bei historischen Einträgen und bei älteren Servern). */
+  group_id?: string | null;
+  group_seq?: number | null;
+  group_size?: number | null;
 }
+
+/** B2-G2 — Ablehnungscodes einer Gruppe als Ganzes (ein Mitglied vergiftet / die Gruppe kam unvollständig an). */
+export const SYNC_GROUP_MEMBER_QUARANTINED = 'SYNC_GROUP_MEMBER_QUARANTINED';
+export const SYNC_GROUP_INCOMPLETE = 'SYNC_GROUP_INCOMPLETE';
 
 // Fehler mit genau dem Kontext, der zum Nachvollziehen noetig ist — OHNE Payload/sensible Daten.
 export class SyncApplyError extends Error {
@@ -115,6 +123,11 @@ export interface BatchApplyOps {
   // Poison wird strukturell erkannt (`isSyncPoison`), damit dieses Modul den Fehlertyp nicht
   // importieren muss. `code` ist der stabile SYNC_*-Code der Ablehnung.
   onPoison?(change: SyncChangeRef, code: string): void;
+  // B2-G2 — OPTIONAL (nur zusammen mit onPoison). Eine Gruppe (>1 Eintrag) wird in einem Sicherungspunkt angewandt:
+  // vergiftet ein Mitglied, fällt die GANZE Gruppe zurück und wird als Ganzes quarantänisiert — keine Teilanwendung.
+  groupSavepoint?(): void;
+  groupRollback?(): void;
+  groupRelease?(): void;
 }
 
 // Ein SyncPoisonError traegt `code` + `isSyncPoison === true`. Strukturell geprueft, damit
@@ -138,8 +151,41 @@ export function applyChangesAtomic(changes: SyncChangeRef[], ops: BatchApplyOps)
   ops.begin();
   let current: SyncChangeRef | null = null;
   try {
-    for (const change of changes) {
+    const grouped = !!(ops.onPoison && ops.groupSavepoint && ops.groupRollback && ops.groupRelease);
+    for (let i = 0; i < changes.length; i++) {
+      const change = changes[i];
       current = change;
+      const size = Number(change.group_size ?? 0);
+      if (grouped && change.group_id && size > 1) {
+        // B2-G2 — die Mitglieder einer Gruppe liegen im Log zusammenhängend; der Server schneidet kein Fenster in ihr.
+        let j = i;
+        while (j < changes.length && changes[j].group_id === change.group_id) j++;
+        const members = changes.slice(i, j);
+        i = j - 1;
+        const complete = members.length === size && members.every((m, k) => Number(m.group_seq) === k + 1);
+        if (!complete) {
+          for (const m of members) ops.onPoison!(m, SYNC_GROUP_INCOMPLETE);
+          continue;
+        }
+        ops.groupSavepoint!();
+        let bad: { at: SyncChangeRef; code: string } | null = null;
+        for (const m of members) {
+          current = m;
+          try { ops.applyChange(m); } catch (err) {
+            const code = poisonCodeOf(err);
+            if (code === null) throw err; // transient → ganzer Stapel zurück (aeusserer catch)
+            bad = { at: m, code };
+            break;
+          }
+        }
+        if (bad) {
+          ops.groupRollback!();
+          for (const m of members) ops.onPoison!(m, m === bad.at ? bad.code : SYNC_GROUP_MEMBER_QUARANTINED);
+        } else {
+          ops.groupRelease!();
+        }
+        continue;
+      }
       try {
         ops.applyChange(change);
       } catch (err) {

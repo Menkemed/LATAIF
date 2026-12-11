@@ -390,10 +390,11 @@ async function offenerVorgang(werfen: boolean, waehrend: () => Promise<unknown>)
     if (/INSERT INTO sync_changelog/.test(p)) schreiber.push(f + ':' + (p.match(/INSERT INTO sync_changelog/g) ?? []).length);
   }
   // B2-I1: zwei INSERT-Formen (historisch ohne Kennung / mit Kennung), beide in derselben Funktion.
-  ok(schreiber.join(',') === 'routes.rs:2', `SW genau EIN produktiver Schreibweg in den Server-Log (${schreiber.join(', ')})`);
+  // B2-G2: +2 in derselben Funktion — Einzelgruppe mit Angaben, vollständige Gruppe aus dem Staging.
+  ok(schreiber.join(',') === 'routes.rs:4', `SW genau EIN produktiver Schreibweg in den Server-Log (${schreiber.join(', ')})`);
   const R = prodTeil(src('src-tauri/src/sync/routes.rs'));
   const acked = R.slice(R.indexOf('pub fn apply_legacy_push_batch_acked('), R.indexOf('fn is_json_content_type'));
-  ok((R.match(/apply_legacy_push_batch_acked\(/g) ?? []).length === 3 && (acked.match(/INSERT INTO sync_changelog/g) ?? []).length === 2
+  ok((R.match(/apply_legacy_push_batch_acked\(/g) ?? []).length === 3 && (acked.match(/INSERT INTO sync_changelog/g) ?? []).length === 4
     && /async fn sync_push_apply[\s\S]{0,4000}?let outcome = apply_legacy_push_batch_acked\(/.test(R),
     'SW …beide liegen in apply_legacy_push_batch_acked, aufgerufen von sync_push (und dem Zähl-Wrapper)');
   ok((R.match(/"\/sync\/push"/g) ?? []).length === 1 && /async fn sync_push\([\s\S]{0,700}?if !legacy_sync_caller_is_self\(&claims\)/.test(R),

@@ -362,10 +362,10 @@ const srvZeilen = (cid: string): number => server.log.filter((r) => r.change_id 
 // ── Verdrahtung ────────────────────────────────────────────────────────────────────────────────────────────────────
 {
   const svc = src('src/core/sync/sync-service.ts');
-  ok(/INSERT INTO sync_changelog \(table_name, record_id, branch_id, action, data, synced, created_at, change_id\)[\s\S]{0,200}?newChangeId\(\)\]/.test(svc)
+  ok(/INSERT INTO sync_changelog \(table_name, record_id, branch_id, action, data, synced, created_at, change_id, group_id, group_seq, group_size\)[\s\S]{0,200}?newChangeId\(\), g\.groupId, g\.seq, g\.size\]/.test(svc)
     && /import \{ v4 as newChangeId \} from 'uuid';/.test(svc), 'WIRE trackChange erzeugt die Kennung im selben INSERT (uuid v4, CSPRNG)');
   const media = src('src/core/media/coordinator.ts');
-  ok((media.match(/INSERT INTO sync_changelog \(table_name, record_id, branch_id, action, data, synced, created_at, change_id\)/g) ?? []).length === 2
+  ok((media.match(/INSERT INTO sync_changelog \(table_name, record_id, branch_id, action, data, synced, created_at, change_id, group_id, group_seq, group_size\)/g) ?? []).length === 2
     && !/INSERT INTO sync_changelog \(table_name, record_id, branch_id, action, data, synced, created_at\)/.test(media),
     'WIRE auch die beiden Schreiber im Medienkern vergeben eine Kennung');
   const alleSchreiber = (dir: string): string[] => readdirSync(resolvePath(repo, dir), { withFileTypes: true, recursive: true } as never)

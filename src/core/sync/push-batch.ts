@@ -21,7 +21,11 @@ export const SYNC_PAYLOAD_LIMIT_BYTES: number =
   (SYNC_BUSINESS_SCHEMA as unknown as { limits: { max_payload_bytes: number } }).limits.max_payload_bytes;
 
 /** B2-I1 — `change_id` fehlt bei historischen Einträgen (der Schlüssel wird dann gar nicht gesendet). */
-export interface PushChange { table_name: string; record_id: string; action: string; data: string; change_id?: string }
+export interface PushChange {
+  table_name: string; record_id: string; action: string; data: string; change_id?: string;
+  /** B2-G1 — Vorgangsgruppe; fehlt bei historischen Einträgen (Einzelgruppe ohne Angaben). */
+  group_id?: string; group_seq?: number; group_size?: number;
+}
 
 /** Der Rumpf eines Pushs, genau so, wie `pushChanges` ihn schickt. */
 export function pushBody(changes: PushChange[]): string {

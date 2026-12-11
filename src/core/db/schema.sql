@@ -325,7 +325,10 @@ CREATE TABLE IF NOT EXISTS sync_changelog (
   synced      INTEGER DEFAULT 0,
   echo_pending INTEGER NOT NULL DEFAULT 0, -- B2.1a: geschoben, eigenes Echo steht aus (own-echo.ts)
   created_at  TEXT NOT NULL,
-  change_id   TEXT               -- B2-I1: dauerhafte Kennung (Zufalls-UUID), NULL = historisch
+  change_id   TEXT,              -- B2-I1: dauerhafte Kennung (Zufalls-UUID), NULL = historisch
+  group_id    TEXT,              -- B2-G1: Vorgangsgruppe (äußerste Transaktion), NULL = historisch (Einzelgruppe)
+  group_seq   INTEGER,           -- B2-G1: Position in der Gruppe (1..n)
+  group_size  INTEGER            -- B2-G1: gesetzt beim äußersten Commit (Abschluss); NULL bei gesetzter group_id = offen
 );
 
 -- ── SYNC CHANGE QUARANTINE (M6-B3A §9) ──

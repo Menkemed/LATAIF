@@ -6,7 +6,7 @@
 
 import { getDatabase, saveDatabase, saveDatabaseDurably } from '../db/database';
 import { query } from '../db/helpers';
-import { isTransactionActive, markRollbackOnly } from '../db/transaction-context';
+import { isTransactionActive, markRollbackOnly, nextSyncGroupSlot, setSyncGroupCloser } from '../db/transaction-context';
 import { commitPulledBatch, applyChangesAtomic } from './durable-cursor';
 // M6-B2DE4 §5 — the apply path (denylist, identifier gates, applyUpsert, the DELETE branch and
 // the applySyncChange dispatcher) lives in the node-safe `apply-change.ts` so the behavioral gate
@@ -169,6 +169,18 @@ export function isSyncConfigured(): boolean {
 // Abgleich (oder im Client-Modus) entsteht kein Eintrag und kein Fehlschlag: dort ist keiner nötig.
 let trackFailures = 0;
 
+// B2-G1 — der Abschluss einer Gruppe: alle ihre Einträge bekommen die Größe, in DERSELBEN Transaktion wie die Daten.
+// Stimmt die Zahl nicht (ein Eintrag fehlt), ist die Gruppe nicht vollständig: Fehler → die Transaktion rollt zurück.
+setSyncGroupCloser((groupId, size) => {
+  const db = getDatabase();
+  db.run('UPDATE sync_changelog SET group_size = ? WHERE group_id = ?', [size, groupId]);
+  const n = Number(db.exec('SELECT COUNT(*) FROM sync_changelog WHERE group_id = ?', [groupId])[0]?.values?.[0]?.[0] ?? 0);
+  // n = 0: die Einträge stehen in einer anderen Datenbankverbindung (nur Testgerüste des Medienkerns mit eigener DB);
+  // am Primary ist es dieselbe Verbindung. Jede andere Abweichung: die Gruppe ist unvollständig → Rollback.
+  if (n === 0) { console.warn(`[Sync] group ${groupId}: no entries in this database`); return; }
+  if (n !== size) throw new Error(`B2-G1: sync group ${groupId} has ${n} entries, expected ${size} — the action is undone`);
+});
+
 /** Ein Wächter über eine Handlung: der Rückruf wirft, wenn darin ein Abgleich-Eintrag nicht geschrieben werden konnte. */
 export function watchSyncTracks(what: string): () => void {
   const vorher = trackFailures;
@@ -209,10 +221,12 @@ export function trackChange(tableName: string, recordId: string, action: 'insert
     // SYNC-SLIM (Weg A) — entbehrliche Spalten (Artikel: der KI-Vektor) nicht in jeden Eintrag kopieren.
     // B2-I1 — die Kennung entsteht in DERSELBEN Zeile wie die Änderung: sie gehört zur Transaktion des Vorgangs
     // (ein Rollback nimmt beide zurück) und bleibt bei jedem erneuten Senden, nach Neustart und verlorener Antwort gleich.
+    // B2-G1 — Gruppe der äußersten Transaktion (bzw. vollständige Einzelgruppe), in derselben Zeile.
+    const g = nextSyncGroupSlot(newChangeId);
     db.run(
-      `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id)
-       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-      [tableName, recordId, branchId, action, JSON.stringify(changelogPayload(tableName, syncData)), now, newChangeId()]
+      `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id, group_id, group_seq, group_size)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      [tableName, recordId, branchId, action, JSON.stringify(changelogPayload(tableName, syncData)), now, newChangeId(), g.groupId, g.seq, g.size]
     );
     saveDatabase();
   } catch (err) {
@@ -239,9 +253,28 @@ export async function pushChanges(): Promise<number> {
   // diese Prüfung ist die zweite Linie, wie beim Anwenden des Pulls.
   if (isTransactionActive()) throw new Error('[Sync] push darf nicht in einer aktiven Transaktion laufen');
 
-  const unsynced = query(
-    `SELECT id, table_name, record_id, action, data, change_id FROM sync_changelog WHERE synced = 0 ORDER BY id ASC LIMIT 100`
-  );
+  const db0 = getDatabase();
+  // B2-G1 — eine nach dem Commit noch offene Gruppe (ohne Größe) ist eine Unregelmäßigkeit: sie geht nie halb hinaus.
+  // Sie wird als Ganzes festgehalten (`synced = 2`, sichtbar über `syncGroupStatus`), wie ein abgelehnter Eintrag.
+  const open = query(`SELECT DISTINCT group_id FROM sync_changelog WHERE synced = 0 AND group_id IS NOT NULL AND group_size IS NULL`)
+    .map(r => r.group_id as string);
+  if (open.length > 0) {
+    blockSyncGroups(db0, open);
+    saveDatabase();
+    console.error(`[Sync] ${open.length} incomplete change group(s) held here, not sent (B2-G1)`);
+  }
+
+  // B2-G1 — zuerst Ungesendetes. Nur wenn nichts mehr wartet: Gruppen, die hier ganz als „gestagt" (`synced = 3`)
+  // stehen, ohne dass der Server sie abgeschlossen hat (seine Zwischenablage ging verloren) → erneut, idempotent.
+  const COLS = `id, table_name, record_id, action, data, change_id, group_id, group_seq, group_size`;
+  let unsynced = query(`SELECT ${COLS} FROM sync_changelog WHERE synced = 0 ORDER BY id ASC LIMIT 100`);
+  if (unsynced.length === 0) {
+    unsynced = query(
+      `SELECT ${COLS} FROM sync_changelog s WHERE s.synced = 3
+         AND NOT EXISTS (SELECT 1 FROM sync_changelog o WHERE o.group_id = s.group_id AND o.synced = 0)
+       ORDER BY s.id ASC LIMIT 100`
+    );
+  }
 
   if (unsynced.length === 0) return 0;
 
@@ -254,20 +287,28 @@ export async function pushChanges(): Promise<number> {
     data: row.data as string,
     // B2-I1 — historische Einträge (NULL) gehen ohne Kennung, wie bisher.
     ...(typeof row.change_id === 'string' && row.change_id ? { change_id: row.change_id } : {}),
+    // B2-G1 — die Gruppe geht mit (Server: Staging bis vollständig). Historische Einträge: ohne Angaben.
+    ...(typeof row.group_id === 'string' && row.group_id && row.group_size != null
+      ? { group_id: row.group_id, group_seq: Number(row.group_seq), group_size: Number(row.group_size) } : {}),
   }));
   const plan = planPush(all);
   const db = getDatabase();
 
   // `synced = 2`: zu groß für den Primary, nie gesendet, bleibt hier stehen — hält keine spätere
-  // Änderung mehr auf (die Aufräumung löscht nur `synced = 1`).
+  // Änderung mehr auf (die Aufräumung löscht nur `synced = 1`). B2-G1: gehört der Eintrag zu einer Gruppe, wird
+  // die GANZE Gruppe festgehalten (keine Teilübertragung), samt späteren Gruppen derselben Datensätze.
+  let blocked = new Set<string>();
   if (plan.refused.length > 0) {
     const refused = plan.refused.map(i => unsynced[i].id as number);
     for (const id of refused) db.run(`UPDATE sync_changelog SET synced = 2 WHERE id = ?`, [id]);
+    const groups = plan.refused.map(i => unsynced[i].group_id).filter((g): g is string => typeof g === 'string' && !!g);
+    if (groups.length > 0) blocked = blockSyncGroups(db, groups);
     saveDatabase();
     console.warn(`[Sync] ${refused.length} change(s) larger than the primary accepts — kept here, not sent (sync_changelog ${refused.join(', ')})`);
   }
-  if (plan.send.length === 0) return 0;
-  const changes = plan.send.map(i => all[i]);
+  const sendIdx = plan.send.filter(i => !(typeof unsynced[i].group_id === 'string' && blocked.has(unsynced[i].group_id as string)));
+  if (sendIdx.length === 0) return 0;
+  const changes = sendIdx.map(i => all[i]);
 
   const res = await fetch(`${url}/api/sync/push`, {
     method: 'POST',
@@ -281,7 +322,12 @@ export async function pushChanges(): Promise<number> {
   if (res.status === 409) {
     const b = await res.json().catch(() => null) as { conflicts?: unknown } | null;
     const conflicts = Array.isArray(b?.conflicts) ? b.conflicts.filter((x): x is string => typeof x === 'string') : [];
-    for (const cid of conflicts) db.run(`UPDATE sync_changelog SET synced = 2 WHERE change_id = ? AND synced = 0`, [cid]);
+    for (const cid of conflicts) db.run(`UPDATE sync_changelog SET synced = 2 WHERE change_id = ? AND synced IN (0, 3)`, [cid]);
+    // B2-G1 — ein Konflikt hält seine ganze Gruppe fest (und spätere Gruppen derselben Datensätze).
+    const cg = conflicts.length === 0 ? [] : query(
+      `SELECT DISTINCT group_id FROM sync_changelog WHERE group_id IS NOT NULL AND change_id IN (${conflicts.map(() => '?').join(',')})`, conflicts,
+    ).map(r => r.group_id as string);
+    if (cg.length > 0) blockSyncGroups(db, cg);
     saveDatabase();
     throw new Error(`Push refused: SYNC_CHANGE_ID_CONFLICT — ${conflicts.length} change(s) kept here, not sent (${conflicts.join(', ')})`);
   }
@@ -290,10 +336,12 @@ export async function pushChanges(): Promise<number> {
   // Mark as synced — B2-I1: NUR, was der Server einzeln bestätigt hat (`committed` oder `duplicate`, dieselbe Kennung
   // an derselben Stelle). Die Bestätigung kommt erst nach seinem COMMIT. B2.1a: erst NACH der Annahme gilt ihr Echo
   // als ausstehend (`echo_pending`), nur dann kann es später als eigenes erkannt werden (own-echo.ts).
-  const sent = plan.send.map(i => unsynced[i]);
+  const sent = sendIdx.map(i => unsynced[i]);
   const answer = (typeof res.json === 'function' ? await res.json().catch(() => null) : null) as { results?: unknown } | null;
   const results = Array.isArray(answer?.results) ? answer.results as Array<{ change_id?: unknown; status?: unknown }> : null;
   const ids: number[] = [];
+  const staged: number[] = [];
+  const doneGroups = new Set<string>();
   if (results === null) {
     // Ein Server ohne Einzelbestätigung: nur ein Stapel rein historischer Einträge darf wie bisher als Ganzes gelten.
     if (sent.some(r => typeof r.change_id === 'string' && r.change_id)) {
@@ -304,18 +352,57 @@ export async function pushChanges(): Promise<number> {
     sent.forEach((r, i) => {
       const a = results[i];
       const own = typeof r.change_id === 'string' && r.change_id ? r.change_id : null;
-      if (a && (a.status === 'committed' || a.status === 'duplicate') && (a.change_id ?? null) === own) ids.push(r.id as number);
+      if (a && (a.status === 'committed' || a.status === 'duplicate') && (a.change_id ?? null) === own) {
+        ids.push(r.id as number);
+        if (typeof r.group_id === 'string' && r.group_id) doneGroups.add(r.group_id);
+      } else if (a && a.status === 'staged' && own !== null && a.change_id === own && typeof r.group_id === 'string' && r.group_id) {
+        // B2-G2 — der Server hält den Teil, bis die Gruppe vollständig ist; noch nicht im Log, kein Echo zu erwarten.
+        staged.push(r.id as number);
+      }
     });
   }
   for (const id of ids) {
     db.run(MARK_PUSHED_SQL, [id]);
   }
+  for (const id of staged) db.run(`UPDATE sync_changelog SET synced = 3 WHERE id = ? AND synced IN (0, 3)`, [id]);
+  // B2-G2 — eine abgeschlossene Gruppe (ein Teil `committed`/`duplicate`): ihre früher gestagten Teile stehen mit ihr im Log.
+  for (const g of doneGroups) db.run(`UPDATE sync_changelog SET synced = 1, echo_pending = 0 WHERE group_id = ? AND synced = 3`, [g]);
   saveDatabase();
-  if (results !== null && ids.length !== sent.length) {
+  if (results !== null && ids.length + staged.length !== sent.length) {
     throw new Error(`[Sync] push acknowledged ${ids.length} of ${sent.length} change(s) — the rest stays queued`);
   }
 
   return ids.length;
+}
+
+/**
+ * B2-G1 — hält Gruppen als Ganzes fest (`synced = 2`: nie gesendet, sichtbar) und mit ihnen jede SPÄTERE Gruppe, die
+ * dieselben Datensätze berührt (sie hinge vom Festgehaltenen ab). Historische Einträge ohne Gruppe sind nicht betroffen.
+ * Gibt alle festgehaltenen Gruppen zurück.
+ */
+export function blockSyncGroups(db: ReturnType<typeof getDatabase>, groupIds: string[]): Set<string> {
+  const all = new Set<string>();
+  let next = [...new Set(groupIds)];
+  while (next.length > 0) {
+    for (const g of next) { all.add(g); db.run(`UPDATE sync_changelog SET synced = 2 WHERE group_id = ? AND synced IN (0, 3)`, [g]); }
+    const r = db.exec(
+      `SELECT DISTINCT n.group_id FROM sync_changelog n
+         JOIN sync_changelog b ON b.table_name = n.table_name AND b.record_id = n.record_id
+                              AND b.synced = 2 AND b.group_id IS NOT NULL AND b.id < n.id
+        WHERE n.synced IN (0, 3) AND n.group_id IS NOT NULL`,
+    );
+    next = (r[0]?.values ?? []).map(v => v[0] as string).filter(g => !all.has(g));
+  }
+  return all;
+}
+
+/** B2-G1 — sichtbarer Stand: festgehaltene und beim Server noch unvollständige (gestagte) Gruppen. */
+export function syncGroupStatus(): { blockedGroups: number; stagedGroups: number } {
+  const n = (sql: string): number => Number(query(sql)[0]?.n ?? 0);
+  return {
+    blockedGroups: n(`SELECT COUNT(DISTINCT group_id) AS n FROM sync_changelog WHERE synced = 2 AND group_id IS NOT NULL`),
+    stagedGroups: n(`SELECT COUNT(DISTINCT group_id) AS n FROM sync_changelog WHERE synced = 3 AND group_id IS NOT NULL`),
+  };
 }
 
 // ── Pull: Get remote changes from server ──
@@ -452,6 +539,7 @@ async function pullChanges(): Promise<number> {
   // zum Mergen anbieten kann.
   const insertedProductIds: string[] = [];
   let ownSuperseded = 0;
+  let groupMark: { ins: number; own: number } | null = null;   // B2-G2 — Stand vor dem Sicherungspunkt einer Gruppe
   // M2 / M2-A — Sicherheitsreihenfolge (durable-cursor.ts): apply batch ATOMAR → AWAIT durable
   // save → erst DANN den Cursor vorruecken.
   //   M2:   der Cursor rueckt nur nach bestaetigtem durablem Save vor (saveDatabaseDurably wirft
@@ -515,6 +603,14 @@ async function pullChanges(): Promise<number> {
           db.run('COMMIT');
         },
         rollback: () => { db.run('ROLLBACK'); insertedProductIds.length = 0; ownSuperseded = 0; },
+        // B2-G2 — eine Gruppe als Ganzes: Sicherungspunkt; bei vergiftetem Mitglied zurück (Zähler mit).
+        groupSavepoint: () => { db.run('SAVEPOINT sync_group'); groupMark = { ins: insertedProductIds.length, own: ownSuperseded }; },
+        groupRollback: () => {
+          db.run('ROLLBACK TO sync_group'); db.run('RELEASE sync_group');
+          if (groupMark) { insertedProductIds.length = groupMark.ins; ownSuperseded = groupMark.own; }
+          groupMark = null;
+        },
+        groupRelease: () => { db.run('RELEASE sync_group'); groupMark = null; },
       });
     },
     durableSave: saveDatabaseDurably,

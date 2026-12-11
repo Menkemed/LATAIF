@@ -30,6 +30,13 @@ pub struct SyncChange {
     /// dann wird der Schlüssel gar nicht gesendet und der Empfänger fällt auf B2.1a zurück.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,
+    /// B2-G2 — die Vorgangsgruppe (Primary: äußerste Transaktion). Fehlt bei historischen Zeilen (Einzelgruppe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_size: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +80,14 @@ pub struct SyncPushChange {
     /// historischen Einträgen — für sie wird nichts erfunden. Abgelegt in `sync_changelog.operation_id`.
     #[serde(default)]
     pub change_id: Option<String>,
+    /// B2-G2 — Vorgangsgruppe: Kennung (UUID), Position 1..n und Größe n. Alle drei oder keines; nur mit `change_id`.
+    /// Eine Gruppe über mehrere Transportteile wartet im Staging, bis sie vollständig ist (§8.5).
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub group_seq: Option<i64>,
+    #[serde(default)]
+    pub group_size: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -92,7 +107,12 @@ pub struct SyncPullResponse {
     /// Clients liegt (etwa nach einem halben Restore seiner Server-DB). Diese Zahl kann es.
     #[serde(default)]
     pub log_head: i64,
+    /// B2-G2 — Gruppen, die länger als 24 h unvollständig im Staging stehen (`GROUP_STALLED`). 0 wird nicht gesendet.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub stalled_groups: i64,
 }
+
+fn is_zero_i64(v: &i64) -> bool { *v == 0 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Claims {

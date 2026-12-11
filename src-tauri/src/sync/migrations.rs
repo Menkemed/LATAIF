@@ -63,7 +63,61 @@ pub const EMBEDDED_MIGRATIONS: &[Migration] = &[
     V0019_STOCK_CHECKS,
     V0020_MOBILE_UPLOAD_RETRY,
     V0021_LEGACY_CHANGE_IDENTITY,
+    V0022_LEGACY_CHANGE_GROUPS,
 ];
+
+/// B2-G2 — Vorgangsgruppen im Legacy-Log (docs/ai/b2-sync-integritaet-audit.md §8.5, §15). Rein additiv:
+/// `sync_changelog` bekommt group_id/group_seq/group_size (Bestand NULL = Einzelgruppe, nichts nachgetragen), und
+/// `sync_group_staging` hält Teile einer noch unvollständigen Gruppe dauerhaft (überlebt Neustarts), bis alle da
+/// sind; dann wandert die ganze Gruppe in EINER Transaktion in den Log. Staging wird nie automatisch gelöscht.
+pub const V0022_LEGACY_CHANGE_GROUPS: Migration = Migration {
+    version: 22,
+    name: "legacy_change_groups",
+    up_sql: V0022_SQL,
+    reference_sql: V0022_REFERENCE_SQL,
+};
+const V0022_REFERENCE_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS sync_group_staging (
+    tenant_id   TEXT NOT NULL,
+    branch_id   TEXT NOT NULL,
+    group_id    TEXT NOT NULL,
+    group_seq   INTEGER NOT NULL,
+    group_size  INTEGER NOT NULL,
+    change_id   TEXT NOT NULL,
+    table_name  TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    data        TEXT NOT NULL,
+    user_id     TEXT,
+    created_at  TEXT NOT NULL,
+    staged_at   TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, change_id),
+    UNIQUE (tenant_id, group_id, group_seq)
+);
+"#;
+const V0022_SQL: &str = r#"
+ALTER TABLE sync_changelog ADD COLUMN group_id TEXT;
+ALTER TABLE sync_changelog ADD COLUMN group_seq INTEGER;
+ALTER TABLE sync_changelog ADD COLUMN group_size INTEGER;
+CREATE INDEX IF NOT EXISTS idx_sync_changelog_group ON sync_changelog (tenant_id, group_id, group_seq) WHERE group_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS sync_group_staging (
+    tenant_id   TEXT NOT NULL,
+    branch_id   TEXT NOT NULL,
+    group_id    TEXT NOT NULL,
+    group_seq   INTEGER NOT NULL,
+    group_size  INTEGER NOT NULL,
+    change_id   TEXT NOT NULL,
+    table_name  TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    data        TEXT NOT NULL,
+    user_id     TEXT,
+    created_at  TEXT NOT NULL,
+    staged_at   TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, change_id),
+    UNIQUE (tenant_id, group_id, group_seq)
+);
+"#;
 
 /// B2-I1 — die dauerhafte Kennung einer Änderung im Legacy-Log. Die Spalte `operation_id` (v0011, bisher unbefüllt)
 /// trägt die Zufalls-UUID, die der Primary beim Mitschreiben vergibt; dieser Index macht sie je Mandant eindeutig.
@@ -1531,7 +1585,7 @@ mod tests {
     fn migration_applies_and_creates_the_two_new_tables() {
         let conn = base_db();
         let report = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
-        assert_eq!(report.applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+        assert_eq!(report.applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
         assert!(report.already_current.is_empty());
         // MOBILE-04B2A3 — the canonical runtime-scope binding SSOT (v0014).
         assert!(table_exists(&conn, "mobile_runtime_scope"));
@@ -1567,7 +1621,7 @@ mod tests {
             let rest = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
             assert_eq!(
                 rest.applied,
-                ((stop_at as i64 + 1)..=21).collect::<Vec<_>>(),
+                ((stop_at as i64 + 1)..=22).collect::<Vec<_>>(),
                 "a DB at v000{stop_at} must apply exactly the missing versions"
             );
             assert_eq!(rest.already_current, (1..=stop_at as i64).collect::<Vec<_>>());
@@ -1580,7 +1634,7 @@ mod tests {
     #[test]
     fn migration_versions_are_unique_and_ascending() {
         let versions: Vec<i64> = EMBEDDED_MIGRATIONS.iter().map(|m| m.version).collect();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
         let mut sorted = versions.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -1890,7 +1944,7 @@ mod tests {
         run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         let second = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         assert!(second.applied.is_empty(), "second run must apply nothing");
-        assert_eq!(second.already_current, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+        assert_eq!(second.already_current, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
         // and a third, to be sure the ALTERs are not retried
         let third = run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         assert!(third.applied.is_empty());
@@ -1955,9 +2009,10 @@ mod tests {
         let before = columns(&conn, "sync_changelog");
         run_migrations(&conn, EMBEDDED_MIGRATIONS).unwrap();
         let after = columns(&conn, "sync_changelog");
-        assert_eq!(after.len(), before.len() + 3);
+        // B2-G2 (v0022) — drei weitere additive, nullbare Spalten für Vorgangsgruppen, ebenfalls hinten angefügt.
+        assert_eq!(after.len(), before.len() + 6);
         assert_eq!(&after[..before.len()], &before[..], "existing columns keep position");
-        assert_eq!(&after[before.len()..], &["record_revision", "operation_id", "protocol_version"]);
+        assert_eq!(&after[before.len()..], &["record_revision", "operation_id", "protocol_version", "group_id", "group_seq", "group_size"]);
     }
 
     // ── 6. Nothing is auto-populated ─────────────────────────────────────────

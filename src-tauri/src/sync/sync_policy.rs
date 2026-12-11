@@ -119,6 +119,9 @@ pub const INTERNAL_TABLES: &[&str] = &[
     // M6-B3A §7 — the quarantine for withheld poisoned changelog rows. Transport bookkeeping;
     // never itself synced (kept identical in apply-change.ts INTERNAL_TABLES).
     "sync_change_quarantine",
+    // B2-G2 §v0022 — Teile unvollständiger Vorgangsgruppen; Transport-Buchhaltung, nie selbst synchronisiert
+    // (kept identical in apply-change.ts INTERNAL_TABLES).
+    "sync_group_staging",
     "canonical_records",
     "operations",
     // M6-B3B1 §14 — the server-authoritative CAS tables (v0010). Server-only; a client must never be
@@ -526,6 +529,8 @@ mod tests {
             ("mobile_runtime_scope_audit", InternalForbidden),
             // v0009 quarantine bookkeeping.
             ("sync_change_quarantine", InternalForbidden),
+            // v0022 staging of incomplete change groups (B2-G2).
+            ("sync_group_staging", InternalForbidden),
             // v0002–v0008 control plane.
             ("primary_host_config", ControlPlaneForbidden),
             ("server_credentials", ControlPlaneForbidden),

@@ -16,7 +16,7 @@
 import { priceEditVerdict, touchesPriceColumns } from '../products/price-eligibility.ts';
 import { v4 as newChangeId } from 'uuid';
 import { assertSkuChangeFree } from '../products/sku-unique.ts';
-import { enterTransaction, leaveNestedTransaction, resetTransactionContext, isTransactionActive } from '../db/transaction-context.ts';
+import { enterTransaction, leaveNestedTransaction, resetTransactionContext, isTransactionActive, nextSyncGroupSlot } from '../db/transaction-context.ts';
 import { isTransactionUnhealthy } from '../db/transaction-health.ts';
 import { assertOwnerKind, type MediaSecurityClass } from './media-owner.ts';
 import { changelogPayload } from '../sync/changelog-payload.ts';
@@ -1497,11 +1497,12 @@ export class MediaDbCoordinator {
       // Echo the full row (sync replicates the whole record, like trackChange) — minus the columns a
       // changelog entry never carries (SYNC-SLIM: the AI vector), exactly as trackChange does.
       const full = firstRow(this.db, `SELECT * FROM products WHERE id = $id`, { $id: ctx.entityId }) ?? {};
+      const g = nextSyncGroupSlot(newChangeId);   // B2-G1 — dieselbe Gruppe wie die übrigen Einträge der Transaktion
       this.db.run(
         // B2-I1 — dieselbe dauerhafte Änderungskennung wie trackChange, in derselben Zeile und Transaktion.
-        `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id)
-         VALUES ('products', ?, ?, 'update', ?, 0, ?, ?)`,
-        [ctx.entityId, ctx.branchId, JSON.stringify(changelogPayload('products', full)), now, newChangeId()] as unknown[],
+        `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id, group_id, group_seq, group_size)
+         VALUES ('products', ?, ?, 'update', ?, 0, ?, ?, ?, ?, ?)`,
+        [ctx.entityId, ctx.branchId, JSON.stringify(changelogPayload('products', full)), now, newChangeId(), g.groupId, g.seq, g.size] as unknown[],
       );
     }
     // Deterministic audit id per batch → a save-loss retry never doubles it.
@@ -1530,10 +1531,11 @@ export class MediaDbCoordinator {
       this.db.run(`UPDATE invoice_lines SET product_snapshot = ? WHERE id = ? AND product_snapshot IS NULL`, [snapshot, lineId] as unknown[]);
       if (withSync) {
         const full = firstRow(this.db, `SELECT * FROM invoice_lines WHERE id = $id`, { $id: lineId }) ?? {};
+        const g = nextSyncGroupSlot(newChangeId);   // B2-G1
         this.db.run(
-          `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id)
-           VALUES ('invoice_lines', ?, ?, 'update', ?, 0, ?, ?)`,
-          [lineId, branchId, JSON.stringify(full), now, newChangeId()] as unknown[],
+          `INSERT INTO sync_changelog (table_name, record_id, branch_id, action, data, synced, created_at, change_id, group_id, group_seq, group_size)
+           VALUES ('invoice_lines', ?, ?, 'update', ?, 0, ?, ?, ?, ?, ?)`,
+          [lineId, branchId, JSON.stringify(full), now, newChangeId(), g.groupId, g.seq, g.size] as unknown[],
         );
       }
     }
