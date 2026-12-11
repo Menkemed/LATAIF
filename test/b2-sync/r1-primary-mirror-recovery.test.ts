@@ -309,16 +309,16 @@ const vat = (id: string, q: number): void => db.run(
 {
   await frisch(); reset();
   vat('vf-alt-1', 1); vat('vf-alt-2', 2);                      // Bestand von vor der Spiegelung (ohne Trigger)
-  db.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tp-alt', 'branch-main', 2026, 2, 77, 'bank', ?, ?)`, [NOW, NOW]);
+  vat('vf-alt-3', 3);
   db.run('DELETE FROM sync_mirror_baseline');                  // Stand vor dem Update: noch nie eingereiht
   mitTriggern();
   await sync.pushChanges(); await bisLeer();
-  const alt = zeilen("record_id IN ('vf-alt-1','vf-alt-2','tp-alt')");
+  const alt = zeilen("record_id IN ('vf-alt-1','vf-alt-2','vf-alt-3')");
   ok(alt.length === 3 && alt.every((x) => x.group_size === 1 && !!x.change_id) && n(db, 'SELECT COUNT(*) FROM sync_mirror_baseline') === MIRRORED.length,
     `R5 Bestand einmal als Schnappschuss (neue Kennungen, Einzelgruppen), Marke je Tabelle (${alt.length})`);
   db.run('DELETE FROM sync_mirror_baseline WHERE 0');
   await sync.pushChanges(); await sync.pushChanges();
-  ok(zeilen("record_id IN ('vf-alt-1','vf-alt-2','tp-alt')").length === 3, 'R5 zweiter/dritter Lauf: nichts doppelt eingereiht');
+  ok(zeilen("record_id IN ('vf-alt-1','vf-alt-2','vf-alt-3')").length === 3, 'R5 zweiter/dritter Lauf: nichts doppelt eingereiht');
 }
 
 // ══ R6 Wiederherstellung NUR aus dem Server: Additional Costs, VAT-Sperre, Korrekturen, Geldbelege, Hauptbuch ═════════
@@ -329,9 +329,10 @@ const vat = (id: string, q: number): void => db.run(
   const a = await ic.changeItemCostsOnPrimary({ actionId: 'r6-ic-1-xxxxxxxx', action: 'add', productIds: ['p1'], category: 'SHIPPING', description: 'DHL', amount: 45.5, entryDate: '2026-12-09', supplierId: 'sup-1' } as never, () => {});
   const b = await ic.changeItemCostsOnPrimary({ actionId: 'r6-ic-2-xxxxxxxx', action: 'note', productIds: ['p1'], category: 'POLISHING', description: 'Politur ohne Kosten', entryDate: '2026-12-09' } as never, () => {});
   posting.beginLedgerTransaction(); vat('vf-r6', 3); posting.commitLedgerTransaction();
-  db.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tp-r6', 'branch-main', 2026, 3, 12, 'bank', ?, ?)`, [NOW, NOW]);
+  db.run(`INSERT INTO tax_payments (id, branch_id, year, quarter, amount, source, paid_at, created_at) VALUES ('tp-r6', 'branch-main', 2026, 3, 12, 'bank', ?, ?)`, [NOW, NOW]);   // R6D: nicht gespiegelt
   await bisLeer();
-  ok(!!a && !!b && n(db, 'SELECT COUNT(*) FROM item_cost_entries') === 2 && outbox() === 0 && marken() === 0, 'R6 Primary: Zusatzkost + Arbeit ohne Kosten, VAT-Sperre, Steuerzahlung — alles gesendet');
+  ok(!!a && !!b && n(db, 'SELECT COUNT(*) FROM item_cost_entries') === 2 && outbox() === 0 && marken() === 0, 'R6 Primary: Zusatzkost + Arbeit ohne Kosten, VAT-Sperre — alles gesendet');
+  ok(!(server.log as GRow[]).some((x) => x.table_name === 'tax_payments') && marken() === 0, 'R6 tax_payments bleibt nach Entscheidung R6D draußen (keine Markierung, kein Log-Eintrag)');
   const vorher: Record<string, string> = {};
   for (const t of [...MIRRORED, 'expenses', 'ledger_entries', 'purchases', 'purchase_lines', 'stock_lots']) vorher[t] = tabelle(t);
   const ledgerVorher = n(db, 'SELECT COUNT(*) FROM ledger_entries');

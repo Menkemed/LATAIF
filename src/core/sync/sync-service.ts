@@ -616,8 +616,8 @@ async function pullChanges(): Promise<number> {
         // beides, und es kann keinen dauerhaften Stand geben, hinter dem keine Daten stehen.
         // `writeCursor` geht nie rueckwaerts — ein kleineres Fenster senkt den Stand nicht.
         commit: () => {
+          dropSyncMirrorAfter(db, mirrorMark);   // RECOVERY — Markierungen aus diesem Anwenden verwerfen
           if (durable) writeCursor(db, durable.fingerprint, Number(last_sync_id), new Date().toISOString());
-          dropSyncMirrorAfter(db, mirrorMark);
           db.run('COMMIT');
         },
         rollback: () => { db.run('ROLLBACK'); insertedProductIds.length = 0; ownSuperseded = 0; },

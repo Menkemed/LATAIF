@@ -303,8 +303,7 @@ mod tests {
         assert!(is_business_table("invoices"));
         assert!(validate_business_table("products").is_ok());
         // canonical but not synced (server base tables / non-sync tables) → not allowed
-        // RECOVERY (§15.3): tax_payments is mirrored now (allow-listed); product_models stays primary-only.
-        for unknown in ["tenants", "branches", "categories", "settings", "product_models", "some_future_table"] {
+        for unknown in ["tenants", "branches", "categories", "settings", "tax_payments", "some_future_table"] {
             assert!(!is_business_table(unknown), "{unknown} must not be allow-listed");
             assert_eq!(validate_business_table(unknown), Err(ERR_TABLE_NOT_ALLOWED));
         }

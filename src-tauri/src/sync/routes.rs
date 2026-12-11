@@ -3158,8 +3158,8 @@ mod legacy_push_tests {
         // ACTIVE → REVERSED), never deleted (57 → 59 insert, 41 → 43 update).
         // CUSTOMER ACCOUNT B1: party_offsets (invoice ↔ loan offset) is inserted and set REVERSED, never deleted
         // (59 → 60 insert, 43 → 44 update).
-        // RECOVERY (§15.3): 11 mirrored primary-only tables (11 insert, 9 update, no delete) → 71/53/39.
-        assert_eq!((ins, upd, del), (71, 53, 39),"insert/update/delete table counts (O1: some tables have all 3; O4: e.g. purchase_inbox has no delete)");
+        // RECOVERY (§15.3): 10 mirrored primary-only tables (10 insert, 8 update, no delete) → 70/52/39.
+        assert_eq!((ins, upd, del), (70, 52, 39),"insert/update/delete table counts (O1: some tables have all 3; O4: e.g. purchase_inbox has no delete)");
     }
 
     // O6 — a mixed batch with one disallowed operation writes NOTHING (all-or-nothing).

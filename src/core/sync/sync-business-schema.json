@@ -2032,28 +2032,6 @@
       "required_fields": [],
       "immutable_fields": []
     },
-    "tax_payments": {
-      "allowed_operations": [
-        "insert",
-        "update"
-      ],
-      "record_id_field": "id",
-      "allowed_fields": [
-        "amount",
-        "branch_id",
-        "created_at",
-        "created_by",
-        "id",
-        "note",
-        "paid_at",
-        "quarter",
-        "reference",
-        "source",
-        "year"
-      ],
-      "required_fields": [],
-      "immutable_fields": []
-    },
     "vat_filings": {
       "allowed_operations": [
         "insert"

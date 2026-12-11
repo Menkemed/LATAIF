@@ -75,8 +75,8 @@ ok(b2de48.size === 72, `b2de48 (database.ts ∪ migration.ts CREATE TABLE) = 72 
 // B1 OPENING ACCOUNTING — opening_account_items reist zum Spiegel → 57.
 // CUSTOM-ORDER K2/K3a — order_deposit_applications, gold_payable_settlements reisen zum Spiegel → 59.
 // CUSTOMER ACCOUNT B1 — party_offsets reist zum Spiegel → 60.
-// RECOVERY (§15.3) — 11 Primary-only-Tabellen reisen jetzt mit → 71.
-ok(sync50.size === 71, `sync50 (allowlist) = 71 (got ${sync50.size})`);
+// RECOVERY (§15.3) — 10 Primary-only-Tabellen reisen jetzt mit → 70.
+ok(sync50.size === 70, `sync50 (allowlist) = 70 (got ${sync50.size})`);
 
 // ── sync50 − b2de48 : in the allowlist, NOT scanned by B2DE4 (all live in schema.sql) ──
 const syncOnly = diff(sync50, b2de48);
@@ -99,7 +99,7 @@ const EXPECT_B2DE_ONLY = [
   // with their production record) — 14 → 12 here, intersection 35 → 37.
   'audit_log', 'authoritative_revisions', 'b1_applied_envelopes', 'b1_op_meta', 'b1_operations',
   'document_sequences', 'ledger_sequence', 'mobile_upload_receipts',
-  'scrap_trade_lines', 'scrap_trade_payments', 'scrap_trades',
+  'scrap_trade_lines', 'scrap_trade_payments', 'scrap_trades', 'tax_payments',
   // VAT-PERIOD-LOCK: `vat_filings` — primary-only "VAT filed" record, like tax_payments.
   // PARTNER-ITEMS: joint-purchase shares and partner item money — primary-only like vat_filings; PC2 reads there.
   // BULK METAL V1: the BM lot-number counter — primary-only like document_sequences.
@@ -114,13 +114,13 @@ const EXPECT_B2DE_ONLY = [
   // item_partner_movements; PC2 reads them via store.agents.get.
   'agent_transfer_collection',
   // ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026): primary-only wie cost_corrections; PC2 liest über item_costs.product.get.
-  // RECOVERY (§15.3, 11.12.2026): 11 bisher Primary-only-Geschäftstabellen (vat_filings, item_participations,
+  // RECOVERY (§15.3, 11.12.2026): 10 bisher Primary-only-Geschäftstabellen (vat_filings, item_participations,
   // item_partner_movements, purchase_edits, cost_corrections, supplier_credit_refunds, customer_credit_refunds,
-  // customer_credit_offsets, agent_share_movements, item_cost_entries, tax_payments) reisen jetzt über primary-mirror.ts in den Server-Log (Wiederaufbau nur aus dem Server).
+  // customer_credit_offsets, agent_share_movements, item_cost_entries) reisen jetzt über primary-mirror.ts in den Server-Log (Wiederaufbau nur aus dem Server).
   // Lokal neu: die Markierungen der Spiegelung und die Bestandsmarke — nie synchronisiert.
   'sync_mirror_dirty', 'sync_mirror_baseline',
 ].sort();
-ok(JSON.stringify(b2deOnly) === JSON.stringify(EXPECT_B2DE_ONLY), `b2de48 − sync50 is the 16 non-synced local/control tables (got ${JSON.stringify(b2deOnly)})`);
+ok(JSON.stringify(b2deOnly) === JSON.stringify(EXPECT_B2DE_ONLY), `b2de48 − sync50 is the 17 non-synced local/control tables (got ${JSON.stringify(b2deOnly)})`);
 for (const t of b2deOnly) {
   ok(b2de48.has(t) && !sync50.has(t), `${t}: declared in ${source(t)}, control-plane/local — scanned for identifier grammar but intentionally not synced`);
 }
@@ -133,9 +133,9 @@ const inter = [...sync50].filter((t) => b2de48.has(t));
 // B1 OPENING ACCOUNTING: opening_account_items is declared in database.ts and synced → 42.
 // CUSTOM-ORDER K2/K3a: both new tables are declared in database.ts and synced → 44.
 // CUSTOMER ACCOUNT B1: party_offsets is declared in database.ts and synced → 45.
-// RECOVERY (§15.3): +11 → 56.
-ok(inter.length === 56, `sync50 ∩ b2de48 = 56 (got ${inter.length})`);
-ok(inter.length + syncOnly.length === 71, 'intersection + sync-only accounts for all 71 sync tables');
+// RECOVERY (§15.3): +10 → 55.
+ok(inter.length === 55, `sync50 ∩ b2de48 = 55 (got ${inter.length})`);
+ok(inter.length + syncOnly.length === 70, 'intersection + sync-only accounts for all 70 sync tables');
 ok(inter.length + b2deOnly.length === 72, 'intersection + b2de-only accounts for all 72 B2DE4 tables (RECOVERY: + sync_mirror_dirty, sync_mirror_baseline)');
 
 // ── B2DE4 is a documented grammar subset, not the sync schema ──

@@ -55,7 +55,7 @@ const MIRROR_SRC = readFileSync(join(repo, 'src/core/sync/primary-mirror.ts'), '
 const MIRRORED = [...MIRROR_SRC.matchAll(/syncMirror\('([a-z_]+)',\s*\[([^\]]*)\]\)/g)]
   .map((m) => ({ t: m[1], ops: [...m[2].matchAll(/'(insert|update|delete)'/g)].map((x) => x[1]) }));
 for (const m of MIRRORED) synced.add(m.t);
-check(MIRRORED.length === 11, `recovery mirror lists 11 primary-only tables (${MIRRORED.length})`);
+check(MIRRORED.length === 10, `recovery mirror lists 10 primary-only tables (${MIRRORED.length})`);
 check(synced.size >= 40, `found a plausible synced-table set (${synced.size})`);
 check(setEq(manifestTables, synced),
   `manifest tables == actually-synced tables. only-in-manifest=[${[...manifestTables].filter(t => !synced.has(t))}] ` +
@@ -251,8 +251,8 @@ for (const t of manifestTables) {
 // CUSTOM-ORDER K2/K3a — +2 Tabellen mit insert/update: order_deposit_applications (Anrechnung einer Anzahlung) und
 // gold_payable_settlements (BHD-Begleichung einer Order-Goldschuld) → 59/43/39.
 // CUSTOMER ACCOUNT B1 — party_offsets (Verrechnung Rechnung ↔ Darlehen): insert und update (REVERSED), nie delete → 60/44/39.
-// RECOVERY (§15.3) — 11 gespiegelte Primary-only-Tabellen: 11 insert, 9 update, kein delete → 71/53/39.
-check(iC === 71 && uC === 53 && dC === 39, `operation counts insert=${iC} update=${uC} delete=${dC} (expected 71/53/39 — incl. the 11 recovery-mirrored primary-only tables, incl. the party offsets (B1), the order deposit applications and gold payable settlements (K2/K3a), the purchase line removal, incl. the purchase payment void, incl. the mobile purchase_inbox insert, the R7A production child rows, the PRE-G5 gold usage history, the bulk lot movements, the invoice_lines update of the invoice edit, the agent settlement payment delete, the stock adjustment insert/update and the opening position insert/update)`);
+// RECOVERY (§15.3) — 10 gespiegelte Primary-only-Tabellen: 10 insert, 8 update, kein delete → 70/52/39.
+check(iC === 70 && uC === 52 && dC === 39, `operation counts insert=${iC} update=${uC} delete=${dC} (expected 70/52/39 — incl. the 10 recovery-mirrored primary-only tables, incl. the party offsets (B1), the order deposit applications and gold payable settlements (K2/K3a), the purchase line removal, incl. the purchase payment void, incl. the mobile purchase_inbox insert, the R7A production child rows, the PRE-G5 gold usage history, the bulk lot movements, the invoice_lines update of the invoice edit, the agent settlement payment delete, the stock adjustment insert/update and the opening position insert/update)`);
 
 // ── 5. Rust/TS semantic parity: the SAME shared fixture the Rust test runs. Both sides must map
 //    each vector to the same verdict → transitively, Rust and TS agree byte-for-byte. ──

@@ -15,6 +15,7 @@
 // Nicht gespiegelt: rein technische lokale Tabellen (Zähler, Empfangsquittungen, Wartung) — Liste unten ist abschließend.
 // Nicht gespiegelt (Grenze): product_models und agent_transfer_collection — ihr Schlüssel ist nicht `id` (product_id /
 // transfer_id), der Sync-Vertrag kennt nur `id`. Sie bleiben in der vollständigen Sicherung (lataif.db) gesichert.
+// Nicht gespiegelt (Entscheidung R6D „Sync nicht erforderlich“): tax_payments — nur Sicherung.
 // Nicht gespiegelt (Grenze): der Altgold-Handel (scrap_trades, scrap_trade_lines, scrap_trade_payments) — Kopf und Zeilen tragen
 // Bildspalten (images_purchase/images_sale), die nach der Medienregel nicht über den Legacy-Abgleich reisen; nur Sicherung.
 
@@ -34,8 +35,6 @@ export const SYNC_MIRRORED_TABLES = [
   syncMirror('customer_credit_offsets', ['insert', 'update']),
   syncMirror('agent_share_movements', ['insert', 'update']),
   syncMirror('item_cost_entries', ['insert', 'update']),
-  // Geldbeleg, ebenfalls nur am Primary: Steuerzahlungen an die Behörde.
-  syncMirror('tax_payments', ['insert', 'update']),
 ] as const;
 
 const OLD_OR_NEW: Record<string, string> = { insert: 'NEW', update: 'NEW', delete: 'OLD' };
