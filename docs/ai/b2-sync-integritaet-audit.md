@@ -1267,3 +1267,77 @@ Grenzen (offen, unverändert): Alt-Bildwerte in den Altgold-Spalten, die nicht i
 vollständigen Sicherung; ein älterer Empfänger (PC2 0.8.101/0.8.133) kennt die 6 Tabellen nicht und stellt ihre Einträge in
 Quarantäne (PC2 muss vor dem Wiedereinschalten auf diese Version); Neuaufbau nur über Cursor 0; die 8 bestätigten Altfehler.
 
+## 16. v0.8.134 Release-Vorbereitung (12.12.2026, lokal, nicht gepusht/getaggt/veröffentlicht/installiert)
+
+**Inhalt:** §14 Additional Costs & Item History (inkl. E1 eigene Reparaturen ab Stichtag als Aufwand), §15.1 F-132-1
+Changelog-Fehlersicherheit, §15.2/§15.5 G1/G2 und Gruppenprüfsumme, §15.3/§15.7 Recovery (Vertrag 76 Tabellen, 16
+Primary-only gespiegelt), §15.6, Performance C1–C3 (`docs/ai/performance-c1-c3.md`).
+
+**Stand:** Branch `feature/item-costs` über origin/main 6366ddf3. Version-Commit d48b02c7, Release Notes
+`RELEASE_NOTES_v0.8.134.md`. Die Vorgängerversion ist unverändert v0.8.133 (Production und Public Latest).
+
+### 16.1 Migrationsprobe 0.8.133 → 0.8.134 (`test/e2e/release-0134-migration.e2e.mjs`, 17/0)
+
+**Aufbau:**
+- Kopie der Sicherung `2026-12-10_nach-v0.8.133` im isolierten E2E-Profil: lataif.db, Server-DB, media.
+- Nicht kopiert: der Datenort-Zeiger und der KI-Schlüssel.
+- Zwei Starts.
+
+**Ergebnisse:**
+- **Schema:** item_cost_entries, die Gruppen-Spalten, Staging und die Spiegel-Tabellen sind angelegt, Server-Migration 22 ist angewandt.
+- **Recovery-Schnappschuss:**
+  - einmal eingereiht: 16 Tabellen, 86 Zeilen;
+  - jede Zeile steht genau einmal im Server-Log;
+  - keine Bildspalten im Log;
+  - der zweite Start reiht nichts erneut ein (+0).
+- **Integrität:** beide Datenbanken ok, keine Fremdschlüssel-Verletzung.
+- **Hauptbuch:** 1.812 Zeilen, Soll = Haben = 580.014,057, inhaltsgleich.
+- **Geschäftstabellen:** alle 105 inhaltsgleich, bis auf unverändertes Startverhalten aus 0.8.133:
+  - `products.days_in_stock` (Lagertage-Automatik);
+  - eine Zeile `categories.updated_at`;
+  - die Anmeldung der Probe.
+- **Medien:** 2.054 Dateien byte-gleich, Medien-Tabellen inhaltsgleich.
+- **C1:** 500 Aufträge je Start, nicht erledigte Aufträge unverändert.
+
+### 16.2 Build (Staging `E:\software\lataif\release-staging\v0.8.134`)
+
+| Artefakt | Wert |
+|---|---|
+| Setup | 18.114.061 B, SHA-256 0e500276… |
+| .sig | 04f1257a… |
+| latest.json (ohne BOM) | a0c97c8f… |
+| lataif.exe | f401ee4e…, Version 0.8.134 |
+
+- **Signatur:** gültig (6C3EE2144C0C6F91), die Gegenprobe mit einem veränderten Byte wird abgelehnt.
+- **Frontend:** dist ist ein Neubau aus HEAD, alle 308/308 Dateien sind im Programm eingebettet.
+- **Programm:** keine E2E-Werkzeuge enthalten.
+
+### 16.3 Tests (wiederverwendet, nicht wiederholt)
+
+E2E 12.12.:
+
+| Harness | Ergebnis |
+|---|---|
+| ai-opt-ui | 84/0 |
+| list-back-state | 30/0 |
+| collections-model-gallery | 45/0 |
+| item-costs | 14/0 |
+| correct-vat | 15/0 |
+| mobile-multi-image | 47/0 |
+| mobile-item-edit | 78/0 |
+| b2-group-sync | 25/0 |
+
+Dazu kommen die Node- und Cargo-Gates aus §15.5–§15.7 und C1–C3.
+
+### 16.4 Bekannte Altfehler und Einschränkungen (unverändert offen)
+
+- **Altfehler:**
+  - 4 vorbestehende Node-Testfehler (sql.js in applyEditBatch, `performance-c1-c3.md`);
+  - die Altfehler aus §13.3 (F-132-2/3, stock-lot-ui).
+- **Grenzen aus §15.7:**
+  - Alt-Bildwerte im Altgold-Handel;
+  - Neuaufbau nur über Cursor 0.
+- **PC2:** muss vor dem Wiedereinschalten auf 0.8.134. Ältere PC2 stellen die neuen Tabellen in Quarantäne und kennen die neuen Fernbefehle nicht.
+- **Befund:** Die Log-Kennungen des Servers springen bei Gruppen-Staging. Das sind Lücken in der Nummerierung, kein Doppel.
+
+Nächster Schritt nur auf Owner-Ansage: main FF, Tag v0.8.134, Veröffentlichung, Installation (Sicherung vorher).
