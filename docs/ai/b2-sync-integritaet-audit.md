@@ -1333,7 +1333,7 @@ Dazu kommen die Node- und Cargo-Gates aus §15.5–§15.7 und C1–C3.
 
 - **Altfehler:**
   - 4 vorbestehende Node-Testfehler (sql.js in applyEditBatch, `performance-c1-c3.md`);
-  - die Altfehler aus §13.3 (F-132-2/3, stock-lot-ui).
+  - aus §13.3: F-132-2 (Test-PC2-Speicherreste unter dem echten LOCALAPPDATA) und F-132-3 (`test/e2e/stock-lot-ui.e2e.mjs` veraltet seit 23.09./28.09.: 4 Prüfungen scheitern am nativen `window.confirm`, 55 grün).
 - **Grenzen aus §15.7:**
   - Alt-Bildwerte im Altgold-Handel;
   - Neuaufbau nur über Cursor 0.
