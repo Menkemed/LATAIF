@@ -70,6 +70,143 @@ export function stage1Candidates(items: readonly ScanItem[], threshold = STAGE1_
   return out;
 }
 
+// ── PERFORMANCE C2 — Stufe 1 inkrementell ──────────────────────────────────
+// Ergebnis IDENTISCH zu `stage1Candidates` (gleiche Paare, gleiche Kosinuswerte, gleiche Reihenfolge), aber nur die
+// Paare mit mindestens einem neuen/geänderten Artikel werden neu gerechnet. Je Artikel ein Fingerabdruck aus allem,
+// was Stufe 1 liest (Kategorie, Modellgruppe, Seriennummer, Vektor bitgenau); ein Paar aus zwei unveränderten
+// Artikeln hat dasselbe Urteil wie beim letzten Lauf. Gelöschte Artikel fallen mit ihren Paaren weg.
+// Voller Scan (sicherer Rückfall) bei: keinem/beschädigtem Stand, anderer Version oder Schwelle, mehr als der Hälfte
+// geänderter Artikel, oder auf Wunsch (`full`). Der Stand liegt kompakt in IndexedDB des Programms (übersteht
+// Neustarts, nur dieser Rechner); ohne IndexedDB läuft jeder Scan voll — wie bisher.
+export const STAGE1_CACHE_VERSION = 's1v1';
+/** Mehr Kandidatenpaare werden nicht gemerkt (Speichergrenze); der nächste Scan läuft dann voll. */
+export const STAGE1_CACHE_MAX_PAIRS = 5_000_000;
+
+export interface Stage1State { v: string; th: number; ids: string[]; fp: string[]; pa: Uint32Array; pb: Uint32Array; pc: Float64Array }
+export interface Stage1Store { load(): Promise<unknown>; save(s: Stage1State | null): Promise<boolean> }
+export interface Stage1Stats { mode: 'full' | 'incremental'; reason?: string; items: number; changed: number; removed: number; comparisons: number; stored?: boolean }
+
+/** Fingerabdruck eines Artikels für Stufe 1 (bitgenau über den Vektor, zwei unabhängige 32-Bit-Hashes). */
+export function stage1Fingerprint(it: ScanItem): string {
+  const v = it.embedding ?? [];
+  const f = new Float64Array(v.length);
+  for (let i = 0; i < v.length; i++) f[i] = v[i];
+  const u = new Uint32Array(f.buffer);
+  let h1 = 0x811c9dc5, h2 = 0x9747b28c;
+  for (let i = 0; i < u.length; i++) {
+    h1 = Math.imul(h1 ^ u[i], 0x01000193) >>> 0;
+    h2 = Math.imul((h2 ^ u[i]) + 0x9e3779b9, 0x85ebca6b) >>> 0; h2 = (h2 ^ (h2 >>> 13)) >>> 0;
+  }
+  return `${it.categoryId ?? ''}\u0001${it.modelId ?? ''}\u0001${normSerial(it.serial)}\u0001${v.length}\u0001${h1.toString(36)}.${h2.toString(36)}`;
+}
+
+/** Ein geladener Stand ist nur brauchbar, wenn er in sich stimmig ist — sonst wie „kein Stand". */
+export function validStage1State(x: unknown): Stage1State | null {
+  const s = x as Stage1State | null;
+  if (!s || typeof s !== 'object' || typeof s.v !== 'string' || typeof s.th !== 'number') return null;
+  if (!Array.isArray(s.ids) || !Array.isArray(s.fp) || s.ids.length !== s.fp.length) return null;
+  if (!(s.pa instanceof Uint32Array) || !(s.pb instanceof Uint32Array) || !(s.pc instanceof Float64Array)) return null;
+  if (s.pa.length !== s.pb.length || s.pa.length !== s.pc.length) return null;
+  for (let k = 0; k < s.pa.length; k++) if (s.pa[k] >= s.ids.length || s.pb[k] >= s.ids.length) return null;
+  return s;
+}
+
+/** Rein rechnend (testbar): Ergebnis + neuer Stand. */
+export function stage1Incremental(
+  items: readonly ScanItem[], prevRaw: unknown, opts: { threshold?: number; full?: boolean } = {},
+): { pairs: CandidatePair[]; state: Stage1State | null; stats: Stage1Stats } {
+  const th = opts.threshold ?? STAGE1_THRESHOLD;
+  const fps = items.map(stage1Fingerprint);
+  const idx = new Map<string, number>(); items.forEach((it, i) => idx.set(it.id, i));
+  const prev = opts.full ? null : validStage1State(prevRaw);
+  let reason: string | undefined = opts.full ? 'requested' : undefined;
+  if (!reason && !prev) reason = 'no_state';
+  if (!reason && prev && (prev.v !== STAGE1_CACHE_VERSION || prev.th !== th)) reason = 'version';
+  if (!reason && idx.size !== items.length) reason = 'duplicate_ids';
+  const changed: number[] = [];
+  let removed = 0;
+  if (!reason && prev) {
+    const old = new Map<string, string>(); prev.ids.forEach((id, k) => old.set(id, prev.fp[k]));
+    items.forEach((it, i) => { if (old.get(it.id) !== fps[i]) changed.push(i); });
+    for (const id of prev.ids) if (!idx.has(id)) removed++;
+    if (changed.length * 2 > items.length) reason = 'many_changed';
+  }
+  let pairs: CandidatePair[];
+  let comparisons = 0;
+  if (reason) {
+    pairs = stage1Candidates(items, th);
+    comparisons = (items.length * (items.length - 1)) / 2;
+  } else {
+    const isChanged = new Uint8Array(items.length); for (const i of changed) isChanged[i] = 1;
+    const ser = items.map((p) => normSerial(p.serial));
+    const map = prev!.ids.map((id) => idx.get(id) ?? -1);
+    const out: Array<{ i: number; j: number; cos: number }> = [];
+    for (let k = 0; k < prev!.pa.length; k++) {
+      const ia = map[prev!.pa[k]], ib = map[prev!.pb[k]];
+      if (ia < 0 || ib < 0 || isChanged[ia] || isChanged[ib]) continue;
+      out.push(ia < ib ? { i: ia, j: ib, cos: prev!.pc[k] } : { i: ib, j: ia, cos: prev!.pc[k] });
+    }
+    for (const c of changed) {
+      for (let k = 0; k < items.length; k++) {
+        if (k === c || (isChanged[k] && k < c)) continue;   // Paare zweier geänderter Artikel nur einmal
+        const i = Math.min(c, k), j = Math.max(c, k);
+        const a = items[i], b = items[j];
+        comparisons++;
+        if (a.categoryId !== b.categoryId) continue;
+        if (a.modelId && a.modelId === b.modelId) continue;
+        if (ser[i] && ser[j] && ser[i] !== ser[j]) continue;
+        const cos = cosineSimilarity(a.embedding, b.embedding);
+        if (cos >= th) out.push({ i, j, cos });
+      }
+    }
+    out.sort((x, y) => (y.cos - x.cos) || (x.i - y.i) || (x.j - y.j));
+    pairs = out.map((o) => ({ a: items[o.i].id, b: items[o.j].id, cosine: o.cos }));
+  }
+  let state: Stage1State | null = null;
+  if (idx.size === items.length && pairs.length <= STAGE1_CACHE_MAX_PAIRS) {
+    const pa = new Uint32Array(pairs.length), pb = new Uint32Array(pairs.length), pc = new Float64Array(pairs.length);
+    pairs.forEach((p, k) => { pa[k] = idx.get(p.a)!; pb[k] = idx.get(p.b)!; pc[k] = p.cosine; });
+    state = { v: STAGE1_CACHE_VERSION, th, ids: items.map((it) => it.id), fp: fps, pa, pb, pc };
+  }
+  return { pairs, state, stats: { mode: reason ? 'full' : 'incremental', reason, items: items.length, changed: reason ? items.length : changed.length, removed, comparisons } };
+}
+
+/** Mit Speicher: Stand laden, rechnen, neuen Stand sichern. Ein Speicherfehler kostet nur den nächsten Vorteil. */
+export async function stage1CandidatesIncremental(
+  items: readonly ScanItem[], store: Stage1Store | null, opts: { threshold?: number; full?: boolean } = {},
+): Promise<{ pairs: CandidatePair[]; stats: Stage1Stats }> {
+  let prev: unknown = null;
+  if (store && !opts.full) { try { prev = await store.load(); } catch { prev = null; } }
+  const r = stage1Incremental(items, prev, opts);
+  let stored = false;
+  if (store) { try { stored = await store.save(r.state); } catch { stored = false; } }
+  return { pairs: r.pairs, stats: { ...r.stats, stored } };
+}
+
+/** Der Speicher des Programms (IndexedDB, nur dieser Rechner). Ohne IndexedDB: null (jeder Scan voll, wie bisher). */
+export function browserStage1Store(): Stage1Store | null {
+  const idb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+  if (!idb) return null;
+  const open = (): Promise<IDBDatabase> => new Promise((res, rej) => {
+    const q = idb.open('lataif-duplicate-scan', 1);
+    q.onupgradeneeded = () => { if (!q.result.objectStoreNames.contains('stage1')) q.result.createObjectStore('stage1'); };
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  });
+  const tx = async <T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => {
+    const db = await open();
+    try {
+      return await new Promise<T>((res, rej) => {
+        const t = db.transaction('stage1', mode); const q = f(t.objectStore('stage1'));
+        t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+      });
+    } finally { db.close(); }
+  };
+  return {
+    load: () => tx('readonly', (s) => s.get('state')),
+    save: async (st) => { await tx<unknown>('readwrite', (s) => (st ? s.put(st, 'state') : s.delete('state')) as IDBRequest<unknown>); return st !== null; },
+  };
+}
+
 // ── Paar-Cache ─────────────────────────────────────────────────────────────
 export interface PairVerdict { isMatch: boolean; confidence: 'high' | 'medium' | 'low'; reason: string }
 interface Entry { m: 0 | 1; c: 'h' | 'm' | 'l'; r?: string; u: number }

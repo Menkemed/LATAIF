@@ -32,7 +32,7 @@ import { createPreDestructiveBackup } from '@/core/settings/pre-destructive-back
 import { trackDelete } from '@/core/sync/track';
 import { beginLedgerTransaction, commitLedgerTransaction, rollbackLedgerTransaction } from '@/core/ledger/posting';
 import { pairwiseVisualMatch, isAiConfigured } from '@/core/ai/ai-service';
-import { stage1Candidates, runStage2, DuplicatePairCache, type ConfirmedPair } from '@/core/ai/duplicate-scan';
+import { stage1CandidatesIncremental, browserStage1Store, runStage2, DuplicatePairCache, type ConfirmedPair } from '@/core/ai/duplicate-scan';
 import { embedPhoto } from '@/core/ai/photo-ai';
 import { AiUsagePanel } from '@/components/ai/AiUsagePanel';
 import { useAuthStore } from '@/stores/authStore';
@@ -2477,7 +2477,11 @@ function DuplicatesTab() {
         serial: String((p.attributes as Record<string, unknown> | undefined)?.serial_number ?? ''),
         embedding: p.imageEmbedding!,
       }));
-      const candidatePairs = stage1Candidates(scanItems);
+      // PERFORMANCE C2 — Stufe 1 inkrementell (nur neue/geänderte Artikel neu vergleichen; Ergebnis identisch zum vollen
+      // Scan, der als Rückfall bleibt: kein/alter Stand, andere Schwelle, mehr als die Hälfte geändert).
+      const s1 = await stage1CandidatesIncremental(scanItems, browserStage1Store());
+      const candidatePairs = s1.pairs;
+      console.info('[duplicate-scan] stage 1', s1.stats);
 
       if (candidatePairs.length === 0) {
         setGroups([]);
