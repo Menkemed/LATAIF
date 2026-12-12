@@ -21,6 +21,8 @@ import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 // AI-OPT Phase 2 — der Bestand liegt gemischt vor: gerade Nummern als Float16-BLOB, ungerade als JSON-Text.
 import { encodeEmbedding, isF16Blob, decodeEmbedding } from '../../src/core/ai/embedding-codec.ts';
+// PERFORMANCE C1 — Belegaufträge der Wartung, die die Bereinigung nie löschen darf.
+import { protectedIngestRequestIds } from '../../src/core/media/ingest-job-retention.ts';
 
 const IDENT = 'com.lataif.app.e2e';
 const CLIENT_IDENT = 'com.lataif.app.e2e.client';
@@ -400,6 +402,29 @@ try {
   primary.close(); primary = null;
   await closeTestWindow(onboardingPid, APP); await waitTestImageGone('lataif.exe');
   seed();
+  // ── PERFORMANCE C1: vor dem Start 620 alte erledigte Foto-Aufträge + geschützte Fälle in die Test-Datenbank ──
+  const C1_ALT = '2026-09-01T08:00:00.000Z', C1_JUNG = new Date(Date.now() - 5 * 86400000).toISOString();
+  const C1_SCHUTZ = protectedIngestRequestIds()[0];
+  const MEDIEN = ['media_objects', 'media_blobs', 'media_links', 'media_variants', 'media_blob_generations'];
+  const medienStand = () => S(MEDIEN.map((t) => [t, dbQ(BIZ_DB, `SELECT COUNT(*) AS n FROM ${t}`)[0]?.n]));
+  const c1 = (where) => dbQ(BIZ_DB, `SELECT COUNT(*) AS n FROM media_ingest_jobs WHERE ${where}`)[0]?.n ?? -1;
+  let c1Medien0 = '';
+  {
+    const db = new DatabaseSync(BIZ_DB);
+    try {
+      const branch = (db.prepare('SELECT id FROM branches LIMIT 1').get() || {}).id || 'branch-main';
+      const job = (id, req, state, completed, entity) => db.prepare(`INSERT INTO media_ingest_jobs (tenant_id, job_id, ingest_request_id, branch_id,
+          requested_entity_type, requested_entity_id, requested_role, state, result_json, created_at, completed_at, updated_at)
+          VALUES ('c1-tenant', ?, ?, ?, 'product', ?, 'stock_image', ?, '{"c1":1}', ?, ?, ?)`).run(id, req, branch, entity, state, C1_ALT, completed, C1_ALT);
+      db.exec('BEGIN');
+      for (let i = 0; i < 620; i++) job(`job-c1alt-${i}`, `c1alt-${i}`, 'ready', C1_ALT, `c1-p${i}`);
+      job('job-c1-schutz', C1_SCHUTZ, 'ready', C1_ALT, 'c1-schutz');
+      job('job-c1-fehl', 'c1-fehl', 'failed', C1_ALT, 'c1-fehl');
+      job('job-c1-jung', 'c1-jung', 'ready', C1_JUNG, 'c1-jung');
+      db.exec('COMMIT');
+    } finally { db.close(); }
+    c1Medien0 = medienStand();
+  }
   execFileSync(SEED, ['seed-primary', SERVER_DB], { env: { ...process.env, E2E_OWNER_PW: OWNER_PW }, encoding: 'utf8' });
 
   primary = await attach(APP_CDP, APP, appEnv());
@@ -417,6 +442,15 @@ try {
     const end = Date.now() + 60000; let oben = false;
     while (Date.now() < end) { try { if ((await fetch(`http://127.0.0.1:${PORT}/api/health`)).ok) { oben = true; break; } } catch { /* noch nicht */ } await sleep(500); }
     ok(oben, 'SETUP der Primary antwortet auf dem Netz');
+  }
+  {
+    // C1 — erster Start: genau EIN Stapel (500) der 620 alten erledigten Aufträge weg; Geschütztes, Fehler, Junges bleibt; Medien unverändert.
+    const weg = await warteAuf(() => { spuelen(primary).catch(() => null); return c1("job_id LIKE 'job-c1alt-%'") <= 120; }, 30000);
+    await sleep(2500); await spuelen(primary).catch(() => null);
+    const rest = c1("job_id LIKE 'job-c1alt-%'");
+    ok(weg && rest === 120, `C1-E1 erster Start: genau 500 alte erledigte Foto-Aufträge bereinigt, 120 für den nächsten Start (${rest})`);
+    ok(c1("job_id IN ('job-c1-schutz','job-c1-fehl','job-c1-jung')") === 3, 'C1-E2 Wartungs-Beleg, fehlgeschlagener und junger Auftrag bleiben');
+    ok(medienStand() === c1Medien0, `C1-E3 keine Foto-/Mediendaten gelöscht (${medienStand()})`);
   }
   client = await attach(CLIENT_CDP, CLIENT_APP, clientEnv());
   await waitInvoke(client);
@@ -493,15 +527,19 @@ try {
     if (!(await warteBis(primary, knopf, 30000))) return { r: 'KEIN-KNOPF' };
     if (await primary.ev(`return !!(${knopf}).disabled;`)) return { r: 'KNOPF-GESPERRT' };
     const vor = (await KI()).length;
+    // PERFORMANCE C2 — die Kennzahlen der Stufe 1 (voll/inkrementell, geändert, Vergleiche) aus dem App-Protokoll.
+    await primary.ev("window.__s1 = []; const o = console.info.bind(console); console.info = (...a) => { try { if (a[0] === '[duplicate-scan] stage 1') window.__s1.push(a[1]); } catch { /* */ } o(...a); }; return 1;");
     const r = await mausAuf(primary, `return ${knopf};`, 'Scan');
     const fertig = await warteBis(primary, `![...document.querySelectorAll('button')].some((b) => /Scanning|Pre-Filter|AI Vision Check/.test(b.textContent || ''))`, 60000);
     await sleep(800);
     const text = await primary.ev(`return document.body.innerText;`);
     const neu = (await KI()).slice(vor);
-    return { r, fertig, text, neu };
+    const s1 = await primary.ev('return JSON.stringify((window.__s1 || []).slice(-1)[0] || null);').then((x) => JSON.parse(x || 'null')).catch(() => null);
+    return { r, fertig, text, neu, s1 };
   };
   {
     const s = await scanne();
+    MESSWERTE.push({ c2Erster: s.s1 });
     const msg = (s.text || '').match(/Stage-1 fand \d+ Kandidaten[^\n]*|API-Key fehlt — Stage 2[^\n]*|Keine Produkte mit AI-Embedding[^\n]*|Keine aehnlichen Produkte[^\n]*/)?.[0] || s.r;
     MESSWERTE.push({ scanOhneSchluessel: msg });
     console.log('      Scan ohne Schlüssel: ' + msg);
@@ -605,6 +643,8 @@ try {
     ok(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM products')[0]?.n === vorArtikel, 'D3 keine automatische Löschung oder Zusammenführung');
     const s2 = await scanne();
     ok(s2.r === 'OK' && (s2.neu || []).filter((x) => x.art === 'paarvergleich').length === 0 && /Serpenti Alpha/.test(s2.text || ''), 'D4 Wiederholungs-Scan: wieder kein KI-Aufruf, gleiche Gruppe');
+    ok(s.s1?.mode === 'incremental' && s.s1.changed >= 3, `C2-E1 Scan nach Neuanlagen (Z, Alpha, Beta): Stufe 1 inkrementell, nur Neue verglichen (${S(s.s1)})`);
+    ok(s2.s1?.mode === 'incremental' && s2.s1.changed === 0 && s2.s1.comparisons === 0, `C2-E2 Wiederholungs-Scan ohne Änderung: 0 Vergleiche, gleiche Gruppe (${S(s2.s1)})`);
     const cacheRoh = await primary.ev("return localStorage.getItem('lataif.duplicatePairCache') || '';");
     ok(!/Serpenti|ai-/.test(cacheRoh), `D5 Paar-Cache ohne Artikel-ID/Namen (${cacheRoh.length} Zeichen)`);
   }
@@ -697,6 +737,7 @@ try {
     const s1 = await scanne();
     ok(s1.r === 'OK' && paarvergleiche(s1) === 1 && /AI checks: 1 new/.test(s1.text || '') && /Serpenti Gamma/.test(s1.text || ''),
       `P3-E2 erster Scan: genau EIN simulierter Fotovergleich (Gamma/Delta), Ergebnis angezeigt (${paarvergleiche(s1)}; ${(s1.text || '').match(/AI checks:[^\n]*/)?.[0]})`);
+    ok(s1.s1?.mode === 'incremental' && s1.s1.changed === 2, `C2-E3 nach Galerie-Bearbeitung (G1) und Neuladen nur die 2 neuen Artikel verglichen (${S(s1.s1)})`);
     const roh = await primary.ev("return localStorage.getItem('lataif.duplicatePairCache') || '';");
     const cache = (() => { try { return JSON.parse(roh); } catch { return null; } })();
     ok(cache && Object.keys(cache.e || {}).length === 1 && !/Serpenti|Gamma|Delta/.test(roh) && !roh.includes(String(G)), `P3-E3 Cache gespeichert: 1 Bildurteil, ohne Artikel-ID/Namen (${roh.length} Zeichen)`);
@@ -834,6 +875,32 @@ try {
     const s3 = await scanne();
     ok(!!altPid && s3.r === 'OK' && paarvergleiche(s3) === 0 && /AI checks: 0 new, 2 reused/.test(s3.text || '') && /Serpenti Gamma/.test(s3.text || ''),
       `P3-E5 nach App-Neustart: Urteil aus dem gespeicherten Cache, kein KI-Aufruf (${(s3.text || '').match(/AI checks:[^\n]*/)?.[0]})`);
+    ok(s3.s1?.mode === 'incremental' && s3.s1.changed === 0 && s3.s1.comparisons === 0, `C2-E4 nach App-Neustart: Stufe-1-Stand übernommen, 0 Vergleiche (${S(s3.s1)})`);
+    await spuelen(primary).catch(() => null);
+    const rest = c1("job_id LIKE 'job-c1alt-%'");
+    ok(rest === 0 && c1("job_id IN ('job-c1-schutz','job-c1-fehl','job-c1-jung')") === 3, `C1-E4 nach weiteren Starts: alle alten erledigten bereinigt, Geschütztes bleibt (${rest})`);
+    // C2 — Bearbeitung eines relevanten Merkmals (Kategorie) mit echter Maus: nur dieser Artikel neu, Gruppe verschwindet / kommt zurück.
+    const kategorie = async (id, name) => {
+      const t = [];
+      await gehFrisch(primary, '/collection/' + id + '?edit=1');
+      t.push((await warteBis(primary, q('[data-save-product]'), 30000)) ? 'OK' : 'KEINE-MASKE');
+      t.push(await mausAuf(primary, chipIn('#field-categoryId', name), 'Kategorie')); await sleep(600);
+      // Ein Kategoriewechsel leert die Merkmale (gewollt) — Pflichtfelder neu wählen, wie ein Mitarbeiter.
+      t.push(await mausAuf(primary, chipIn('#field-attr_item_type', 'Bracelet'), 'Item type')); await sleep(300);
+      t.push(await mausAuf(primary, chipIn('#field-attr_karat', '18K Rose'), 'Karat')); await sleep(300);
+      t.push(await maus(primary, '[data-save-product]'));
+      const neuKat = name === 'Original Gold Jewelry' ? 'cat-original-gold-jewelry' : CAT;
+      t.push((await warteAuf(() => { spuelen(primary).catch(() => null); return dbQ(BIZ_DB, 'SELECT category_id AS c FROM products WHERE id = ?', [id])[0]?.c === neuKat; }, 30000)) ? 'OK' : 'NICHT-GESPEICHERT');
+      return alleOk(t);
+    };
+    const k1 = await kategorie(Dl, 'Original Gold Jewelry');
+    const s4 = await scanne();
+    ok(k1 === 'OK' && s4.s1?.mode === 'incremental' && s4.s1.changed === 1 && !/Serpenti Gamma/.test(s4.text || ''),
+      `C2-E5 Delta in andere Kategorie bearbeitet: nur 1 Artikel neu verglichen, Gruppe Gamma/Delta entfällt (${k1}; ${S(s4.s1)})`);
+    const k2 = await kategorie(Dl, 'Branded Gold Jewelry');
+    const s5 = await scanne();
+    ok(k2 === 'OK' && s5.s1?.mode === 'incremental' && s5.s1.changed === 1 && /Serpenti Gamma/.test(s5.text || '') && paarvergleiche(s5) === 0,
+      `C2-E6 zurück bearbeitet: Gruppe wieder da, Urteil aus dem Cache, kein KI-Aufruf (${k2}; ${S(s5.s1)})`);
   }
 
   // ── P1: Datenordner-Sperre an der ECHTEN App (Datenordner = ${APP_DATA_DIR}) ──
