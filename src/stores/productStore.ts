@@ -358,7 +358,12 @@ export async function triggerStartupMediaRecovery(): Promise<void> {
 }
 
 /** PERFORMANCE C1 — siehe core/media/ingest-job-retention.ts. Gibt die Zahl gelöschter Aufträge zurück. */
+// Die Start-Wartung läuft je Programmstart mehrfach (Datenbank geöffnet, Anmeldung): bereinigt wird nur beim ersten
+// Mal — höchstens EIN Stapel (500) je Start.
+let ingestPruneStarted = false;
 export async function pruneIngestJobsOnStartup(now: Date = new Date()): Promise<number> {
+  if (ingestPruneStarted) return 0;
+  ingestPruneStarted = true;
   try {
     const { isClientMode } = await import('@/core/bridge/client-mode');
     if (isClientMode()) return 0;
