@@ -21,6 +21,7 @@ import { getRecentCorrectionsAsPrompt, useProductStore } from '@/stores/productS
 import { cosineSimilarity, isAiConfigured, pairwiseVisualMatch, type AiCategoryId } from '@/core/ai/ai-service';
 import { embedPhoto } from '@/core/ai/photo-ai';
 import { encodeEmbedding } from '@/core/ai/embedding-codec';
+import { loadProductEmbeddings } from '@/core/ai/product-embeddings';
 import { identifyProductFromResolvedInput } from '@/core/ai/identify-adapter';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { trackUpdate } from '@/core/sync/track';
@@ -239,10 +240,12 @@ export function SyncDuplicateGuard() {
       // ── Schritt 1: Embeddings sequentiell berechnen ─────────────────────
       if (isAiConfigured()) {
         const state0 = useProductStore.getState();
+        // PERFORMANCE C3 — „hat schon einen Vektor“ frisch aus der Datenbank (die Liste trägt ihn nicht mehr).
+        const schonDa = loadProductEmbeddings(undefined, ids);
         for (const id of ids) {
           const incoming = state0.products.find(p => p.id === id);
           if (!incoming) continue;
-          if (incoming.imageEmbedding && incoming.imageEmbedding.length > 0) continue;
+          if (schonDa.has(id)) continue;
           if (!incoming.images || incoming.images.length === 0) continue;
           try {
             const { description, embedding } = await embedPhoto(incoming.images[0], { productId: incoming.id });
@@ -270,6 +273,8 @@ export function SyncDuplicateGuard() {
       //          sehen im Text-Embedding aehnlich aus, sind aber verschiedene Modelle).
       // Ohne API-Key: Fallback auf strictere Cosine-Schwelle 0.92.
       const stateAfterEmb = useProductStore.getState();
+      const vektoren = loadProductEmbeddings();   // PERFORMANCE C3 — einmal für alle Vergleiche dieses Imports
+      const vektorVon = (p: Product): number[] | undefined => vektoren.get(p.id);
       const reviews: PendingReview[] = [];
       const duplicateFoundIds = new Set<string>();
       const STAGE1_THRESHOLD = 0.75;
@@ -278,17 +283,19 @@ export function SyncDuplicateGuard() {
       for (const id of ids) {
         const incoming = stateAfterEmb.products.find(p => p.id === id);
         if (!incoming) continue;
-        if (!incoming.imageEmbedding || incoming.imageEmbedding.length === 0) continue;
+        const incomingVektor = vektorVon(incoming);
+        if (!incomingVektor || incomingVektor.length === 0) continue;
         if (!incoming.images || incoming.images.length === 0) continue;
 
         // Stage 1: Cosine-Pre-Filter
         const candidates: Array<{ product: Product; cosine: number }> = [];
         for (const p of stateAfterEmb.products) {
           if (p.id === id) continue;
-          if (!p.imageEmbedding || p.imageEmbedding.length === 0) continue;
+          const pv = vektorVon(p);
+          if (!pv || pv.length === 0) continue;
           if (p.categoryId !== incoming.categoryId) continue;
           if (!p.images || p.images.length === 0) continue;
-          const cos = cosineSimilarity(incoming.imageEmbedding, p.imageEmbedding);
+          const cos = cosineSimilarity(incomingVektor, pv);
           if (cos >= STAGE1_THRESHOLD) candidates.push({ product: p, cosine: cos });
         }
         candidates.sort((a, b) => b.cosine - a.cosine);

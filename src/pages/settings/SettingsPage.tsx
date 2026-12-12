@@ -25,6 +25,7 @@ import { AccountingOpeningDatePanel } from '@/components/finance/AccountingOpeni
 import type { Product } from '@/core/models/types';
 import { getDatabase, saveDatabase, resetDatabase, flushDatabase } from '@/core/db/database';
 import { query, currentBranchId } from '@/core/db/helpers';
+import { loadProductEmbeddings } from '@/core/ai/product-embeddings';
 import { useProductStore, productEmbeddingMissing, claimEmbeddingCompute, releaseEmbeddingCompute, persistProductEmbedding, loadPrimaryPhotoDataUrl, productIdsWithStorePhoto } from '@/stores/productStore';
 import { runEmbeddingBackfill, NO_PHOTO } from '@/core/ai/embedding-backfill';
 import { runSafePurge, countPurge, PURGE_PLANS, runGuardedReset, isFactoryResetBlocked, FACTORY_RESET_BLOCKED_MESSAGE, type PurgeDb } from '@/core/settings/safe-purge';
@@ -2424,10 +2425,12 @@ function DuplicatesTab() {
   }, [products]);
   const embeddingStatus = useMemo(() => {
     let withEmb = 0, withImgNoEmb = 0, noImg = 0;
+    // PERFORMANCE C3 — Vektoren nicht mehr in der Liste: frisch aus der Datenbank (nur wenn diese Seite rechnet).
+    const emb = loadProductEmbeddings();
     for (const p of products) {
       // AI-OPT 2 — ein Embedding zählt immer (das Foto liegt meist im Bildspeicher, `images` ist dort leer).
       // „Backfill“ betrifft nur Altbilder; Artikel mit Bildspeicher-Foto rechnet der Start-Abgleich nach.
-      if (p.imageEmbedding && p.imageEmbedding.length > 0) { withEmb++; continue; }
+      if (emb.has(p.id)) { withEmb++; continue; }
       if ((p.images && p.images.length > 0) || casFotoIds.has(p.id)) withImgNoEmb++;
       else noImg++;
     }
@@ -2457,7 +2460,9 @@ function DuplicatesTab() {
       // ── Stage 1: lokaler Embedding-Pre-Filter ────────────────────────────
       // AI-OPT 2 — die Fotos liegen im Bildspeicher (`products.images` ist dort leer): jeder Artikel mit Embedding
       // zählt; das Foto für den KI-Vergleich kommt unten aus dem Bildspeicher (Altbild als Rückfall).
-      const withEmbedding = products.filter(p => p.imageEmbedding && p.imageEmbedding.length > 0);
+      // PERFORMANCE C3 — die Vektoren frisch aus der Datenbank (die Liste trägt sie nicht mehr).
+      const vektoren = loadProductEmbeddings();
+      const withEmbedding = products.filter(p => vektoren.has(p.id));
       if (withEmbedding.length < 2) {
         setActionMsg({
           text: withEmbedding.length === 0
@@ -2475,7 +2480,7 @@ function DuplicatesTab() {
       const scanItems = withEmbedding.map((p) => ({
         id: p.id, categoryId: p.categoryId, modelId: productModels[p.id] || undefined,
         serial: String((p.attributes as Record<string, unknown> | undefined)?.serial_number ?? ''),
-        embedding: p.imageEmbedding!,
+        embedding: vektoren.get(p.id)!,
       }));
       // PERFORMANCE C2 — Stufe 1 inkrementell (nur neue/geänderte Artikel neu vergleichen; Ergebnis identisch zum vollen
       // Scan, der als Rückfall bleibt: kein/alter Stand, andere Schwelle, mehr als die Hälfte geändert).
@@ -2613,7 +2618,8 @@ function DuplicatesTab() {
       return;
     }
     // v0.8.116 — Altbild ODER Hauptfoto im Bildspeicher, und KEIN gültiges Embedding (fehlend, leer, unlesbar). Gültige bleiben unberührt.
-    const todo = products.filter(p => ((p.images && p.images.length > 0) || casFotoIds.has(p.id)) && (!p.imageEmbedding || p.imageEmbedding.length === 0));
+    const mitVektor = loadProductEmbeddings();
+    const todo = products.filter(p => ((p.images && p.images.length > 0) || casFotoIds.has(p.id)) && !mitVektor.has(p.id));
     if (todo.length === 0) {
       setActionMsg({ text: 'Nichts zu tun — alle Produkte mit Foto haben bereits ein Embedding.', ok: true });
       return;

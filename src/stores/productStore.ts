@@ -3,6 +3,7 @@ import { v4 as uuid } from 'uuid';
 import type { Product, Category, StockStatus } from '@/core/models/types';
 import { getDatabase, saveDatabase } from '@/core/db/database';
 import { query, currentBranchId, currentUserId } from '@/core/db/helpers';
+import { loadProductEmbeddings } from '@/core/ai/product-embeddings';
 import { assertProductVatLabelUnchanged, productVatLabelRefusal, VAT_PERIOD_FILED } from '@/core/tax/vat-period-lock';
 import { getStockAggregates, computeStockValuation, isOwnStockAsset , type LotAggregate } from '@/core/lots/lot-queries';
 // BULK METAL V1 — Systemartikel: nie in Listen/Auswahlen, nie über die normalen Pfade bearbeitbar.
@@ -765,9 +766,18 @@ export function getRecentCorrectionsAsPrompt(brand?: string, categoryId?: string
  * Genau deshalb koennen der Primary und ein zweiter Rechner dieselbe Funktion benutzen, ohne dass
  * das Lesen des einen den Bildschirm des anderen anfasst.
  */
+/** PERFORMANCE C3 — die Spalten der Artikelliste: alle außer den reinen KI-Suchdaten (Vektor, Beschreibung). */
+export const PRODUCT_LIST_SKIPPED_COLUMNS = ['image_embedding', 'image_description'] as const;
+export function productListColumns(): string {
+  const cols = query('PRAGMA table_info(products)').map((c) => String(c.name)).filter((c) => !(PRODUCT_LIST_SKIPPED_COLUMNS as readonly string[]).includes(c));
+  return cols.length ? cols.map((c) => `"${c}"`).join(', ') : '*';
+}
+
 export function loadProductsFor(ctx: BusinessReadContext): { products: Product[]; productModels: Record<string, string> } {
   // BULK METAL V1 — die Bulk-Systemartikel gehören nicht in Collection, Auswahlen, Dubletten, Import oder KI.
-  const rows = query("SELECT * FROM products WHERE branch_id = ? AND id NOT LIKE 'bulk-%' ORDER BY updated_at DESC", [ctx.branchId]);
+  // PERFORMANCE C3 — ohne KI-Vektor und KI-Beschreibung (die Liste liest beide nie; Primary UND PC2 sparen sie).
+  // Wer den Vektor braucht: core/ai/product-embeddings.ts. Einzelansichten lesen weiter die ganze Zeile.
+  const rows = query(`SELECT ${productListColumns()} FROM products WHERE branch_id = ? AND id NOT LIKE 'bulk-%' ORDER BY updated_at DESC`, [ctx.branchId]);
   // ARTIKELVARIANTEN — die Modell-Zuordnungen kommen mit (ein alter PC2 ignoriert den zusätzlichen Schlüssel).
   return { products: rows.map(rowToProduct), productModels: loadProductModelsFor(ctx.branchId) };
 }
@@ -855,7 +865,9 @@ let embeddingBackfillRunning = false;
 function backfillEmbeddings(products: Product[]): void {
   if (embeddingBackfillRunning) return;
   if (!isAiConfigured()) return;
-  const todo = products.filter(p => p.images.length > 0 && (!p.imageEmbedding || p.imageEmbedding.length === 0));
+  // PERFORMANCE C3 — die Liste trägt keinen Vektor mehr: „hat einen gültigen Vektor“ frisch aus der Datenbank.
+  const mitVektor = loadProductEmbeddings(undefined, products.filter(p => p.images.length > 0).map(p => p.id));
+  const todo = products.filter(p => p.images.length > 0 && !mitVektor.has(p.id));
   if (todo.length === 0) return;
   embeddingBackfillRunning = true;
   let i = 0;
@@ -1947,6 +1959,12 @@ export const useProductStore = create<ProductStore>((set, get) => ({
 
     const results: Array<{ product: Product; score: number; reasons: string[]; matchClass: 'STRONG' | 'POSSIBLE'; hard: boolean }> = [];
 
+    // PERFORMANCE C3 — die Liste trägt keine Vektoren mehr: nur wenn der Kandidat ein Foto-Vektor mitbringt, einmal frisch laden.
+    const candEmb = (candidate as { imageEmbedding?: number[] }).imageEmbedding;
+    // Datenbank nicht lesbar → wie früher nur, was der Artikel im Speicher trägt (die Prüfung selbst fällt nie aus).
+    let vektoren: Map<string, number[]> | null = null;
+    if (candEmb && candEmb.length > 0) { try { vektoren = loadProductEmbeddings(); } catch { vektoren = null; } }
+
     for (const p of get().products) {
       if (p.id === excludeProductId) continue;
       let score = 0;
@@ -2024,8 +2042,8 @@ export const useProductStore = create<ProductStore>((set, get) => ({
       // AI-Embedding: primaeres Bild-Signal. Robust gegen Winkel/Licht/Crop.
       // pHash wurde explizit entfernt (User-Spec 2026-05-18) — die alte
       // Hamming-Distance-Heuristik produzierte zu viele Falschalarme.
-      const cEmb = (candidate as { imageEmbedding?: number[] }).imageEmbedding;
-      const pEmb = p.imageEmbedding;
+      const cEmb = candEmb;
+      const pEmb = vektoren?.get(p.id) ?? p.imageEmbedding;
       if (!zweiStuecke && cEmb && cEmb.length > 0 && pEmb && pEmb.length > 0) {
         const sim = cosineSimilarity(cEmb, pEmb);
         if (forCreate) {

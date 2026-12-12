@@ -16,6 +16,7 @@ import {
 } from '@/core/ai/photo-search';
 import { runRemotePhotoSearch, remotePhotoSearchMessage, type RemoteStage } from '@/core/ai/photo-search-remote';
 import { primaryOnlyLocked } from '@/core/data/primary-only';
+import { loadProductEmbeddings } from '@/core/ai/product-embeddings';
 
 const STUFE: Record<PhotoSearchStage | RemoteStage, string> = {
   sending: 'Sending the photo to the main computer…',
@@ -76,7 +77,8 @@ export function PhotoSearchModal({ open, onClose, products, categories }: {
         if (!frei) throw new Error('PHOTO_SEARCH_BUSY');
         r = await runPhotoSearch(foto, {
           signal: ac.signal, onStage: setStufe,
-          items: () => products.map((p) => ({ id: p.id, embedding: p.imageEmbedding ?? null, stockStatus: p.stockStatus })),
+          // PERFORMANCE C3 — die Vektoren frisch aus der Datenbank (die Liste trägt sie nicht mehr).
+          items: () => { const v = loadProductEmbeddings(); return products.map((p) => ({ id: p.id, embedding: v.get(p.id) ?? null, stockStatus: p.stockStatus })); },
         });
       }
       if (!ac.signal.aborted) setErgebnis(r);

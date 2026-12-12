@@ -69,6 +69,7 @@ const { SKU_SEQUENCES_DDL } = await import('../../src/core/products/sku-sequence
 const posting = await import('../../src/core/ledger/posting.ts');
 // AI-OPT Phase 2 — gespeichert wird Float16 (BLOB); verglichen wird der gespeicherte Vektor.
 const CODEC = await import('../../src/core/ai/embedding-codec.ts');
+const { loadProductEmbeddings } = await import('../../src/core/ai/product-embeddings.ts');
 const alsF16 = (v: number[]) => JSON.stringify(CODEC.decodeEmbedding(CODEC.encodeEmbedding(v)));
 const gespeicherterVektor = (raw: string) => JSON.stringify(CODEC.decodeEmbedding(raw.startsWith('F16:') ? new Uint8Array(Buffer.from(raw.slice(4), 'base64')) : raw));
 const { A1_UPGRADE_SQL } = await import('../../src/core/db/a1-upgrade.ts');
@@ -242,9 +243,11 @@ const embAVorher = embOf(db, 'pA'), embBVorher = embOf(db, 'pB');
 // ── S4 — Bestand und Bildsuche ──────────────────────────────────────────────────────────────
 {
   reload();
+  // PERFORMANCE C3 — die Liste trägt den Vektor nicht mehr; die Bildsuche lädt ihn bei Bedarf (loadProductEmbeddings).
   const a = useProductStore.getState().products.find((p) => p.id === 'pA');
-  ok(embOf(db, 'pA') === embAVorher && a?.imageEmbedding?.length === 1536 && JSON.stringify(a.imageEmbedding) === JSON.stringify(V1),
-    'S4 Embedding im Artikel byte-gleich, im Store als 1536er-Vektor geladen (Bildsuche liest ihn lokal)');
+  const aV = loadProductEmbeddings('branch-main', ['pA']).get('pA');
+  ok(embOf(db, 'pA') === embAVorher && !!a && a.imageEmbedding === undefined && aV?.length === 1536 && JSON.stringify(aV) === JSON.stringify(V1),
+    'S4 Embedding im Artikel byte-gleich, bei Bedarf als 1536er-Vektor geladen (Bildsuche liest ihn lokal)');
 }
 
 // ── S5 — Audit: Kurznachweis statt Vektor ───────────────────────────────────────────────────
@@ -295,7 +298,7 @@ const embAVorher = embOf(db, 'pA'), embBVorher = embOf(db, 'pB');
   ok(gespeichert.startsWith('F16:') && gespeicherterVektor(gespeichert) === alsF16(vektor(101)) && s(db, "SELECT image_description FROM products WHERE id = 'pL1'") === 'desc 1',
     'S6 …Embedding und Beschreibung dauerhaft im Artikel');
   reload();
-  ok(useProductStore.getState().products.find((p) => p.id === 'pL1')?.imageEmbedding?.length === 1536, 'S6 …nach dem Neuladen im Store (Bildsuche)');
+  ok(!!useProductStore.getState().products.find((p) => p.id === 'pL1') && loadProductEmbeddings('branch-main', ['pL1']).get('pL1')?.length === 1536, 'S6 …nach dem Neuladen bei Bedarf geladen (Bildsuche)');
   const e = letzter(db, 'pL1')!;
   ok(!('image_embedding' in e.obj) && e.obj.image_description === 'desc 1', 'S6 …Changelog-Eintrag ohne Vektor');
   const au = s(db, "SELECT new_value FROM audit_log WHERE entity_id = 'pL1' AND field_name = 'imageEmbedding'");
