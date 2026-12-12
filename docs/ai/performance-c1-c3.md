@@ -67,7 +67,7 @@ Nur die Kopie wurde verändert; die Produktionsdatenbank wurde nicht angefasst.
 
 Test: `test/perf/c2-incremental-dup-scan.test.ts`, 24/0. Er prüft Gleichheit bei: neu, mehrere neu, Vektor, Kategorie, Modell, Seriennummer, gelöscht, umsortiert, Neustart, beschädigt, Version, Schwelle und mehr als die Hälfte geändert.
 
-## C3 — Schlanke Artikelliste (Commit siehe git log, „perf(products): C3“)
+## C3 — Schlanke Artikelliste (Commit 60018c9a)
 
 **Vertrag:**
 
@@ -100,3 +100,25 @@ Test: `test/perf/c3-product-list-lean.test.ts`, 21/0.
 - Die C1-Bereinigung verkleinert die Datei erst nach „Verdichten“ (VACUUM). Ohne Verdichten werden nur Seiten frei.
 - Der Duplikat-Scan scheiterte bisher nicht an Stufe 1, sondern skalierte quadratisch (5.000 Artikel: 3,8 s). Inkrementell bleibt er linear je neuem Artikel.
 - `image_description` (0,28 MB) wurde von keiner Oberfläche gelesen, lag aber mit in der Liste.
+
+## Abschlussprüfung (12.12.2026, isolierte E2E-Builds Primary + PC2)
+
+| Harness | Ergebnis | prüft |
+|---|---|---|
+| ai-opt-ui (erweitert um C1-E1..E4, C2-E1..E6) | 84/0 | C1 am Start, C2 bei Neuanlage, Bearbeitung und Neustart, Fotosuche Primary und PC2, Artikeldetails, Textsuche |
+| list-back-state | 30/0 | Liste: Suche, Filter, Sortierung, Zurück (Primary und PC2) |
+| collections-model-gallery | 45/0 | Galerie, Mini-Bilder, Vorschaubilder (Primary und PC2) |
+| item-costs | 14/0 | Additional Costs und Item History (Primary und PC2) |
+| correct-vat | 15/0 | Correct VAT (Primary und PC2) |
+| mobile-multi-image | 47/0 | Mobile-Fotoupload |
+| mobile-item-edit | 78/0 | Mobile-Artikelbearbeitung |
+| b2-group-sync | 25/0 | Sync- und Recovery-Smoke (echter Primary ↔ Server) |
+
+**Neuer Befund, behoben:**
+- Die Start-Wartung läuft je Programmstart zweimal: beim Öffnen der Datenbank und nochmals bei der Anmeldung.
+- Dadurch bereinigte C1 beim ersten Start 2×500 statt höchstens 500 Aufträge. Das zeigte die E2E-Prüfung mit 620 Aufträgen.
+- Seit der Korrektur läuft die Bereinigung nur beim ersten Aufruf je Programmstart. E2E: 500 beim ersten Start, der Rest beim nächsten.
+
+**Vorbestehende Fehler (präzisiert):**
+- Genau **4** Tests scheitern, und zwar identisch auch ohne C3: superseded-edit-plans, text-only-edit, edit-activation, frozen-retry. Ursache ist ein sql.js-Fehler in applyEditBatch.
+- Der früher als fünfter genannte Test datenordner-sperre ist grün (55/0). Der Filter hatte nur seine deutsche Ergebniszeile nicht erkannt.
