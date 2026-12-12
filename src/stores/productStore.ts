@@ -345,12 +345,29 @@ export async function triggerStartupMediaRecovery(): Promise<void> {
   } catch (e) {
     console.warn('[media] startup recovery trigger failed', e);
   }
+  // PERFORMANCE C1 — erledigte Foto-Aufträge nach dem Aufbewahrungsvertrag aufräumen (nur Primary, nach dem Wiederanlauf,
+  // höchstens ein Stapel je Start). Fehler sind still: der nächste Start versucht es wieder; nichts Fachliches hängt daran.
+  void pruneIngestJobsOnStartup();
   // Durable, scope-exact reconciliation (3B2B-R4). Runs on EVERY init/reload,
   // even when the once-per-epoch recovery above was skipped: it catches
   // products whose batch completed in a prior session (recovery ran before the
   // store hook existed) or that crashed after media-ready but before embedding.
   // The embedding guard makes it at-most-once per product, so re-running is safe.
   void reconcileMediaEmbeddings();
+}
+
+/** PERFORMANCE C1 — siehe core/media/ingest-job-retention.ts. Gibt die Zahl gelöschter Aufträge zurück. */
+export async function pruneIngestJobsOnStartup(now: Date = new Date()): Promise<number> {
+  try {
+    const { isClientMode } = await import('@/core/bridge/client-mode');
+    if (isClientMode()) return 0;
+    const r = await import('@/core/media/ingest-job-retention');
+    if (r.countPrunableIngestJobs(getDatabase() as never, now) === 0) return 0;
+    return await runOnPrimary(() => r.pruneFinishedIngestJobs(getDatabase() as never, now), () => {});
+  } catch (e) {
+    console.warn('[media] ingest job retention skipped', e);
+    return 0;
+  }
 }
 
 /**
