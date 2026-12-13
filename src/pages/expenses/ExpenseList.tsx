@@ -38,6 +38,10 @@ import {
   runDueGeneratorOnPrimary, saveExpenseCreate, saveExpenseUpdate, saveTemplateCreate, saveTemplateUpdate, viaWrites,
 } from '@/core/payables/payables-save';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { SortHeader } from '@/components/shared/SortHeader';
+import { sortRows, NO_SORT, type SortState } from '@/core/utils/list-sort';
+import { dayInRange } from '@/core/reports/report-period-lists';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -90,6 +94,10 @@ export function ExpenseList() {
   );
   const [search, setSearch] = useListState('search', '');
   const [categoryFilter, setCategoryFilter] = useListState<ExpenseCategory | ''>('categoryFilter', '');
+  // UX-0136 — Datumsfilter (Ausgabedatum) und Spaltensortierung, beide bleiben beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
+  const [sort, setSort] = useListState<SortState>('sort', NO_SORT);
   const [showNew, setShowNew] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
@@ -182,12 +190,13 @@ export function ExpenseList() {
     }
   }, [form.employeeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const filtered = useMemo(() => {
+  const filteredUnsorted = useMemo(() => {
     let r = expenses;
     if (categoryFilter) r = r.filter(e => e.category === categoryFilter);
+    if (dateFrom || dateTo) r = r.filter(e => dayInRange(e.expenseDate, dateFrom, dateTo));
     if (search) r = r.filter(e => matchesDeep(e, search));
     return r;
-  }, [expenses, search, categoryFilter]);
+  }, [expenses, search, categoryFilter, dateFrom, dateTo]);
 
   // Credit-Einloesungen je Expense gebuendelt (EINE GROUP-BY-Query, kein N+1) → Settlement je Expense.
   // CENTRAL-UI-PARITY R4A — wie viel mit Guthaben beglichen wurde, kommt aus der gemeinsamen
@@ -201,6 +210,22 @@ export function ExpenseList() {
     }
     return m;
   }, [expenses, creditPaidMap]);
+
+  const filtered = useMemo(() => sortRows(filteredUnsorted, sort, {
+    number: (e) => e.expenseNumber,
+    date: (e) => e.expenseDate,
+    category: (e) => e.category,
+    amount: (e) => e.amount,
+    paid: (e) => settlementByExpense.get(e.id)?.settled ?? 0,
+    remaining: (e) => settlementByExpense.get(e.id)?.remaining ?? 0,
+    status: (e) => e.status === 'CANCELLED' ? 'Cancelled' : deriveDisplayStatus(settlementByExpense.get(e.id) || computeExpenseSettlement(e.amount, e.paidAmount || 0, 0, e.status)),
+  }), [filteredUnsorted, sort, settlementByExpense]);
+  // UX-0136 — Summen der ANGEZEIGTEN Ausgaben (stornierte zählen nicht, wie oben).
+  const listFiltered = !!(categoryFilter || dateFrom || dateTo || search);
+  const listTotals = useMemo(() => filtered.filter(e => e.status !== 'CANCELLED').reduce((s, e) => {
+    const st = settlementByExpense.get(e.id);
+    return { amount: s.amount + e.amount, paid: s.paid + (st?.settled || 0), remaining: s.remaining + (st?.remaining || 0) };
+  }, { amount: 0, paid: 0, remaining: 0 }), [filtered, settlementByExpense]);
 
   const totals = getTotalsByCategory();
   const grandTotal = Object.values(totals).reduce((s, v) => s + v, 0);
@@ -496,11 +521,15 @@ export function ExpenseList() {
         </Card>
       )}
 
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="expenses">
+        <span data-expense-date-count style={{ fontSize: 12, color: '#4B5563' }}>{filtered.length} expense{filtered.length === 1 ? '' : 's'} in this period</span>
+      </DateRangeFilter>
+
       {filtered.length === 0 ? (
         <div style={{ padding: '60px 0', textAlign: 'center' }}>
           <Wallet size={36} strokeWidth={1} style={{ color: '#6B7280', margin: '0 auto 12px' }} />
           <p style={{ fontSize: 13, color: '#6B7280' }}>
-            {search || categoryFilter ? 'No expenses match your filters.' : 'No expenses recorded yet.'}
+            {search || categoryFilter || dateFrom || dateTo ? 'No expenses match your filters.' : 'No expenses recorded yet.'}
           </p>
         </div>
       ) : (
@@ -509,8 +538,8 @@ export function ExpenseList() {
             display: 'grid', gridTemplateColumns: 'minmax(0,0.9fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,1.1fr) minmax(0,0.5fr)',
             gap: 12, padding: '12px 16px', borderBottom: '1px solid #E5E9EE',
           }}>
-            {['NUMBER', 'DATE', 'CATEGORY', 'DESCRIPTION', 'AMOUNT', 'PAID', 'REMAINING', 'STATUS', ''].map(h => (
-              <span key={h} className="text-overline">{h}</span>
+            {([['NUMBER', 'number'], ['DATE', 'date'], ['CATEGORY', 'category'], ['DESCRIPTION', ''], ['AMOUNT', 'amount'], ['PAID', 'paid'], ['REMAINING', 'remaining'], ['STATUS', 'status'], ['', '']] as const).map(([h, k], i) => (
+              <SortHeader key={h || `c${i}`} label={h} sortKey={k || undefined} sort={sort} onSort={setSort} />
             ))}
           </div>
           {filtered.map(e => {
@@ -568,6 +597,18 @@ export function ExpenseList() {
               </div>
             );
           })}
+          {listFiltered && (
+            <div data-expense-list-totals style={{
+              display: 'grid', gridTemplateColumns: 'minmax(0,0.9fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.6fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,1.1fr) minmax(0,0.5fr)',
+              gap: 12, padding: '12px 16px', alignItems: 'center', borderTop: '2px solid #E5E9EE', background: 'rgba(15,15,16,0.02)',
+            }}>
+              <span style={{ gridColumn: 'span 4', fontSize: 12, color: '#4B5563' }}>{filtered.length} listed · total of listed expenses (cancelled excluded)</span>
+              <span className="font-mono" data-expense-amount-sum={listTotals.amount.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: '#0F0F10' }}><Bhd v={listTotals.amount}/></span>
+              <span className="font-mono" data-expense-paid-sum={listTotals.paid.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: '#16A34A' }}><Bhd v={listTotals.paid}/></span>
+              <span className="font-mono" data-expense-remaining-sum={listTotals.remaining.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: listTotals.remaining > 0.005 ? '#DC2626' : '#9CA3AF' }}><Bhd v={listTotals.remaining}/></span>
+              <span /><span />
+            </div>
+          )}
         </Card>
       )}
 

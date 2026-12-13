@@ -25,6 +25,10 @@ import { saveInboxDismiss } from '@/core/purchases/purchase-house';
 import { loadVerifiedMedia, revokeVerifiedMedia } from '@/core/media/verified-view';
 import type { PurchaseInboxItem } from '@/stores/purchaseStore';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { SortHeader } from '@/components/shared/SortHeader';
+import { sortRows, NO_SORT, type SortState } from '@/core/utils/list-sort';
+import { dayInRange } from '@/core/reports/report-period-lists';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -76,6 +80,10 @@ export function PurchaseList() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useListState('search', '');
+  // UX-0136 — Datumsfilter (Einkaufsdatum) und Spaltensortierung, beide bleiben beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
+  const [sort, setSort] = useListState<SortState>('sort', NO_SORT);
   const [filter, setFilter] = useListState<StatusFilter>('filter', (searchParams.get('filter') as StatusFilter) || '');
   const staffFilter = searchParams.get('staff') || '';
 
@@ -95,9 +103,23 @@ export function PurchaseList() {
     let r = purchases;
     if (filter) r = r.filter(p => p.status === filter);
     if (staffFilter) r = r.filter(p => p.staffId === staffFilter);
+    if (dateFrom || dateTo) r = r.filter(p => dayInRange(p.purchaseDate || p.createdAt, dateFrom, dateTo));
     if (search) r = r.filter(p => matchesDeep(p, search, [suppliers.find(s => s.id === p.supplierId)]));
-    return r;
-  }, [purchases, search, filter, suppliers, staffFilter]);
+    return sortRows(r, sort, {
+      number: (p) => p.purchaseNumber,
+      date: (p) => p.purchaseDate || p.createdAt,
+      supplier: (p) => suppliers.find(s => s.id === p.supplierId)?.name || '',
+      total: (p) => p.totalAmount,
+      paid: (p) => p.paidAmount,
+      remaining: (p) => p.remainingAmount,
+      status: (p) => p.status,
+    });
+  }, [purchases, search, filter, suppliers, staffFilter, dateFrom, dateTo, sort]);
+  // UX-0136 — Summen der ANGEZEIGTEN Einkäufe (stornierte zählen nicht).
+  const listFiltered = !!(filter || staffFilter || dateFrom || dateTo || search);
+  const listTotals = useMemo(() => filtered.filter(p => p.status !== 'CANCELLED').reduce((s, p) => ({
+    total: s.total + (p.totalAmount || 0), paid: s.paid + (p.paidAmount || 0), remaining: s.remaining + (p.remainingAmount || 0),
+  }), { total: 0, paid: 0, remaining: 0 }), [filtered]);
 
   const totalOutstanding = purchases
     .filter(p => p.status !== 'CANCELLED')
@@ -176,11 +198,14 @@ export function PurchaseList() {
           <WriteError text={inboxFehler} />
         </Card>
       )}
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="purchases">
+        <span data-purchase-date-count style={{ fontSize: 12, color: '#4B5563' }}>{filtered.length} purchase{filtered.length === 1 ? '' : 's'} in this period</span>
+      </DateRangeFilter>
       {filtered.length === 0 ? (
         <div style={{ padding: '60px 0', textAlign: 'center' }}>
           <ShoppingCart size={36} strokeWidth={1} style={{ color: '#6B7280', margin: '0 auto 12px' }} />
           <p style={{ fontSize: 13, color: '#6B7280' }}>
-            {search || filter ? 'No purchases match your filters.' : 'No purchases yet.'}
+            {search || filter || dateFrom || dateTo ? 'No purchases match your filters.' : 'No purchases yet.'}
           </p>
           {suppliers.length === 0 && (
             <p style={{ fontSize: 12, color: '#9CA3AF', marginTop: 8 }}>Create a supplier first to record purchases.</p>
@@ -192,8 +217,8 @@ export function PurchaseList() {
             display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.3fr) minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)',
             gap: 14, padding: '12px 16px', borderBottom: '1px solid #E5E9EE',
           }}>
-            {['NUMBER', 'DATE', 'SUPPLIER', 'TOTAL', 'PAID', 'REMAINING', 'STATUS'].map(h => (
-              <span key={h} className="text-overline">{h}</span>
+            {([['NUMBER', 'number'], ['DATE', 'date'], ['SUPPLIER', 'supplier'], ['TOTAL', 'total'], ['PAID', 'paid'], ['REMAINING', 'remaining'], ['STATUS', 'status']] as const).map(([h, k]) => (
+              <SortHeader key={h} label={h} sortKey={k} sort={sort} onSort={setSort} />
             ))}
           </div>
           {filtered.map(p => {
@@ -219,6 +244,18 @@ export function PurchaseList() {
               </div>
             );
           })}
+          {listFiltered && (
+            <div data-purchase-list-totals style={{
+              display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.3fr) minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)',
+              gap: 14, padding: '12px 16px', alignItems: 'center', borderTop: '2px solid #E5E9EE', background: 'rgba(15,15,16,0.02)',
+            }}>
+              <span style={{ gridColumn: 'span 3', fontSize: 12, color: '#4B5563' }}>{filtered.length} listed · total of listed purchases (cancelled excluded)</span>
+              <span className="font-mono" data-purchase-total-sum={listTotals.total.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: '#0F0F10' }}><Bhd v={listTotals.total}/></span>
+              <span className="font-mono" data-purchase-paid-sum={listTotals.paid.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: '#16A34A' }}><Bhd v={listTotals.paid}/></span>
+              <span className="font-mono" data-purchase-remaining-sum={listTotals.remaining.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: listTotals.remaining > 0.005 ? '#DC2626' : '#6B7280' }}><Bhd v={listTotals.remaining}/></span>
+              <span />
+            </div>
+          )}
         </Card>
       )}
     </PageLayout>
