@@ -1295,7 +1295,7 @@ function MovementsPanel({ sections, adjustmentsRemote, onOpen }: { sections: Mov
               <ClickRow key={r.key} dataAttr={{ 'data-report-movement': r.key }}>
                 <span style={{ color: '#6B7280', width: 84 }}>{fmtDay(r.date)}</span>
                 <span style={{ width: 130 }}>{r.docHref ? <span style={link} onClick={() => onOpen(r.docHref!)}>{r.docLabel}</span> : r.docLabel}</span>
-                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.productId ? <span style={link} onClick={() => onOpen(`/collection/${r.productId}`)}>{r.productName}</span> : r.productName}</span>
+                <span style={{ flex: '1 1 160px', minWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.productId ? <span style={link} onClick={() => onOpen(`/collection/${r.productId}`)}>{r.productName}</span> : r.productName}</span>
                 <span style={{ color: '#6B7280', width: 90 }}>{r.ownership === 'CONSIGNMENT' ? 'Consignment' : 'Own'}</span>
                 <span style={{ color: '#6B7280', width: 50, textAlign: 'right' }}>{r.qty} pc</span>
                 <span className="font-mono" style={{ color: '#6B7280', width: 110, textAlign: 'right' }}><Bhd v={r.unitCost}/></span>
