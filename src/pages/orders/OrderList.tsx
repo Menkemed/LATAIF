@@ -19,6 +19,8 @@ import { WriteError } from '@/components/shared/WriteError';
 import { orderPaidTotalsFor } from '@/core/data/page-reads';
 import { orderDateOf } from '@/core/orders/order-edit';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 import { customerFullName } from '@/core/customers/customer-name';
 import { addOrderPaymentOnPrimary } from '@/core/data/store-actions-on-primary';
 
@@ -81,6 +83,9 @@ export function OrderList() {
   const [filterStatus, setFilterStatus] = useListState<OrderStatus | ''>('filterStatus', '');
   const [filterType, setFilterType] = useListState<OrderType | ''>('filterType', '');
   const [searchQuery, setSearchQuery] = useListState('searchQuery', '');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
 
   // Pay-Modal — analog InvoiceList
   const [payOrderId, setPayOrderId] = useState<string | null>(null);
@@ -131,6 +136,7 @@ export function OrderList() {
     let r = orders;
     if (filterStatus) r = r.filter(o => o.status === filterStatus);
     if (filterType) r = r.filter(o => (o.type || 'normal') === filterType);
+    if (dateFrom || dateTo) r = r.filter(o => dayInRange(o.orderDate || o.createdAt, dateFrom, dateTo));
     if (searchQuery) {
       r = r.filter(o => {
         const customer = customers.find(c => c.id === o.customerId);
@@ -138,7 +144,7 @@ export function OrderList() {
       });
     }
     return r;
-  }, [orders, filterStatus, filterType, searchQuery, customers]);
+  }, [orders, filterStatus, filterType, searchQuery, customers, dateFrom, dateTo]);
 
   // v0.6.9 — Set der Order-IDs, die noch beim Supplier bestellt werden muessen.
   // products-Map als Argument — dieselbe Quelle wie das „Auf Lager"-Badge,
@@ -213,6 +219,7 @@ export function OrderList() {
       </div>
       <div style={{ borderTop: '1px solid #E5E9EE' }} />
 
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="orders" />
       {filtered.length === 0 && (
         <div style={{ padding: '64px 0', textAlign: 'center' }}>
           <ShoppingBag size={40} strokeWidth={1} style={{ color: '#6B7280', margin: '0 auto 16px' }} />

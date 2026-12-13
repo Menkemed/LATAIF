@@ -52,6 +52,8 @@ import { StonesEditor } from '@/components/products/StonesEditor';
 import { editableAttributes } from '@/core/products/field-contract';
 import { normalizeStoneAttributes, mergeAiAttributes } from '@/core/products/stones';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 import { customerFullName } from '@/core/customers/customer-name';
 
 // SQLite gibt fehlende REAL-Spalten als JS-`null` zurück, nicht `undefined`.
@@ -83,6 +85,9 @@ export function ConsignmentList() {
   // 2026-05-18: Approval-Style 2-Tab-Layout. 'consignors' zeigt Cards pro
   // Customer mit aggregierten KPIs; 'items' bleibt die flache Tabelle wie zuvor.
   const [tab, setTab] = useListState<'consignors' | 'items'>('tab', 'consignors');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
   const [showNew, setShowNew] = useState(false);
   const [showPrintAll, setShowPrintAll] = useState(false);
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
@@ -203,11 +208,12 @@ export function ConsignmentList() {
     let r = consignments;
     if (statusFilter) r = r.filter(c => c.status === statusFilter);
     if (staffFilter) r = r.filter(c => c.staffId === staffFilter);
+    if (dateFrom || dateTo) r = r.filter(c => dayInRange(c.agreementDate || c.createdAt, dateFrom, dateTo));
     if (search) {
       r = r.filter(c => matchesDeep(c, search, [getCustomer(c.consignorId), getProduct(c.productId)]));
     }
     return r;
-  }, [consignments, statusFilter, search, customers, products, staffFilter]);
+  }, [consignments, statusFilter, search, customers, products, staffFilter, dateFrom, dateTo]);
 
   // Stats
   const activeCount = consignments.filter(c => c.status === 'active').length;
@@ -632,6 +638,9 @@ export function ConsignmentList() {
         ))}
       </div>
 
+      {tab === 'items' && (
+        <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="consignment-items" />
+      )}
       {tab === 'consignors' ? (
         consignorAggregates.length === 0 ? (
           <div style={{ padding: '80px 0', textAlign: 'center' }}>

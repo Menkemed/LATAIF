@@ -16,6 +16,8 @@ import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
 import { saveBankTransfer } from '@/core/finance/money-save';
 import { WriteError } from '@/components/shared/WriteError';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { CorrectTransfer } from '@/components/payments/CorrectTransfer';
 
@@ -60,6 +62,9 @@ export function BankingPage() {
   const [notes, setNotes] = useState('');
   const [accountFilter, setAccountFilter] = useListState<BankAccount | 'all'>('accountFilter', 'all');
   const [typeFilter, setTypeFilter] = useListState<BankTransactionType | 'all'>('typeFilter', 'all');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
   // v0.3.3 — gehoverte Transaktions-Zeile fuer das Klick-Highlight.
   const [hoverId, setHoverId] = useState<string | null>(null);
 
@@ -96,9 +101,10 @@ export function BankingPage() {
     return allTxs.filter(t => {
       if (accountFilter !== 'all' && t.account !== accountFilter) return false;
       if (typeFilter !== 'all' && t.type !== typeFilter) return false;
+      if ((dateFrom || dateTo) && !dayInRange(t.date || t.createdAt, dateFrom, dateTo)) return false;
       return true;
     });
-  }, [allTxs, accountFilter, typeFilter]);
+  }, [allTxs, accountFilter, typeFilter, dateFrom, dateTo]);
 
   const uniqueTypes = useMemo(() => {
     const set = new Set<BankTransactionType>();
@@ -217,6 +223,7 @@ export function BankingPage() {
         </div>
       </div>
 
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="banking" />
       {filteredTxs.length === 0 ? (
         <div style={{ padding: '60px 0', textAlign: 'center', fontSize: 13, color: '#6B7280' }}>
           No transactions match the selected filters.

@@ -43,6 +43,8 @@ import { AgentDeductCheckboxes } from '@/components/agents/AgentCollectionFields
 import { saveAgentUpdate } from '@/core/masterdata/masterdata-save';
 import { productDisplayName } from '@/core/products/display-name';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 import { customerFullName } from '@/core/customers/customer-name';
 import { useFloatingFit } from '@/components/ui/floating-fit';
 
@@ -94,6 +96,9 @@ export function AgentList() {
   const [showNewTransfer, setShowNewTransfer] = useState(false);
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
   const [tab, setTab] = useListState<'agents' | 'transfers'>('tab', 'agents');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
   const [transferForm, setTransferForm] = useState<NewTransferForm>({});
   // Owner 14.11.2026 — Mehrfachauswahl: die gewählten Stücke in der Reihenfolge des Ankreuzens (bleiben über die Suche hinweg).
   const [auswahl, setAuswahl] = useState<AuswahlStueck[]>([]);
@@ -137,9 +142,9 @@ export function AgentList() {
   }, [editAgent, editAgentForm.name, editAgentForm.phone, editAgentForm.whatsapp, agents]);
 
   const filteredTransfers = useMemo(() => {
-    if (!staffFilter) return transfers;
-    return transfers.filter(t => t.staffId === staffFilter);
-  }, [transfers, staffFilter]);
+    const r = staffFilter ? transfers.filter(t => t.staffId === staffFilter) : transfers;
+    return (dateFrom || dateTo) ? r.filter(t => dayInRange(t.transferredAt || t.createdAt, dateFrom, dateTo)) : r;
+  }, [transfers, staffFilter, dateFrom, dateTo]);
 
   // Customer-Optionen für Edit-Agent + New-Transfer-Modal
   const customerOptions = useMemo(() => customers.map(c => ({
@@ -323,7 +328,10 @@ export function AgentList() {
         </div>
       ) : (
         /* Transfers tab — geteilte Komponente, alle Klienten gemischt */
-        <TransferTable transfers={filteredTransfers} showAgentColumn />
+        <>
+          <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="approval-transfers" />
+          <TransferTable transfers={filteredTransfers} showAgentColumn />
+        </>
       )}
 
       <PrintItemsFilterModal

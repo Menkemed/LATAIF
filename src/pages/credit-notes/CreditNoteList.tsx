@@ -10,6 +10,8 @@ import { useInvoiceStore } from '@/stores/invoiceStore';
 import { Bhd } from '@/components/ui/Bhd';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
@@ -26,19 +28,23 @@ export function CreditNoteList() {
   const { customers, loadCustomers } = useCustomerStore();
   const { invoices, loadInvoices } = useInvoiceStore();
   const [search, setSearch] = useListState('search', '');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
 
   useEffect(() => { loadCreditNotes(); loadCustomers(); loadInvoices(); }, [loadCreditNotes, loadCustomers, loadInvoices]);
 
   const filtered = useMemo(() => {
-    if (!search) return creditNotes;
+    const inDates = (dateFrom || dateTo) ? creditNotes.filter(cn => dayInRange(cn.issuedAt || cn.createdAt, dateFrom, dateTo)) : creditNotes;
+    if (!search) return inDates;
     const q = search.toLowerCase();
-    return creditNotes.filter(cn => {
+    return inDates.filter(cn => {
       const cust = customers.find(c => c.id === cn.customerId);
       const inv = invoices.find(i => i.id === cn.invoiceId);
       const hay = `${cn.creditNoteNumber} ${inv?.invoiceNumber || ''} ${cust?.firstName || ''} ${cust?.lastName || ''} ${cust?.company || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [creditNotes, customers, invoices, search]);
+  }, [creditNotes, customers, invoices, search, dateFrom, dateTo]);
 
   // R6E-CN \u2014 eine stornierte Gutschrift bleibt in der Liste (Historie, markiert), z\u00e4hlt aber in
   // keiner Summe mehr: ihre Erstattung und ihre Forderungsminderung sind im Hauptbuch umgekehrt.
@@ -53,6 +59,7 @@ export function CreditNoteList() {
       subtitle={`${creditNotes.length} credit note${creditNotes.length === 1 ? '' : 's'}${cancelledCount > 0 ? ` (${cancelledCount} cancelled)` : ''} \u00b7 ${fmt(totalCash)} BHD cash refunded \u00b7 ${fmt(totalCancel)} BHD receivable cancelled`}
       showSearch onSearch={setSearch} searchValue={search} searchPlaceholder="Search CN-, INV-, customer..."
     >
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="credit-notes" />
       {filtered.length === 0 ? (
         <div style={{ padding: '64px 0', textAlign: 'center' }}>
           <FileMinus size={40} strokeWidth={1} style={{ color: '#6B7280', margin: '0 auto 16px' }} />

@@ -30,6 +30,8 @@ import { isOfferableStock, type OfferTargetStatus } from '@/core/offers/offer-ru
 import type { Offer } from '@/core/models/types';
 import { productDisplayName } from '@/core/products/display-name';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 import { customerFullName } from '@/core/customers/customer-name';
 
 function fmt(v: number): string {
@@ -55,6 +57,9 @@ export function OfferList() {
   const [expandedNew, setExpandedNew] = useState<Record<string, boolean>>({});
   const [filterStatus, setFilterStatus] = useListState('filterStatus', '');
   const [searchQuery, setSearchQuery] = useListState('searchQuery', '');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [linePrices, setLinePrices] = useState<Record<string, number>>({});
@@ -85,6 +90,7 @@ export function OfferList() {
   const filtered = useMemo(() => {
     let r = offers;
     if (filterStatus) r = r.filter(o => o.status === filterStatus);
+    if (dateFrom || dateTo) r = r.filter(o => dayInRange(o.createdAt, dateFrom, dateTo));
     if (searchQuery) {
       r = r.filter(o => {
         const customer = customers.find(c => c.id === o.customerId);
@@ -93,7 +99,7 @@ export function OfferList() {
       });
     }
     return r;
-  }, [offers, filterStatus, searchQuery, customers, products]);
+  }, [offers, filterStatus, searchQuery, customers, products, dateFrom, dateTo]);
 
   const customerOptions = useMemo(() => customers.map(c => ({
     id: c.id, label: customerFullName(c), subtitle: c.company, meta: c.phone,
@@ -210,6 +216,7 @@ export function OfferList() {
       </div>
       <div style={{ borderTop: '1px solid #E5E9EE' }} />
 
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="offers" />
       {filtered.length === 0 && (
         <div style={{ padding: '64px 0', textAlign: 'center' }}>
           <FileText size={40} strokeWidth={1} style={{ color: '#6B7280', margin: '0 auto 16px' }} />

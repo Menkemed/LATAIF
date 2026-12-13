@@ -48,6 +48,7 @@ import { getStockAggregates, summarizeInventory, isOwnStockAsset, type LotAggreg
 import { exportFile } from '@/core/utils/export-file';
 import type { Product, TaxScheme, StockStatus, Category } from '@/core/models/types';
 import { useListState } from '@/hooks/useListNav';
+import { sortRows } from '@/core/utils/list-sort';
 import type { AiCategoryId } from '@/core/ai/ai-service';
 import { Bhd } from '@/components/ui/Bhd';
 // CENTRAL-UI-PARITY R2D — Mandant und Artikelhistorie ohne eigene Abfrage in der Seite.
@@ -202,6 +203,8 @@ export function WatchList() {
   const [filterOwnership, setFilterOwnership] = useListState<'own' | 'consignment' | 'all'>('filterOwnership', 'own');
   // ARTIKELVARIANTEN — Ansicht: ein Modell als eine Karte (Standard) oder jeder Artikel einzeln.
   const [collectionView, setCollectionView] = useListState<'grouped' | 'single'>('collectionView', 'grouped');
+  // UX-0136 — Sortierung der Karten (bleibt beim Zurückgehen); '' = bisherige Reihenfolge.
+  const [collectionSort, setCollectionSort] = useListState<string>('collectionSort', '');
   const [groupItemsOpen, setGroupItemsOpen] = useState(false);
   // ARTIKELVARIANTEN — „Add variant": dieselbe New-Item-Maske, vorbefüllt aus dem Modell; danach Zuordnung (+ Modellbild).
   // PURCHASE ADD VARIANT — modelKey fehlt, wenn der Ausgangsartikel noch zu keinem Modell gehört (beim Speichern entsteht es).
@@ -350,8 +353,14 @@ export function WatchList() {
     } else {
       r = r.filter(p => p.stockStatus !== 'consumed' && p.stockStatus !== 'CONSUMED');
     }
-    return r;
-  }, [products, searchQuery, filterCategory, filterStatus, filterOwnership, categories]);
+    if (!collectionSort) return r;
+    const [key, dir] = collectionSort.split(':') as [string, 'asc' | 'desc'];
+    return sortRows(r, { key, dir }, {
+      created: (p) => p.createdAt,
+      name: (p) => productDisplayName(p),
+      price: (p) => p.plannedSalePrice ?? null,
+    });
+  }, [products, searchQuery, filterCategory, filterStatus, filterOwnership, categories, collectionSort]);
 
   // Phase 7 — Lot-Aggregat einmal pro Render fuer alle sichtbaren Produkte.
   // CENTRAL-UI-PARITY R4A — die Losezahlen kommen aus der gemeinsamen Kernauskunft; die
@@ -769,6 +778,18 @@ export function WatchList() {
                 background: collectionView === v ? 'rgba(15,15,16,0.06)' : '#FFFFFF',
               }}>{v === 'grouped' ? 'Grouped by model' : 'Single items'}</button>
           ))}
+        </FilterGroup>
+        <FilterGroup label="Sort">
+          <select value={collectionSort} onChange={e => setCollectionSort(e.target.value)} data-collection-sort aria-label="Sort"
+            style={{ padding: '6px 10px', fontSize: 12, borderRadius: 999, border: '1px solid #D5D9DE', background: '#FFFFFF', color: '#4B5563' }}>
+            <option value="">Default</option>
+            <option value="created:desc">Newest first</option>
+            <option value="created:asc">Oldest first</option>
+            <option value="name:asc">Name A–Z</option>
+            <option value="name:desc">Name Z–A</option>
+            <option value="price:desc">Price high–low</option>
+            <option value="price:asc">Price low–high</option>
+          </select>
         </FilterGroup>
         <FilterGroup label="Category">
           <button onClick={() => setFilterCategory('')}

@@ -13,6 +13,8 @@ import { Bhd } from '@/components/ui/Bhd';
 import { useScrapTradeStore } from '@/stores/scrapTradeStore';
 import type { ScrapTrade, ScrapTradeStatus } from '@/core/models/types';
 import { useListState } from '@/hooks/useListNav';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { dayInRange } from '@/core/reports/report-period-lists';
 
 function fmtDate(iso: string | undefined): string {
   if (!iso) return '—';
@@ -39,6 +41,9 @@ export function ScrapTradeList() {
   const { trades, loadTrades } = useScrapTradeStore();
   const [search, setSearch] = useListState('search', '');
   const [filterStatus, setFilterStatus] = useListState<ScrapTradeStatus | ''>('filterStatus', '');
+  // UX-0136 — einheitlicher Datumsfilter, bleibt beim Zurückgehen.
+  const [dateFrom, setDateFrom] = useListState<string>('dateFrom', '');
+  const [dateTo, setDateTo] = useListState<string>('dateTo', '');
 
   useEffect(() => { loadTrades(); }, [loadTrades]);
 
@@ -46,13 +51,14 @@ export function ScrapTradeList() {
     const q = search.trim().toLowerCase();
     return trades.filter(t => {
       if (filterStatus && t.status !== filterStatus) return false;
+      if ((dateFrom || dateTo) && !dayInRange(t.tradeDate || t.createdAt, dateFrom, dateTo)) return false;
       if (q) {
         const hay = `${t.tradeNumber} ${t.sellerName} ${t.buyerName} ${t.karat} ${t.notes || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [trades, search, filterStatus]);
+  }, [trades, search, filterStatus, dateFrom, dateTo]);
 
   const stats = useMemo(() => {
     const active = trades.filter(t => t.status === 'completed');
@@ -137,6 +143,7 @@ export function ScrapTradeList() {
           </div>
         </Card>
 
+        <DateRangeFilter from={dateFrom} to={dateTo} onChange={(f, t) => { setDateFrom(f); setDateTo(t); }} testId="scrap-trades" />
         {/* Table */}
         <Card noPadding>
           {/* Header */}
