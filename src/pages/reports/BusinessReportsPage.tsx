@@ -16,7 +16,7 @@ import { useSalesReturnStore } from '@/stores/salesReturnStore';
 import { useEmployeeStore } from '@/stores/employeeStore';
 import { useRepairStore } from '@/stores/repairStore';
 import { exportCsv, exportExcel } from '@/core/utils/export-file';
-import { computeSalesMetrics, effectiveCost, effectiveMargin } from '@/core/reports/sales-metrics';
+import { computeSalesMetrics, effectiveCost, profitOfInvoice } from '@/core/reports/sales-metrics';
 import { isCapitalizedExpenseCategory } from '@/core/models/types';
 import { vatEngine } from '@/core/tax/vat-engine';
 import { usePartnerStore } from '@/stores/partnerStore';
@@ -203,6 +203,8 @@ export function BusinessReportsPage() {
       count: m.count,
       gross: m.gross,
       vat: m.vat,
+      marginVat: m.marginVat,
+      totalVat: m.totalVat,
       net: m.net,
       byMonth,
     };
@@ -223,7 +225,8 @@ export function BusinessReportsPage() {
           const prod = products.find(p => p.id === l.productId);
           if (prod?.categoryId === categoryFilter) {
             // PURCHASE-EDIT D1 — der Einstand der Zeile wirtschaftlich korrigiert (Verkaufstag + Korrektur).
-            profit += (l.unitPrice - (l.purchasePriceSnapshot || 0)) * Math.max(1, l.quantity || 1) - (l.costCorrection || 0);
+            // SALES-METRICS-VAT — Gewinn ohne VAT: bei MARGIN-Zeilen steckt die Margin-VAT im Zeilenpreis, einmal abziehen.
+            profit += (l.unitPrice - (l.purchasePriceSnapshot || 0)) * Math.max(1, l.quantity || 1) - (l.costCorrection || 0) - (l.taxScheme === 'MARGIN' ? (l.vatAmount || 0) : 0);
             cost += (l.purchasePriceSnapshot || 0) * Math.max(1, l.quantity || 1) + (l.costCorrection || 0);
           }
         }
@@ -464,7 +467,7 @@ export function BusinessReportsPage() {
     for (const i of finalInvs) {
       const e = resolve(i.staffId);
       e.revenue      += i.grossAmount || 0;
-      e.profit       += effectiveMargin(i);
+      e.profit       += profitOfInvoice(i);
       e.invoiceCount += 1;
     }
     for (const r of repairsInRange) {
@@ -530,7 +533,9 @@ export function BusinessReportsPage() {
           ['', ''],
           ['Total Count', String(salesReport.count)],
           ['Total Gross', salesReport.gross.toFixed(2)],
-          ['Total VAT', salesReport.vat.toFixed(2)],
+          ['Standard VAT', salesReport.vat.toFixed(2)],
+          ['Margin VAT', salesReport.marginVat.toFixed(2)],
+          ['Total Sales VAT', salesReport.totalVat.toFixed(2)],
           ['Total Net', salesReport.net.toFixed(2)],
         ]};
       case 'profit':
@@ -732,11 +737,16 @@ export function BusinessReportsPage() {
 
       {active === 'sales' && (
         <div style={{ display: 'grid', gap: 16 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16 }}>
             <MetricCard label="INVOICES (FINAL)" value={String(salesReport.count)} />
             <MetricCard label="GROSS REVENUE" value={`${fmt(salesReport.gross)} BHD`} />
-            <MetricCard label="VAT COLLECTED" value={`${fmt(salesReport.vat)} BHD`} />
             <MetricCard label="NET REVENUE" value={`${fmt(salesReport.net)} BHD`} />
+          </div>
+          {/* SALES-METRICS-VAT — VAT transparent: Gross Revenue − Total Sales VAT = Net Revenue. */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16 }} data-report-sales-vat>
+            <MetricCard label="STANDARD VAT" value={`${fmt(salesReport.vat)} BHD`} />
+            <MetricCard label="MARGIN VAT" value={`${fmt(salesReport.marginVat)} BHD`} />
+            <MetricCard label="TOTAL SALES VAT" value={`${fmt(salesReport.totalVat)} BHD`} />
           </div>
           <Card>
             <span className="text-overline" style={{ marginBottom: 12, display: 'block' }}>REVENUE BY MONTH</span>
@@ -837,7 +847,7 @@ export function BusinessReportsPage() {
               <div key={i.id} className="flex justify-between" style={{ padding: '8px 0', borderBottom: '1px solid #E5E9EE', fontSize: 12 }}>
                 <span className="font-mono" style={{ color: '#0F0F10' }}>{formatInvoiceDisplayShort(i)}</span>
                 <span style={{ color: '#6B7280' }}>Cost: <Bhd v={effectiveCost(i)}/>{i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span>
-                <span className="font-mono" style={{ color: '#16A34A' }}>+<Bhd v={effectiveMargin(i)}/> BHD</span>
+                <span className="font-mono" style={{ color: '#16A34A' }}>+<Bhd v={profitOfInvoice(i)}/> BHD</span>
               </div>
             ))}
           </Card>

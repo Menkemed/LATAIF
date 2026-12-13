@@ -18,7 +18,10 @@
 //  - kundensichtbare VAT NUR aus VAT_10-Lines (Margin-VAT ist intern; siehe M-11)
 //  - Netto-Umsatz = Brutto − SÄMTLICHE VAT, auch die interne Margin-VAT (SALES-METRICS-VAT, Owner 13.12.):
 //    bei MARGIN-Zeilen ist der gespeicherte Netto-Betrag gleich dem Zeilenbetrag, die Margin-VAT steckt darin
-//    und wird hier abgezogen. Gewinn/Einstand bleiben unverändert (keine zweite VAT-Verrechnung).
+//    und wird hier abgezogen.
+//  - Gewinn ohne jede VAT (SALES-METRICS-VAT Nachtrag, Owner 13.12.): `margin_snapshot` = Netto − Einstand, bei MARGIN-
+//    Zeilen also INKL. Margin-VAT. `profitOfInvoice` zieht sie genau einmal ab (VAT_10/ZERO: nichts, dort ist das
+//    Netto schon ohne VAT). Einstandskorrekturen (Additional Costs, D1) und Retouren wie bisher.
 //  - Scrap/Altgold ist NICHT enthalten (separat ausweisen) — die Funktion nimmt
 //    bewusst keine Scrap-Daten entgegen
 //
@@ -82,8 +85,10 @@ export interface SalesMetrics {
   count: number;    // Anzahl FINAL-Rechnungen in der Periode
   gross: number;    // Brutto-Umsatz (inkl. VAT) abzgl. wirksamer Returns (totalAmount)
   net: number;      // Netto-Umsatz = Brutto − sämtliche VAT (VAT_10 + Margin-VAT), abzgl. anteiligem Return-Netto
-  vat: number;      // kundensichtbare VAT (nur VAT_10-Lines) abzgl. anteiligem Return-VAT
-  profit: number;   // Marge (marginSnapshot) abzgl. anteiligem Return-Profit
+  vat: number;      // kundensichtbare VAT (nur VAT_10-Lines) abzgl. anteiligem Return-VAT = „Standard VAT“
+  marginVat: number; // interne Margin-VAT (MARGIN-Lines) abzgl. anteiligem Return-Anteil
+  totalVat: number; // Total Sales VAT = vat + marginVat; gross − totalVat = net
+  profit: number;   // Gewinn ohne VAT (marginSnapshot − Korrektur − Margin-VAT) abzgl. anteiligem Return-Profit
   cost: number;     // Wareneinsatz (purchasePriceSnapshot) abzgl. anteiligem Return-Cost
 }
 
@@ -93,6 +98,14 @@ export interface SalesMetrics {
  */
 export function effectiveMargin(inv: { marginSnapshot?: number; costCorrection?: number }): number {
   return (inv.marginSnapshot || 0) - (inv.costCorrection || 0);
+}
+/**
+ * SALES-METRICS-VAT — tatsächlicher Gewinn einer Rechnung für Auswertungen: wirtschaftlich korrigierte Marge OHNE jede
+ * VAT. Bei MARGIN-Zeilen steckt die Margin-VAT im Netto und damit in `marginSnapshot`; sie wird genau einmal abgezogen.
+ * (Die Belegansicht der Rechnung zeigt weiter `effectiveMargin` = Marge beim Verkauf − Korrektur.)
+ */
+export function profitOfInvoice(inv: { marginSnapshot?: number; costCorrection?: number; lines?: ReadonlyArray<SalesMetricsLine> }): number {
+  return effectiveMargin(inv) - marginVatOfLines(inv.lines);
 }
 export function effectiveCost(inv: { purchasePriceSnapshot?: number; costCorrection?: number }): number {
   return (inv.purchasePriceSnapshot || 0) + (inv.costCorrection || 0);
@@ -107,14 +120,14 @@ function vat10Of(inv: SalesMetricsInvoice): number {
 
 // SALES-METRICS-VAT — die interne Margin-VAT einer Rechnung (gespeicherte VAT der MARGIN-Zeilen; dieselbe Zahl
 // wie `vatEngine.marginVatOfLine` beim Anlegen/Korrigieren).
-function marginVatOf(inv: SalesMetricsInvoice): number {
-  return (inv.lines || []).reduce(
+export function marginVatOfLines(lines: ReadonlyArray<SalesMetricsLine> | undefined): number {
+  return (lines || []).reduce(
     (s, l) => s + (l.taxScheme === 'MARGIN' ? (l.vatAmount || 0) : 0), 0);
 }
 
 /** Netto einer Rechnung = Brutto − sämtliche VAT: gespeichertes Netto (VAT_10/ZERO bereits ohne VAT) minus Margin-VAT. */
 export function netOfInvoice(inv: SalesMetricsInvoice): number {
-  return (inv.netAmount || 0) - marginVatOf(inv);
+  return (inv.netAmount || 0) - marginVatOfLines(inv.lines);
 }
 
 function invoiceInPeriod(inv: SalesMetricsInvoice, period: SalesPeriod): boolean {
@@ -142,12 +155,13 @@ export function computeSalesMetrics(
   const finalIds = new Set(finalInvs.map(i => i.id));
   const finalById = new Map(finalInvs.map(i => [i.id, i]));
 
-  let gross = 0, net = 0, vat = 0, profit = 0, cost = 0;
+  let gross = 0, net = 0, vat = 0, marginVat = 0, profit = 0, cost = 0;
   for (const i of finalInvs) {
     gross += i.grossAmount || 0;
     net += netOfInvoice(i);
     vat += vat10Of(i);
-    profit += effectiveMargin(i);
+    marginVat += marginVatOfLines(i.lines);
+    profit += profitOfInvoice(i);
     cost += effectiveCost(i);
   }
 
@@ -176,12 +190,13 @@ export function computeSalesMetrics(
       const ratio = amt / g;
       net -= netOfInvoice(inv) * ratio;
       vat -= vat10Of(inv) * ratio;
-      profit -= effectiveMargin(inv) * ratio;
+      marginVat -= marginVatOfLines(inv.lines) * ratio;
+      profit -= profitOfInvoice(inv) * ratio;
       cost -= effectiveCost(inv) * ratio;
     }
   }
 
-  return { count: finalInvs.length, gross, net, vat, profit, cost };
+  return { count: finalInvs.length, gross, net, vat, marginVat, totalVat: vat + marginVat, profit, cost };
 }
 
 // M-01 — per-Kunde-Partition derselben Regel: gruppiert die Invoices nach

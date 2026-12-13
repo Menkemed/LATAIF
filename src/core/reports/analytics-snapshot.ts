@@ -51,7 +51,10 @@ export function num(row: Record<string, unknown>, key: string): number {
 // SALES-METRICS-VAT (Owner 13.12.) — Netto = Brutto − sämtliche VAT. Bei MARGIN-Zeilen ist der gespeicherte Netto-
 // Betrag gleich dem Zeilenbetrag (die Margin-VAT steckt darin); sie wird hier abgezogen. Dieselbe Regel wie
 // `netOfInvoice` in sales-metrics.ts (Business Reports), damit Analytics und Reports dieselbe Zahl zeigen.
-const NETTO_SQL = `(i.net_amount - COALESCE((SELECT SUM(ml.vat_amount) FROM invoice_lines ml WHERE ml.invoice_id = i.id AND ml.tax_scheme = 'MARGIN'), 0))`;
+const MARGIN_VAT_SQL = `COALESCE((SELECT SUM(ml.vat_amount) FROM invoice_lines ml WHERE ml.invoice_id = i.id AND ml.tax_scheme = 'MARGIN'), 0)`;
+const NETTO_SQL = `(i.net_amount - ${MARGIN_VAT_SQL})`;
+// Gewinn ohne jede VAT: `margin_snapshot` enthält bei MARGIN-Zeilen die Margin-VAT — einmal abziehen (wie `profitOfInvoice`).
+const GEWINN_SQL = () => `(i.margin_snapshot - ${invoiceCostCorrectionSql()} - ${MARGIN_VAT_SQL})`;
 
 // Anteilige Cash-Refunds auf FINAL-Invoices (cash + pro-rata net/profit). Geteilt von
 // Sales- und Finance-Block (vorher 2x identisch dupliziert). All-time (kein Period-Filter,
@@ -62,7 +65,7 @@ function finalRefundTotals(branchId: string): { cash: number; net: number; profi
   const rows = qry(
     `SELECT COALESCE(SUM(r.refund_paid_amount), 0)                                                  AS cash,
             COALESCE(SUM(r.refund_paid_amount * (${NETTO_SQL} / NULLIF(i.gross_amount, 0))), 0)  AS net,
-            COALESCE(SUM(r.refund_paid_amount * ((i.margin_snapshot - ${corr}) / NULLIF(i.gross_amount, 0))), 0)  AS profit
+            COALESCE(SUM(r.refund_paid_amount * ((i.margin_snapshot - ${corr} - ${MARGIN_VAT_SQL}) / NULLIF(i.gross_amount, 0))), 0)  AS profit
        FROM sales_returns r
        JOIN invoices i ON i.id = r.invoice_id
       WHERE i.branch_id = ? AND i.status = 'FINAL'`,
@@ -83,7 +86,7 @@ export function salesFor(ctx: BusinessReadContext) {
     const invoices = qry(
       `SELECT COUNT(*) as cnt, COALESCE(SUM(i.gross_amount),0) as gross,
               COALESCE(SUM(${NETTO_SQL}),0) as net,
-              COALESCE(SUM(i.margin_snapshot - ${invoiceCostCorrectionSql()}),0) as profit,
+              COALESCE(SUM(${GEWINN_SQL()}),0) as profit,
               COALESCE(SUM(i.purchase_price_snapshot + ${invoiceCostCorrectionSql()}),0) as cost
        FROM invoices i WHERE i.branch_id = ? AND i.status = 'FINAL'`,
       [branchId]
@@ -235,7 +238,7 @@ export function financeFor(ctx: BusinessReadContext) {
     const rev = qry(
       `SELECT COALESCE(SUM(${NETTO_SQL}),0) as net,
               COALESCE(SUM(i.gross_amount),0) as gross,
-              COALESCE(SUM(i.margin_snapshot - ${invoiceCostCorrectionSql()}),0) as profit
+              COALESCE(SUM(${GEWINN_SQL()}),0) as profit
        FROM invoices i WHERE i.branch_id = ? AND i.status = 'FINAL'`,
       [branchId]
     );

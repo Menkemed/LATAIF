@@ -279,7 +279,8 @@ const purchaseLive = (db: Db, pid: string, account: string, dir: string): number
   const ilId = s(db, 'SELECT id FROM invoice_lines WHERE invoice_id = ?', [inv]);
   const fpVorher = S(vatFingerprint(inv));
   const metricsVorher = computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, []);
-  ok(eq(metricsVorher.profit, 150), `C Gewinn vor der Korrektur 150 (${metricsVorher.profit})`);
+  // SALES-METRICS-VAT (Owner 13.12.): der Report-Gewinn ist ohne jede VAT — Marge 150 − Margin-VAT 13,636 = 136,364.
+  ok(eq(metricsVorher.profit, 136.364), `C Gewinn vor der Korrektur 150 − Margin-VAT 13,636 = 136,364 (${metricsVorher.profit})`);
   invariant(db, 'C vorher');
 
   const rabatt = meldung(() => editIt(db, { purchaseId: pid, reason: 'Rabatt', lines: [{ lineId, unitPrice: 500 }], correctionKind: 'SUPPLIER_DISCOUNT' }));
@@ -306,9 +307,9 @@ const purchaseLive = (db: Db, pid: string, account: string, dir: string): number
   invariant(db, 'C nach Korrektur');
   // Gewinn wirtschaftlich korrigiert (+50) — in der Periode des Verkaufs.
   const metrics = computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, []);
-  ok(eq(metrics.profit, 200), `C Gewinnbericht 200 statt 150 (${metrics.profit})`);
+  ok(eq(metrics.profit, 181.818), `C Gewinnbericht 200 − Margin-VAT 18,182 = 181,818 statt 136,364 (${metrics.profit})`);
   const okt = computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, [], { from: '2026-10-01T00:00:00.000Z', to: '2026-10-31T23:59:59.999Z' });
-  ok(eq(okt.profit, 200), `C …im Monat des Verkaufs (${okt.profit})`);
+  ok(eq(okt.profit, 181.818), `C …im Monat des Verkaufs (${okt.profit})`);
   const invStore = loadInvoicesFor({ branchId: 'branch-main' } as never).invoices.find((i) => i.id === inv)!;
   ok(eq(invStore.costCorrection ?? 0, 0) && eq(invStore.lines[0].costCorrection ?? 0, 0) && eq(invStore.lines[0].purchasePriceSnapshot ?? 0, 500),
     'C die Rechnung im Store trägt den Einstand selbst (keine Zusatz-Korrektur)');
@@ -824,7 +825,7 @@ const purchaseLive = (db: Db, pid: string, account: string, dir: string): number
   };
   const okt = { from: '2026-10-01T00:00:00.000Z', to: '2026-10-31T23:59:59.999Z' };
   const jan = { from: '2027-01-01T00:00:00.000Z', to: '2027-01-31T23:59:59.999Z' };
-  ok(eq(computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, [], okt).profit, 150), 'N Oktober vorher: Gewinn 150');
+  ok(eq(computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, [], okt).profit, 136.364), 'N Oktober vorher: Gewinn 150 − Margin-VAT 13,636 = 136,364 (SALES-METRICS-VAT)');
 
   // Die Korrektur am 10.01.2027 (Monat B, neues Quartal): Einkaufspreis war falsch erfasst, 550 → 500.
   const ctxJan = { ...CTX, now: '2027-01-10T10:00:00.000Z' };
@@ -835,7 +836,7 @@ const purchaseLive = (db: Db, pid: string, account: string, dir: string): number
   ok(S(cc) === S(['2027-01-10', SDATE, 'REVIEW', 4.545]), `N zwei Daten: gebucht 10.01.2027, zugeordnet ${SDATE}; VAT nur gekennzeichnet (${S(cc)})`);
 
   // Gewinn: Monat A trägt die Korrektur, Monat B nicht.
-  ok(eq(computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, [], okt).profit, 200), 'N Oktober nachher: Gewinn 200 (Monat A)');
+  ok(eq(computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, [], okt).profit, 186.364), 'N Oktober nachher: Gewinn +50 = 186,364 (Monat A; gemeldete Rechnung, Margin-VAT bleibt 13,636)');
   ok(eq(computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, [], jan).profit, 0), 'N Januar: kein zusätzlicher Gewinn (+50 nicht doppelt)');
 
   // Hauptbuch: der Oktober bleibt Buchstabe für Buchstabe; die Korrektur steht im Januar, ohne VAT-Konto.

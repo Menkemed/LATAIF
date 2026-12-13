@@ -3,7 +3,8 @@
 // Analytics → Finance zählt die Margin-VAT genau einmal. Business Reports (computeSalesMetrics über loadSalesData,
 // derselbe Weg wie Executive Summary/AI) und Analytics (salesFor/financeFor, eigene SQL) müssen dieselbe Zahl zeigen.
 // Geprüft: ZERO, VAT_10, MARGIN, gemischte Rechnung, Retoure/Credit Note (wirksam und nur beantragt), Vorsteuer,
-// Zeitraumfilter, UNPAID/PARTIAL (zählen nirgends), Gewinn ohne zweite VAT-Verrechnung.
+// Zeitraumfilter, UNPAID/PARTIAL (zählen nirgends). Nachtrag: VAT-Aufschlüsselung (Standard/Margin/Total), Gewinn ohne
+// jede VAT (Margin-VAT genau einmal abgezogen), Einstandskorrektur (Additional Costs/D1) weiter berücksichtigt.
 // Nur künstliche Testdaten (In-Memory-sql.js). Run: node test/reports/sales-metrics-vat-net.test.ts
 // ════════════════════════════════════════════════════════════════════════════
 import { readFileSync, existsSync } from 'node:fs';
@@ -118,12 +119,15 @@ let m = bericht();
 const GROSS = 110 + 200 + 1100 + 605, VAT_ALL = 10 + 0 + 20 + 15, NET = GROSS - VAT_ALL;
 ok(m.count === 4 && eq(m.gross, GROSS), `Business Reports: nur die 4 voll bezahlten Rechnungen, Gross ${GROSS} (${m.count} / ${m.gross})`);
 ok(eq(m.net, NET), `Business Reports: Net Revenue ${NET} = ${GROSS} − ${VAT_ALL} VAT (vorher 2.000 = Margin-VAT 30 nicht abgezogen) (${m.net})`);
-ok(eq(m.vat, 15), `Business Reports: „VAT Collected“ bleibt die sichtbare 10%-VAT 15 (${m.vat})`);
-ok(eq(m.profit, 40 + 50 + 220 + 130) && eq(m.cost, 60 + 150 + 880 + 470), `Gewinn/Einstand unverändert (keine zweite VAT-Verrechnung): Gewinn ${m.profit}, Einstand ${m.cost}`);
+ok(eq(m.vat, 15) && eq(m.marginVat, 30) && eq(m.totalVat, VAT_ALL), `Business Reports: Standard VAT 15, Margin VAT 30, Total Sales VAT ${VAT_ALL} (${m.vat} / ${m.marginVat} / ${m.totalVat})`);
+ok(eq(m.gross - m.totalVat, m.net), 'Gross Revenue − Total Sales VAT = Net Revenue');
+const PROFIT = (40 + 50 + 220 + 130) - 30;
+ok(eq(m.profit, PROFIT) && eq(m.cost, 60 + 150 + 880 + 470), `Gewinn ohne VAT: Marge 440 − Margin-VAT 30 = ${PROFIT}, einmal abgezogen; Einstand unverändert (${m.profit} / ${m.cost})`);
+ok(eq(m.profit, m.net - m.cost), `Gewinn = Net Revenue − Einstand (${m.net} − ${m.cost})`);
 let a = analytics();
 ok(eq(a.s.grossRevenue, GROSS) && eq(a.s.netRevenue, NET) && eq(a.f.grossRevenue, GROSS) && eq(a.f.netRevenue, NET),
   `Analytics Sales und Finance: Gross ${GROSS}, Net ${NET} — gleich wie Business Reports (${a.s.netRevenue} / ${a.f.netRevenue})`);
-ok(eq(a.s.totalProfit, m.profit) && eq(a.f.profitAfterVat, m.profit), `Analytics: Gewinn gleich wie Business Reports (${a.s.totalProfit})`);
+ok(eq(a.s.totalProfit, m.profit) && eq(a.f.profitAfterVat, m.profit), `Analytics: Total Profit und Profit after VAT = ${m.profit}, gleich wie Business Reports (${a.s.totalProfit} / ${a.f.profitAfterVat})`);
 ok(eq(a.s.marginPct, (m.profit / NET) * 100), `Analytics: Margin % = Gewinn / Netto (${a.s.marginPct.toFixed(2)} %)`);
 
 console.log('2 Analytics → Finance: Margin-VAT genau einmal; Vorsteuer');
@@ -144,15 +148,26 @@ DB.run(`INSERT INTO sales_returns (id, branch_id, return_number, invoice_id, cus
   VALUES ('ret-c','branch-main','RET-2','C-MARGIN','cust-1','REFUNDED',550,'2026-11-15',550,?)`, [NOW]);
 m = bericht();
 ok(eq(m.gross, GROSS - 550) && eq(m.net, NET - 540), `halbe Retoure auf MARGIN-Rechnung: Gross −550, Net −540 (= 1.080 × ½, Margin-VAT anteilig mit) (${m.net})`);
-ok(eq(m.profit, 440 - 110), `Gewinn anteilig −110, einmal (${m.profit})`);
+ok(eq(m.profit, PROFIT - 100) && eq(m.marginVat, 20) && eq(m.gross - m.totalVat, m.net), `Gewinn anteilig −100 (= (220 − 20) × ½), Margin-VAT anteilig 30 → 20, Gross − Total VAT = Net (${m.profit})`);
 a = analytics();
 ok(eq(a.s.netRevenue, m.net) && eq(a.f.netRevenue, m.net) && eq(a.f.grossRevenue, m.gross), `Analytics nach Retoure gleich wie Business Reports: Net ${a.f.netRevenue}`);
+ok(eq(a.s.totalProfit, m.profit) && eq(a.f.profitAfterVat, m.profit), `Analytics-Gewinn nach Retoure gleich: ${a.f.profitAfterVat}`);
+
+console.log('3b Einstandskorrektur nach dem Verkauf (Additional Costs / Einkauf korrigiert, D1)');
+DB.run(`INSERT INTO cost_corrections (id, branch_id, correction_number, purchase_id, purchase_line_id, edit_id, kind, invoice_id, invoice_line_id, quantity,
+    old_unit_cost, new_unit_cost, unit_delta, amount, booking_date, economic_date, status, created_at)
+  VALUES ('cc-1','branch-main','CC-1','pur-1','pl-1','ed-1','ENTRY_ERROR','D-MIXED','D-MIXED-L0',1,440,455,15,15,'2026-11-20','2026-08-05','ACTIVE',?)`, [NOW]);
+m = bericht();
+ok(eq(m.profit, PROFIT - 100 - 15) && eq(m.net, NET - 540), `Korrektur +15 Einstand: Gewinn −15, Umsatz/VAT unverändert (${m.profit})`);
+a = analytics();
+ok(eq(a.s.totalProfit, m.profit) && eq(a.f.profitAfterVat, m.profit), `Analytics berücksichtigt die Korrektur gleich (${a.f.profitAfterVat})`);
 
 console.log('4 Zeitraumfilter');
 const q4 = bericht('2026-10-01T00:00:00.000Z', '2026-12-31T23:59:59.999Z');
 ok(q4.count === 3 && eq(q4.gross, 110 + 200 + 1100 - 550) && eq(q4.net, 100 + 200 + 1080 - 540), `Q4: A, B, C mit Retoure → Net ${q4.net}`);
 const q3 = bericht('2026-07-01T00:00:00.000Z', '2026-09-30T23:59:59.999Z');
 ok(q3.count === 1 && eq(q3.gross, 605) && eq(q3.net, 590), `Q3: gemischte Rechnung → Net 590 = 605 − 10 Margin-VAT − 5 VAT (${q3.net})`);
+ok(eq(q3.vat, 5) && eq(q3.marginVat, 10) && eq(q3.totalVat, 15) && eq(q3.profit, 130 - 10 - 15), `Q3: Standard 5, Margin 10, Total 15; Gewinn 130 − 10 − 15 = 105 (${q3.profit})`);
 ok(eq(q3.net + q4.net, m.net), 'Q3 + Q4 = Gesamt');
 
 console.log('5 Abgrenzung: nichts außerhalb der Report-Berechnung geändert');
@@ -161,6 +176,9 @@ bericht(); analytics();
 const nachher = DB.exec("SELECT SUM(net_amount), SUM(vat_amount), SUM(gross_amount), SUM(margin_snapshot) FROM invoices")[0].values[0].map(Number);
 ok(JSON.stringify(stand) === JSON.stringify(nachher), 'Rechnungen: gespeicherte Netto/VAT/Brutto/Marge unverändert (Reports lesen nur)');
 ok(!/net_amount|netOfInvoice|NETTO_SQL/.test(src('src/core/tax/nbr-export.ts').replace(/\/\/.*$/gm, '')), 'NBR-Export benutzt die geänderte Netto-Regel nicht');
+ok(/data-report-sales-vat/.test(src('src/pages/reports/BusinessReportsPage.tsx')) && /STANDARD VAT/.test(src('src/pages/reports/BusinessReportsPage.tsx')) && /MARGIN VAT"/.test(src('src/pages/reports/BusinessReportsPage.tsx')) && /TOTAL SALES VAT/.test(src('src/pages/reports/BusinessReportsPage.tsx')),
+  'Business Reports zeigen Standard VAT, Margin VAT, Total Sales VAT');
+ok(/profitOfInvoice\(i\)/.test(src('src/pages/reports/BusinessReportsPage.tsx')) && !/effectiveMargin\(/.test(src('src/pages/reports/BusinessReportsPage.tsx')), 'Business Reports (Mitarbeiter, Liste): Gewinn ohne VAT');
 ok(/status = 'FINAL'/.test(src('src/core/reports/sales-metrics-loader.ts')) && /i\.status === 'FINAL'/.test(src('src/core/reports/sales-metrics.ts')), 'Zahlungsregel unverändert: nur FINAL (voll bezahlt) zählt');
 
 console.log(`\nsales-metrics VAT net: ${PASS} passed, ${fails.length} failed`);
