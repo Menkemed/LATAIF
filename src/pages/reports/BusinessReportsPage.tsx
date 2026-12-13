@@ -1,6 +1,6 @@
 // Plan §Reports — 8 strukturierte Reports mit Export
 // SALES / PROFIT / TAX / INVENTORY / EXPENSE / PAYABLES / RECEIVABLES / PARTNER
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, BarChart3, TrendingUp, Percent, Package, Wallet, ShoppingCart, FileText, UserPlus, Users } from 'lucide-react';
 import { PageLayout } from '@/components/layout/PageLayout';
@@ -33,6 +33,10 @@ import { partnerOpenRows } from '@/core/partners/partner-open-balances';
 import { customerFullName } from '@/core/customers/customer-name';
 import { productDisplayName } from '@/core/products/display-name';
 import { finalInvoicesInPeriod, expensesInPeriod, expenseTotalsByCategory } from '@/core/reports/report-period-lists';
+import { useListState } from '@/hooks/useListNav';
+import { calendarPeriodDays, dayRangeToIso } from '@/core/utils/calendar-period';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import type { InvoiceLine } from '@/core/models/types';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -114,37 +118,54 @@ function printPdf(title: string, rows: string[][]) {
 
 type ExportFormat = 'csv' | 'xlsx' | 'pdf';
 
-// Plan §Reports §4: Filter (Datum/Kategorie/Kunde/Supplier/Status) + §6: Live vs Period.
-type Period = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
+// UX-0136 — welche Filter in welchem Report wirken. Nur diese werden gezeigt und angewendet.
+type ReportFilter = 'category' | 'customer' | 'supplier';
+const REPORT_FILTERS: Record<ReportKey, ReportFilter[]> = {
+  sales: ['customer'],
+  profit: ['customer', 'category'],
+  tax: ['customer'],
+  inventory: ['category'],
+  expense: ['supplier'],
+  payables: ['supplier'],
+  receivables: ['customer'],
+  partner: [],
+  staff: ['customer'],
+};
+
+// Gewinn/Einstand EINER Rechnungszeile — dieselbe Formel wie bisher im Kategorie-Zweig des Profit-Reports.
+// PURCHASE-EDIT D1 — Einstand wirtschaftlich korrigiert; SALES-METRICS-VAT — Margin-VAT einmal abziehen.
+function lineProfit(l: InvoiceLine): number {
+  return (l.unitPrice - (l.purchasePriceSnapshot || 0)) * Math.max(1, l.quantity || 1) - (l.costCorrection || 0) - (l.taxScheme === 'MARGIN' ? (l.vatAmount || 0) : 0);
+}
+function lineCost(l: InvoiceLine): number {
+  return (l.purchasePriceSnapshot || 0) * Math.max(1, l.quantity || 1) + (l.costCorrection || 0);
+}
 
 export function BusinessReportsPage() {
   const navigate = useNavigate();
-  const [active, setActive] = useState<ReportKey>('sales');
-  const [period, setPeriod] = useState<Period>('month');
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo, setCustomTo] = useState('');
-  const [mode, setMode] = useState<'live' | 'period'>('period');
-  const [categoryFilter, setCategoryFilter] = useState<string>('');
-  const [customerFilter, setCustomerFilter] = useState<string>('');
-  const [supplierFilter, setSupplierFilter] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<string>('');
+  // UX-0136 — Report, Zeitraum und Filter bleiben beim Zurückgehen erhalten (wie Suche/Filter der Listen).
+  const [active, setActive] = useListState<ReportKey>('report', 'sales');
+  const [periodFrom, setPeriodFrom] = useListState<string>('periodFrom', () => calendarPeriodDays('this_month').from);
+  const [periodTo, setPeriodTo] = useListState<string>('periodTo', () => calendarPeriodDays('this_month').to);
+  const [categoryFilter, setCategoryFilter] = useListState<string>('categoryFilter', '');
+  const [customerFilter, setCustomerFilter] = useListState<string>('customerFilter', '');
+  const [supplierFilter, setSupplierFilter] = useListState<string>('supplierFilter', '');
+  const visibleFilters = REPORT_FILTERS[active];
+  // Nur die im aktiven Report wirksamen Filter zählen; die übrigen bleiben gemerkt, wirken hier aber nicht.
+  const catF = visibleFilters.includes('category') ? categoryFilter : '';
+  const custF = visibleFilters.includes('customer') ? customerFilter : '';
+  const supF = visibleFilters.includes('supplier') ? supplierFilter : '';
+  const activeFilterCount = [catF, custF, supF].filter(Boolean).length;
 
   // CENTRAL-UI-PARITY R4A — Bestand und Forderungen kommen aus den gemeinsamen Kernauskuenften;
   // die Berichte rechnen darauf und brauchen selbst keine Datenbank mehr.
   const bestand = useSharedRead('inventory.lot_aggregates.get', {}, lotAggregatesFor, { paare: [], fifo: [] }, []);
   const forderungen = useSharedRead('finance.receivables.get', {}, receivableRowsFor, { rows: [] }, []);
 
-  const periodRange = useMemo<{ from: string; to: string }>(() => {
-    const now = new Date();
-    const toIso = now.toISOString();
-    if (mode === 'live' || period === 'all') return { from: '1970-01-01', to: toIso };
-    if (period === 'today') return { from: new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(), to: toIso };
-    if (period === 'week') { const d = new Date(now); d.setDate(now.getDate() - 7); return { from: d.toISOString(), to: toIso }; }
-    if (period === 'month') { const d = new Date(now); d.setMonth(now.getMonth() - 1); return { from: d.toISOString(), to: toIso }; }
-    if (period === 'year') { const d = new Date(now); d.setFullYear(now.getFullYear() - 1); return { from: d.toISOString(), to: toIso }; }
-    if (period === 'custom') return { from: customFrom || '1970-01-01', to: customTo ? customTo + 'T23:59:59' : toIso };
-    return { from: '1970-01-01', to: toIso };
-  }, [mode, period, customFrom, customTo]);
+  // UX-0136 — Kalenderzeitraum (Ortszeit-Tage, beide inklusive) als ISO-Grenzen für die bestehenden Vergleiche.
+  const periodRange = useMemo(() => dayRangeToIso({ from: periodFrom, to: periodTo }), [periodFrom, periodTo]);
+  // Dieselbe Periode als Kalendertage — für Felder, die ein reines Datum speichern (Refund-, Handels-, Bulk-Tage).
+  const periodDays = useMemo(() => ({ from: periodFrom || '0000-01-01', to: periodTo || '9999-12-31' }), [periodFrom, periodTo]);
 
   const { invoices, loadInvoices } = useInvoiceStore();
   const { products, categories, loadProducts, loadCategories } = useProductStore();
@@ -169,17 +190,25 @@ export function BusinessReportsPage() {
 
   // Plan §Reports §4+6: Zeitraum-Filter auf Invoice-Liste.
   const filteredInvoices = useMemo(() => {
+    // UX-0136 — der Status-Filter entfällt: Sales/Profit/Tax/Staff zählen ohnehin nur FINAL (UNPAID/PARTIAL nie Umsatz).
     return invoices.filter(i => {
-      if (statusFilter && i.status !== statusFilter) return false;
-      if (customerFilter && i.customerId !== customerFilter) return false;
+      if (custF && i.customerId !== custF) return false;
       const when = i.issuedAt || i.createdAt;
       if (!when) return true;
       return when >= periodRange.from && when <= periodRange.to;
     });
-  }, [invoices, periodRange, statusFilter, customerFilter]);
+  }, [invoices, periodRange, custF]);
 
   // REPORT-PERIOD-LISTS — genau die FINAL-Rechnungen, die in Sales/Profit/Tax der Periode zählen (Liste unter dem Report).
   const periodFinalInvoices = useMemo(() => finalInvoicesInPeriod(filteredInvoices, periodRange), [filteredInvoices, periodRange]);
+  // Profit mit Kategorie-Filter: nur die Zeilen dieser Kategorie; die Liste zeigt nur Rechnungen mit solchen Zeilen.
+  const categoryLinesOf = useMemo(() => {
+    const catById = new Map(products.map(p => [p.id, p.categoryId]));
+    return (i: { lines: InvoiceLine[] }) => i.lines.filter(l => !!l.productId && catById.get(l.productId) === catF);
+  }, [products, catF]);
+  const profitListInvoices = useMemo(
+    () => (catF ? periodFinalInvoices.filter(i => categoryLinesOf(i).length > 0) : periodFinalInvoices),
+    [periodFinalInvoices, catF, categoryLinesOf]);
   const customerNameOf = (customerId?: string | null): string => {
     const c = customerId ? customers.find(x => x.id === customerId) : undefined;
     return c ? customerFullName(c) || c.company || '\u2014' : '\u2014';
@@ -206,7 +235,7 @@ export function BusinessReportsPage() {
       const paid = r.refundPaidAmount || 0;
       if (paid <= 0) continue;
       const when = r.refundPaidDate || r.returnDate;
-      if (when && (when < periodRange.from.split('T')[0] || when > periodRange.to.split('T')[0])) continue;
+      if (when && (when < periodDays.from || when > periodDays.to)) continue;
       const mKey = (when || '').substring(0, 7);
       if (mKey) byMonth[mKey] = (byMonth[mKey] || 0) - paid;
     }
@@ -219,28 +248,19 @@ export function BusinessReportsPage() {
       net: m.net,
       byMonth,
     };
-  }, [filteredInvoices, salesReturns, periodRange]);
+  }, [filteredInvoices, salesReturns, periodRange, periodDays]);
 
   // ── Profit Report (Plan §Reports §B) — optional Category-Filter via invoice_lines
   // Refunds: pro-rata Profit-Anteil abziehen wenn KEIN Category-Filter aktiv (Filter
   // bricht die Aggregation, bleibt unverändert — würde sonst falsch zuordnen).
   const profitReport = useMemo(() => {
     let profit = 0, cost = 0;
-    if (categoryFilter) {
+    if (catF) {
       // Kategorie-Filter: per-Line aggregieren (die SSOT-Funktion filtert nicht nach
       // Kategorie). Refunds bleiben hier wie bisher unberücksichtigt (Filter bricht die
-      // Zuordnung — würde sonst falsch verteilen).
-      const finalInvs = filteredInvoices.filter(i => i.status === 'FINAL');
-      for (const i of finalInvs) {
-        for (const l of i.lines) {
-          const prod = products.find(p => p.id === l.productId);
-          if (prod?.categoryId === categoryFilter) {
-            // PURCHASE-EDIT D1 — der Einstand der Zeile wirtschaftlich korrigiert (Verkaufstag + Korrektur).
-            // SALES-METRICS-VAT — Gewinn ohne VAT: bei MARGIN-Zeilen steckt die Margin-VAT im Zeilenpreis, einmal abziehen.
-            profit += (l.unitPrice - (l.purchasePriceSnapshot || 0)) * Math.max(1, l.quantity || 1) - (l.costCorrection || 0) - (l.taxScheme === 'MARGIN' ? (l.vatAmount || 0) : 0);
-            cost += (l.purchasePriceSnapshot || 0) * Math.max(1, l.quantity || 1) + (l.costCorrection || 0);
-          }
-        }
+      // Zuordnung — würde sonst falsch verteilen). Dieselben Zeilen zeigt die Liste darunter.
+      for (const i of periodFinalInvoices) {
+        for (const l of categoryLinesOf(i)) { profit += lineProfit(l); cost += lineCost(l); }
       }
     } else {
       // Phase 2 — profit/cost aus dem zentralen SSOT (FINAL-only, Refunds anteilig ab).
@@ -250,7 +270,7 @@ export function BusinessReportsPage() {
     }
     const margin = salesReport.gross > 0 ? (profit / salesReport.gross) * 100 : 0;
     return { profit, cost, margin };
-  }, [filteredInvoices, salesReport.gross, categoryFilter, products, salesReturns, periodRange]);
+  }, [filteredInvoices, periodFinalInvoices, salesReport.gross, catF, categoryLinesOf, salesReturns, periodRange]);
 
   // PARTNER-ITEMS — gemeinsam gekaufte Artikel in derselben Realisierungsregel (voll bezahlte
   // Rechnungen, Rechnungsdatum in der Periode). „Total Profit" oben behält seine Bedeutung und
@@ -279,7 +299,7 @@ export function BusinessReportsPage() {
     for (const t of scrapTrades) {
       if (t.status !== 'completed') continue;
       const when = (t.tradeDate || '').slice(0, 10);
-      if (when && (when < periodRange.from.slice(0, 10) || when > periodRange.to.slice(0, 10))) continue;
+      if (when && (when < periodDays.from || when > periodDays.to)) continue;
       spread += t.profit || 0;
       weight += t.weightGrams || 0;
       grossSale += t.salePrice || 0;
@@ -287,7 +307,7 @@ export function BusinessReportsPage() {
       count++;
     }
     return { spread, weight, count, grossSale, grossPurchase };
-  }, [scrapTrades, periodRange]);
+  }, [scrapTrades, periodDays]);
 
   // ── Tax Report (Plan §Reports §C)
   const taxReport = useMemo(() => {
@@ -314,10 +334,11 @@ export function BusinessReportsPage() {
     const items: { id: string; name: string; category: string; qty: number; value: number }[] = [];
     const inStock = products.filter(p =>
       (p.stockStatus === 'in_stock' || p.stockStatus === 'IN_STOCK') && p.sourceType === 'OWN' && !p.id.startsWith('bulk-')
+      && (!catF || p.categoryId === catF)
     );
     const agg = new Map(bestand.paare);
     let totalCount = 0, totalValue = 0;
-    const byCat: Record<string, { count: number; value: number; name: string }> = {};
+    const byCat: Record<string, { id: string; count: number; value: number; name: string }> = {};
     for (const p of inStock) {
       const c = categories.find(x => x.id === p.categoryId);
       const name = c?.name || 'Uncategorized';
@@ -326,7 +347,7 @@ export function BusinessReportsPage() {
       const val = a ? a.totalValue : p.purchasePrice * (p.quantity || 1);
       totalCount += qty;
       totalValue += val;
-      const e = byCat[p.categoryId] || { count: 0, value: 0, name };
+      const e = byCat[p.categoryId] || { id: p.categoryId || 'none', count: 0, value: 0, name };
       e.count += qty; e.value += val; e.name = name;
       byCat[p.categoryId] = e;
       items.push({ id: p.id, name: productDisplayName(p) || p.sku || p.id, category: name, qty, value: val });
@@ -334,18 +355,20 @@ export function BusinessReportsPage() {
     items.sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
     const bulkValue = (bestand.bulkValueFils ?? 0) / 1000;
     const rows = Object.values(byCat);
-    if (bulkValue > 0) rows.push({ count: 0, value: bulkValue, name: 'Bulk metal (by weight)' });
-    const from = periodRange.from.slice(0, 10);
-    const to = periodRange.to.slice(0, 10);
+    // Bulk-Metall gehört keiner Kategorie — bei aktivem Kategorie-Filter nicht dazu.
+    const bulkIn = !catF && bulkValue > 0;
+    if (bulkIn) rows.push({ id: 'bulk-metal', count: 0, value: bulkValue, name: 'Bulk metal (by weight)' });
+    const from = periodDays.from;
+    const to = periodDays.to;
     const bulkLoss = (bestand.bulkLossByDay ?? []).filter(([d]) => d >= from && d <= to).reduce((s, [, v]) => s + v, 0) / 1000;
-    return { count: totalCount, value: totalValue + bulkValue, byCat: rows, bulkLoss, items };
-  }, [products, categories, bestand, periodRange]);
+    return { count: totalCount, value: totalValue + (bulkIn ? bulkValue : 0), byCat: rows, bulkLoss: catF ? 0 : bulkLoss, items };
+  }, [products, categories, bestand, periodDays, catF]);
 
   // ── Expense Report (Plan §Reports §E)
   const expenseReport = useMemo(() => {
     // REPORT-PERIOD-LISTS — der Expense-Report folgt jetzt der gewählten Periode (vorher: immer alle Ausgaben).
     // Dieselbe Regel wie getTotalsByCategory (stornierte zählen nicht), nur auf das Ausgabedatum der Periode.
-    const list = expensesInPeriod(expenses, periodRange);
+    const list = expensesInPeriod(expenses, periodRange).filter(e => !supF || e.supplierId === supF);
     const totals = expenseTotalsByCategory(list);
     // v0.6.0 — Inventory-Kosten sind kapitalisierte Herstellkosten (COGS), keine
     // laufende Betriebsausgabe → vom operativen Total ausgeschlossen.
@@ -360,7 +383,7 @@ export function BusinessReportsPage() {
       byMonth[m] = (byMonth[m] || 0) + e.amount;
     }
     return { total, totals, byMonth, list };
-  }, [expenses, periodRange]);
+  }, [expenses, periodRange, supF]);
 
   // ── Payables Report (Plan §Reports §F)
   const payablesReport = useMemo(() => {
@@ -370,12 +393,13 @@ export function BusinessReportsPage() {
       totalPurchases: s.totalPurchases || 0,
       totalPaid: s.totalPaid || 0,
       outstanding: s.outstandingBalance || 0,
-    })).filter(s => s.outstanding > 0);
+    })).filter(s => s.outstanding > 0 && (!supF || s.id === supF));
     const total = bySupplier.reduce((s, x) => s + x.outstanding, 0);
     // PARTNER — offene Auszahlungen aus gemeinsam gekauften Artikeln: der offene Stand der Partnerlogik,
     // getrennt von den Lieferanten ausgewiesen (die Lieferantensumme bleibt, wie sie war).
     const byPartner: Record<string, { name: string; outstanding: number; count: number }> = {};
-    for (const r of partnerOpenRows(itemOverview)) {
+    // Mit Lieferanten-Filter keine Partnerzeilen (ein Partner ist kein Lieferant).
+    for (const r of supF ? [] : partnerOpenRows(itemOverview)) {
       if (r.side !== 'PAYABLE') continue;
       const e = byPartner[r.partnerId] || { name: r.partnerName, outstanding: 0, count: 0 };
       e.outstanding += r.open; e.count += 1;
@@ -383,7 +407,7 @@ export function BusinessReportsPage() {
     }
     const partners = Object.values(byPartner);
     return { total, bySupplier, byPartner: partners, partnerTotal: partners.reduce((s, x) => s + x.outstanding, 0) };
-  }, [suppliers, itemOverview]);
+  }, [suppliers, itemOverview, supF]);
 
   // ── Receivables Report (Plan §Reports §G)
   // SSOT: receivablesBreakdown() deckt ALLE Forderungsquellen ab (Invoice,
@@ -394,15 +418,18 @@ export function BusinessReportsPage() {
     // PARTNER — die Aufstellung enthält auch, was Partner schulden. Jede Zeile zählt genau einmal:
     // Kunden in der Kundensumme (unverändert), Partner getrennt darunter.
     const rows = forderungen.rows.filter((r) => r.source !== 'PARTNER');
+    // UX-0136 — Kunden-Filter: nur die Zeilen dieses Kunden (Summe und Liste aus denselben Zeilen).
+    const kundenzeilen = custF ? rows.filter((r) => r.customerId === custF) : rows;
     const byCustomer: Record<string, { id: string; name: string; outstanding: number; count: number }> = {};
-    for (const r of rows) {
+    for (const r of kundenzeilen) {
       const e = byCustomer[r.customerId] || { id: r.customerId, name: r.customerName, outstanding: 0, count: 0 };
       e.outstanding += r.open; e.count += 1;
       byCustomer[r.customerId] = e;
     }
-    const total = rows.reduce((s, r) => s + r.open, 0);
+    const total = kundenzeilen.reduce((s, r) => s + r.open, 0);
     const byPartner: Record<string, { name: string; outstanding: number; count: number }> = {};
-    for (const r of forderungen.rows) {
+    // Mit Kunden-Filter keine Partnerzeilen.
+    for (const r of custF ? [] : forderungen.rows) {
       if (r.source !== 'PARTNER') continue;
       const key = r.partnerId || r.customerName;
       const e = byPartner[key] || { name: r.customerName, outstanding: 0, count: 0 };
@@ -411,7 +438,7 @@ export function BusinessReportsPage() {
     }
     const partners = Object.values(byPartner);
     return { total, byCustomer: Object.values(byCustomer), byPartner: partners, partnerTotal: partners.reduce((s, x) => s + x.outstanding, 0) };
-  }, [forderungen, invoices, customers, repairs, transfers, consignments]);
+  }, [forderungen, custF]);
 
   // ── Partner Report (Plan §Reports §H)
   const partnerReport = useMemo(() => {
@@ -648,8 +675,51 @@ export function BusinessReportsPage() {
     }
   }
 
+  // UX-0136 — die Einzellisten unter dem Report gehen mit in den Export (dieselben Zeilen wie auf dem Bildschirm).
+  function buildDetailRows(): string[][] {
+    const day = (iso?: string | null) => String(iso || '').slice(0, 10);
+    const invRows = (list: typeof periodFinalInvoices, amount: (i: (typeof periodFinalInvoices)[number]) => string[], head: string[]) => [
+      ['Date', 'Invoice #', 'Client', ...head],
+      ...list.map(i => [day(i.issuedAt || i.createdAt), formatInvoiceDisplayShort(i), customerNameOf(i.customerId), ...amount(i)]),
+    ];
+    switch (active) {
+      case 'sales': return invRows(periodFinalInvoices, i => [i.grossAmount.toFixed(3)], ['Gross']);
+      case 'profit': return invRows(profitListInvoices, i => {
+        const ls = catF ? categoryLinesOf(i) : null;
+        const co = ls ? ls.reduce((s, l) => s + lineCost(l), 0) : effectiveCost(i);
+        const pr = ls ? ls.reduce((s, l) => s + lineProfit(l), 0) : profitOfInvoice(i);
+        return [co.toFixed(3), pr.toFixed(3)];
+      }, ['Cost', 'Profit']);
+      case 'tax': return invRows(periodFinalInvoices, i => {
+        let v10 = 0, mv = 0;
+        for (const l of i.lines) {
+          if (l.taxScheme === 'VAT_10') v10 += l.vatAmount;
+          else if (l.taxScheme === 'MARGIN') mv += vatEngine.marginVatOfLine(l.lineTotal, l.purchasePriceSnapshot, l.quantity, l.vatRate);
+        }
+        return [v10.toFixed(3), mv.toFixed(3)];
+      }, ['VAT 10%', 'Margin VAT']);
+      case 'expense': return [
+        ['Date', 'Expense #', 'Category', 'Description', 'Amount'],
+        ...expenseReport.list.map(e => [day(e.expenseDate), e.expenseNumber, e.category, e.description || '', e.amount.toFixed(3)]),
+      ];
+      case 'inventory': return [
+        ['Item', 'Category', 'Qty', 'Value (cost)'],
+        ...inventoryReport.items.map(it => [it.name, it.category, String(it.qty), it.value.toFixed(3)]),
+      ];
+      default: return [];
+    }
+  }
+
   function handleExport(format: ExportFormat) {
-    const { title, rows } = buildReportRows();
+    const built = buildReportRows();
+    const detail = buildDetailRows();
+    const rows = detail.length > 1 ? [...built.rows, [''], ...detail] : built.rows;
+    const filterText = [
+      catF ? `Category: ${categories.find(c => c.id === catF)?.name || catF}` : '',
+      custF ? `Customer: ${customerNameOf(custF)}` : '',
+      supF ? `Supplier: ${suppliers.find(s => s.id === supF)?.name || supF}` : '',
+    ].filter(Boolean).join(' · ');
+    const title = `${built.title} · ${periodFrom || 'start'} – ${periodTo || 'today'}${filterText ? ' · ' + filterText : ''}`;
     const base = `report_${active}`;
     if (format === 'csv') downloadCsv(`${base}.csv`, rows);
     else if (format === 'xlsx') downloadExcel(`${base}.xls`, title, rows);
@@ -668,74 +738,42 @@ export function BusinessReportsPage() {
         </div>
       }
     >
-      {/* Plan §Reports §6: Live vs Period Toggle */}
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, alignItems: 'center', flexWrap: 'wrap' }}>
-        <span className="text-overline">MODE</span>
-        {(['live', 'period'] as const).map(m => (
-          <button key={m} onClick={() => setMode(m)} style={{
-            padding: '5px 12px', fontSize: 12, borderRadius: 999, cursor: 'pointer',
-            border: '1px solid ' + (mode === m ? '#0F0F10' : '#D5D9DE'),
-            background: mode === m ? '#0F0F10' : 'transparent',
-            color: mode === m ? '#FFFFFF' : '#6B7280',
-          }}>{m === 'live' ? 'Live (all time)' : 'Period'}</button>
-        ))}
-      </div>
+      {/* UX-0136 — ein Kalenderzeitraum für alle Reports (All Time = früher „Live"); bleibt beim Zurückgehen erhalten. */}
+      <DateRangeFilter from={periodFrom} to={periodTo} testId="reports"
+        onChange={(f, t) => { setPeriodFrom(f); setPeriodTo(t); }} />
 
-      {/* Plan §Reports §4: Filter — Datum / Kategorie / Kunde / Supplier / Status */}
-      {mode === 'period' && (
-        <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-          <span className="text-overline">PERIOD</span>
-          {(['today', 'week', 'month', 'year', 'all', 'custom'] as const).map(p => (
-            <button key={p} onClick={() => setPeriod(p)} style={{
-              padding: '5px 10px', fontSize: 12, borderRadius: 999, cursor: 'pointer',
-              border: '1px solid ' + (period === p ? '#0F0F10' : '#D5D9DE'),
-              background: period === p ? '#0F0F10' : 'transparent',
-              color: period === p ? '#FFFFFF' : '#6B7280',
-            }}>{p === 'today' ? 'Today' : p === 'week' ? 'Week' : p === 'month' ? 'Month' : p === 'year' ? 'Year' : p === 'all' ? 'All' : 'Custom'}</button>
-          ))}
-          {period === 'custom' && (
-            <>
-              <input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)}
-                style={{ padding: '4px 8px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6 }} />
-              <span style={{ fontSize: 11, color: '#6B7280' }}>→</span>
-              <input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)}
-                style={{ padding: '4px 8px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6 }} />
-            </>
+      {/* Nur die Filter, die im gewählten Report wirken. */}
+      {(visibleFilters.length > 0) && (
+        <div style={{ display: 'flex', gap: 10, marginBottom: 24, flexWrap: 'wrap', alignItems: 'center' }} data-report-filters={visibleFilters.join(',')}>
+          {visibleFilters.includes('category') && (
+            <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} data-report-filter-category
+              style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
+              <option value="">All categories</option>
+              {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          )}
+          {visibleFilters.includes('customer') && (
+            <select value={customerFilter} onChange={e => setCustomerFilter(e.target.value)} data-report-filter-customer
+              style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
+              <option value="">All customers</option>
+              {customers.map(c => <option key={c.id} value={c.id}>{customerFullName(c)}</option>)}
+            </select>
+          )}
+          {visibleFilters.includes('supplier') && (
+            <select value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)} data-report-filter-supplier
+              style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
+              <option value="">All suppliers</option>
+              {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          )}
+          {activeFilterCount > 0 && (
+            <button onClick={() => { setCategoryFilter(''); setCustomerFilter(''); setSupplierFilter(''); }}
+              style={{ fontSize: 11, color: '#6B7280', background: 'transparent', border: 'none', cursor: 'pointer' }}>Clear filters</button>
           )}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 10, marginBottom: 24, flexWrap: 'wrap', alignItems: 'center' }}>
-        <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}
-          style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
-          <option value="">All categories</option>
-          {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <select value={customerFilter} onChange={e => setCustomerFilter(e.target.value)}
-          style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
-          <option value="">All customers</option>
-          {customers.map(c => <option key={c.id} value={c.id}>{customerFullName(c)}</option>)}
-        </select>
-        <select value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)}
-          style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
-          <option value="">All suppliers</option>
-          {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
-          style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF' }}>
-          <option value="">Any invoice status</option>
-          <option value="FINAL">FINAL</option>
-          <option value="PARTIAL">PARTIAL</option>
-          <option value="DRAFT">DRAFT</option>
-          <option value="CANCELLED">CANCELLED</option>
-        </select>
-        {(categoryFilter || customerFilter || supplierFilter || statusFilter) && (
-          <button onClick={() => { setCategoryFilter(''); setCustomerFilter(''); setSupplierFilter(''); setStatusFilter(''); }}
-            style={{ fontSize: 11, color: '#6B7280', background: 'transparent', border: 'none', cursor: 'pointer' }}>Clear filters</button>
-        )}
-      </div>
-
-      {/* Tabs */}
+{/* Tabs */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 24, overflowX: 'auto', paddingBottom: 4 }}>
         {REPORTS.map(r => (
           <button key={r.key} onClick={() => setActive(r.key)}
@@ -778,7 +816,10 @@ export function BusinessReportsPage() {
           </Card>
           <PeriodInvoiceList title="INVOICES IN PERIOD (FINAL)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
             onOpen={id => navigate(`/invoices/${id}`)}
-            amountOf={i => ({ label: 'Gross', node: <><Bhd v={i.grossAmount}/> BHD</> })} />
+            amountOf={i => ({ label: 'Gross', node: <><Bhd v={i.grossAmount}/> BHD</> })}
+            footer={<ListTotal label={Math.abs(periodFinalInvoices.reduce((s, i) => s + i.grossAmount, 0) - salesReport.gross) > 0.0005
+              ? 'Total of listed invoices (before returns — the Gross Revenue above deducts returns)' : 'Total of listed invoices'}
+              value={periodFinalInvoices.reduce((s, i) => s + i.grossAmount, 0)} />} />
         </div>
       )}
 
@@ -863,13 +904,19 @@ export function BusinessReportsPage() {
           )}
 
           {/* REPORT-PERIOD-LISTS — vorher: die ersten 20 FINAL-Rechnungen aller Zeiten; jetzt alle der Periode, anklickbar. */}
-          <PeriodInvoiceList title="FINAL INVOICES IN PERIOD (Profit per Invoice)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
+          <PeriodInvoiceList title={catF ? 'FINAL INVOICES IN PERIOD (Profit of the selected category per Invoice)' : 'FINAL INVOICES IN PERIOD (Profit per Invoice)'}
+            invoices={profitListInvoices} customerNameOf={customerNameOf}
             onOpen={id => navigate(`/invoices/${id}`)}
-            amountOf={i => ({
-              label: 'Profit',
-              extra: <span style={{ color: '#6B7280' }}>Cost: <Bhd v={effectiveCost(i)}/>{i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span>,
-              node: <span style={{ color: profitOfInvoice(i) >= 0 ? '#16A34A' : '#DC2626' }}>{profitOfInvoice(i) >= 0 ? '+' : ''}<Bhd v={profitOfInvoice(i)}/> BHD</span>,
-            })} />
+            amountOf={i => {
+              const ls = catF ? categoryLinesOf(i) : null;
+              const pr = ls ? ls.reduce((s, l) => s + lineProfit(l), 0) : profitOfInvoice(i);
+              const co = ls ? ls.reduce((s, l) => s + lineCost(l), 0) : effectiveCost(i);
+              return {
+                label: 'Profit',
+                extra: <span style={{ color: '#6B7280' }}>Cost: <Bhd v={co}/>{!ls && i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span>,
+                node: <span style={{ color: pr >= 0 ? '#16A34A' : '#DC2626' }}>{pr >= 0 ? '+' : ''}<Bhd v={pr}/> BHD</span>,
+              };
+            }} />
         </div>
       )}
 
@@ -912,7 +959,7 @@ export function BusinessReportsPage() {
           <Card>
             <span className="text-overline" style={{ marginBottom: 12, display: 'block' }}>STOCK BY CATEGORY</span>
             {inventoryReport.byCat.map(c => (
-              <div key={c.name} className="flex justify-between items-center" style={{ padding: '10px 0', borderBottom: '1px solid #E5E9EE', fontSize: 13 }}>
+              <div key={c.id} className="flex justify-between items-center" style={{ padding: '10px 0', borderBottom: '1px solid #E5E9EE', fontSize: 13 }}>
                 <span style={{ color: '#0F0F10' }}>{c.name}</span>
                 <div className="flex gap-6">
                   <span style={{ color: '#6B7280' }}>{c.count} items</span>
@@ -1158,7 +1205,17 @@ function ClickRow({ onClick, dataAttr, children }: { onClick?: () => void; dataA
 type ReportInvoice = ReturnType<typeof useInvoiceStore.getState>['invoices'][number];
 
 // REPORT-PERIOD-LISTS — die Rechnungen eines Reports in der Periode: Datum, Nummer, Kunde, Betrag; Klick öffnet die Rechnung.
-function PeriodInvoiceList({ title, invoices, customerNameOf, onOpen, amountOf }: {
+function ListTotal({ label, value }: { label: string; value: number }) {
+  return (
+    <div data-report-list-total={value.toFixed(3)} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 6px 0', fontSize: 12, color: '#4B5563' }}>
+      <span>{label}</span>
+      <span className="font-mono" style={{ color: '#0F0F10', fontWeight: 600 }}><Bhd v={value}/> BHD</span>
+    </div>
+  );
+}
+
+function PeriodInvoiceList({ title, invoices, customerNameOf, onOpen, amountOf, footer }: {
+  footer?: React.ReactNode;
   title: string;
   invoices: ReportInvoice[];
   customerNameOf: (customerId?: string | null) => string;
@@ -1183,6 +1240,7 @@ function PeriodInvoiceList({ title, invoices, customerNameOf, onOpen, amountOf }
           );
         })}
       </div>
+      {invoices.length > 0 && footer}
     </Card>
   );
 }
