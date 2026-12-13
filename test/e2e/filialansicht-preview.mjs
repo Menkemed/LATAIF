@@ -4,7 +4,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { e2ePreflight, PROD_IDENT } from './_e2e-preflight.mjs';
 import { killTestImage } from './_e2e-process.mjs';
-import { mkdirSync, rmSync, existsSync, readdirSync, statSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdirSync, rmSync, existsSync, readdirSync, statSync, readFileSync, writeFileSync, renameSync, copyFileSync, cpSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -205,6 +205,36 @@ function filialeVergessen() {
   for (const f of [join(MAIN_DATA, 'filialabzug.json'), join(MAIN_LOCAL, 'filialabzug.key')]) rmSync(f, { force: true });
 }
 const neueOrdner = (vorher) => ls(PDRIVE).filter((n) => n.startsWith('lataif-filiale-') && !vorher.includes(n));
+// Optional: --quelle <sicherung-yateem> <sicherung-babul> — je Filiale eine KOPIE einer Sicherung (nur lataif.db und
+// die Fotos aus tenant-1). Die Sicherung selbst wird nur gelesen. lataif_sync_server.db wird bewusst NICHT kopiert:
+// sie trägt den Sicherungsort; die Test-exe sichert so weiter nur in ihren Testordner. Kein OpenAI-Schlüssel (eigene Datei).
+const qi = process.argv.indexOf('--quelle');
+const QUELLE = qi > 0 ? { 'Yateem Center': process.argv[qi + 1], 'Babul Bahrain': process.argv[qi + 2] } : null;
+if (QUELLE) for (const q of Object.values(QUELLE)) if (!q || !existsSync(join(q, 'lataif.db')) || !existsSync(join(q, 'tenant-1'))) { console.log('Sicherung unvollständig: ' + q); process.exit(1); }
+const EIGEN = join(PREVIEW, 'eigen');
+const MEDIA = join(MAIN_DATA, 'media');
+async function hauptZu() { if (!m) return; const p = mainPids()[0]; if (p) fensterSchliessen(p); m.close(); m = null; await waitFor(() => mainPids().length === 0, 60000); }
+const zaehle = (d) => { let n = 0; for (const e of fs_readdir(d)) n += e.isDirectory() ? zaehle(join(d, e.name)) : 1; return n; };
+function fs_readdir(d) { try { return readdirSync(d, { withFileTypes: true }); } catch { return []; } }
+async function filialeAusSicherung(name) {
+  await hauptZu();
+  if (!existsSync(EIGEN)) { mkdirSync(EIGEN, { recursive: true }); renameSync(BIZ_DB, join(EIGEN, 'lataif.db')); renameSync(MEDIA, join(EIGEN, 'media')); }
+  rmSync(BIZ_DB, { force: true }); rmSync(MEDIA, { recursive: true, force: true });
+  copyFileSync(join(QUELLE[name], 'lataif.db'), BIZ_DB);
+  cpSync(join(QUELLE[name], 'tenant-1'), join(MEDIA, 'tenant-1'), { recursive: true });
+  filialeVergessen();
+  m = await startMain();
+  await waitFor(() => inv(m, 'filialabzug_status').then(() => true, () => false), 120000, 1000);
+  const vorher = ls(PDRIVE);
+  const st = await inv(m, 'filialabzug_einrichten', { ordner: PDRIVE, filialName: name, passwort: PASSWORT[name] });
+  const d = join(PDRIVE, 'lataif-filiale-' + st.konfig.filialId);
+  await waitFor(() => neueOrdner(vorher).length === 1 && ls(d).some((n) => n.endsWith('.lataif')), 300000, 1000);
+  const soll = zaehle(join(MEDIA, 'tenant-1'));
+  await waitFor(() => zaehle(join(d, 'fotos')) >= soll, 600000, 2000);
+  console.log(`  ✓ ${name}: Kopie der Sicherung als Abzug (${soll} Fotos verschlüsselt) — ${d}`);
+  await hauptZu();
+  return d;
+}
 
 console.log('MULTI-BRANCH — Preview für die Owner-Abnahme wird vorbereitet (isoliert, Test-exe)');
 killAll(); await allesWeg(); aufraeumen();
@@ -213,7 +243,15 @@ let m;
 try {
   m = await startMain(); await ensureSignedInAls(m, 'Gold City Jewellery', 'Gold City');
   const ordner = {};
-  for (const [name, kunden] of [['Babul Bahrain', ['Babul Kunde Ali', 'Babul Kunde Sara']], ['Yateem Center', ['Yateem Kunde Omar', 'Yateem Kunde Lina', 'Yateem Kunde Noor']]]) {
+  if (QUELLE) {
+    for (const name of ['Yateem Center', 'Babul Bahrain']) ordner[name] = await filialeAusSicherung(name);
+    // eigene Test-Filiale „Gold City“ zurück
+    rmSync(BIZ_DB, { force: true }); rmSync(MEDIA, { recursive: true, force: true });
+    renameSync(join(EIGEN, 'lataif.db'), BIZ_DB); renameSync(join(EIGEN, 'media'), MEDIA); rmSync(EIGEN, { recursive: true, force: true });
+    filialeVergessen();
+    m = await startMain(); await ensureSignedInAls(m, 'Gold City Jewellery', 'Gold City');
+  }
+  for (const [name, kunden] of QUELLE ? [] : [['Babul Bahrain', ['Babul Kunde Ali', 'Babul Kunde Sara']], ['Yateem Center', ['Yateem Kunde Omar', 'Yateem Kunde Lina', 'Yateem Kunde Noor']]]) {
     for (const k of kunden) await neuerKunde(k);
     const vorher = ls(PDRIVE);
     filialeVergessen();
