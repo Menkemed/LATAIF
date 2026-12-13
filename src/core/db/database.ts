@@ -181,6 +181,8 @@ async function persistDb(data: Uint8Array): Promise<void> {
     // OHNE die finale Datei zu beschädigen. Rückgabe = neue Baseline-Signatur.
     lastKnownDiskSig = await atomicWrite(fs, { dir, finalPath, tmpPath, data, baseline: lastKnownDiskSig });
     lastTmpPath = null; // rename hat den Temp konsumiert
+    // MULTI-BRANCH Stufe 2 — nach erfolgreichem Speichern nur ein Hinweis an Rust (vormerken, nichts warten).
+    void import('@tauri-apps/api/core').then((c) => c.invoke('filialabzug_hinweis')).catch(() => { /* nie blockierend */ });
     return;
   }
 

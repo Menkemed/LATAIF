@@ -16,6 +16,7 @@ mod instance_lock;
 // MULTI-BRANCH READ-ONLY Stufe 0 — zweiter Startmodus `--filialansicht` (eigener Prozess, eigene Kennung).
 mod filialansicht;
 mod filialabzug;
+mod filialabzug_dienst;
 mod maintenance;
 mod maintenance_lock;
 
@@ -1593,6 +1594,12 @@ async fn finalize_application_shutdown(app: tauri::AppHandle) -> Result<(), Stri
     // Begruendung statt einer Antwort, die niemand mehr geben kann. Vor dem Serverstop, damit
     // zwischen "Server laeuft noch" und "Renderer ist weg" kein Auftrag mehr eingeht.
     if let Some(b) = bridge::global() { b.stop_accepting(); }
+    // MULTI-BRANCH Stufe 2 — ein vorgemerkter Filialabzug wird noch geschrieben (nach dem durablen Speichern
+    // des Renderers; begrenzt auf 20 s; Fehler blockieren das Schließen nie).
+    if proceed {
+        let a = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || filialabzug_dienst::beim_schliessen(&a)).await;
+    }
     // Arc/Handle vor dem await klonen — kein State-Borrow ueber den await-Punkt.
     let server = app.try_state::<AppHandleState>().map(|s| s.server.clone());
     let app_handle = app.clone();
@@ -3366,6 +3373,8 @@ pub fn run() {
         return;
     }
     tauri::Builder::default()
+        // MULTI-BRANCH Stufe 2 — Filialabzug-Dienst (Hinweis nach Speichern, nachlaufender 3-Minuten-Takt).
+        .manage(filialabzug_dienst::Dienst::neu())
         // POST-RELEASE-SHUTDOWN — single-instance guard MUST be the first plugin. A second manually
         // launched instance runs this callback in the EXISTING instance (focus + surface the main
         // window) and then exits ITSELF before it can initialise any DB, autosave, mobile drain,
@@ -3648,6 +3657,8 @@ pub fn run() {
                 println!("[staging] removed {swept} expired command-staging blobs");
             }
             app.manage(AppHandleState { server, media_ingest, mobile_staging_root, data_root: root });
+            // MULTI-BRANCH Stufe 2 — nur hier (Primary mit eigenem Bestand) läuft der Abzugsfaden.
+            filialabzug_dienst::faden_starten(app.handle().clone(), app.state::<std::sync::Arc<filialabzug_dienst::Dienst>>().inner().clone());
 
             // M5-B — native WebView2-Reload-Bruecke (nur Windows) auf dem Main-Webview
             // installieren: F5/Ctrl+R nativ unterdruecken und als Tauri-Event ans Frontend
@@ -3677,6 +3688,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // MULTI-BRANCH Stufen 2 und 5 — Filialabzug (Filiale) und externe Filialen (Owner).
+            filialabzug_dienst::filialabzug_status,
+            filialabzug_dienst::filialabzug_einrichten,
+            filialabzug_dienst::filialabzug_passwort,
+            filialabzug_dienst::filialabzug_aktiv,
+            filialabzug_dienst::filialabzug_hinweis,
+            filialabzug_dienst::filialabzug_jetzt,
             // DATA-ROOT-I1 — the renderer's only way to learn where anything lives.
             get_runtime_paths,
             // R7C — der Ordner der offenen PC2-Speichervorgänge (auch ohne Geschäftsbestand).
