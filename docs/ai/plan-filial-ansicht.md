@@ -210,3 +210,30 @@ Branch `feature/filialansicht-stufe0`, Basis be65b5b6 (main 572528cd, v0.8.134).
 ### 11.4 Offen
 - Owner-Abnahme im Preview: **erteilt 13.12.2026** („scheint ok“), mit Kopien der Sicherungen 09.12. (Yateem Center) und 17.11. (Babul Bahrain) über `--quelle`. Release, Push und Version weiter nur auf Ansage.
 - Vorbestehend und nicht Teil dieses Auftrags: 14 Node-Tests und desktop-contract 112/4.
+
+## 12. Final Acceptance (13.12.2026) — Versionen, Sicherheit, Datentrennung
+
+Owner-Auftrag „MULTI-BRANCH — FINAL ACCEPTANCE“: nur die drei Punkte bestätigen; vorhandene Nachweise wiederverwenden, fehlende ergänzen, echte Fehler beheben.
+
+### 12.1 Versionskompatibilität — Korrektur
+- **Vorher:** Das Tor lehnte jeden Abzug einer neueren App-Version ab (Versionsnummernvergleich), das hätte ein Update der lesenden Filiale erzwungen.
+- **Jetzt:** Die Versionsnummer allein sperrt nicht. Maßgeblich ist, ob diese App das Schema lesen kann: Öffnen + Migrationen im Speicher (`initDatabaseFromSnapshot`). Erst wenn das scheitert **und** die Versionen abweichen, erscheint der Hinweis, LATAIF hier zu aktualisieren. Paketformat (`LATAIF-FILIALABZUG/1`) bleibt die harte Grenze (`FILIALABZUG_NEUERES_FORMAT`). `versionNeuer` entfernt.
+- Nachweis: E2E `filialansicht-final` öffnet Abzüge mit Manifest-Version **9.9.9** (Babul Bahrain) und **0.8.100** (Yateem Center) in der aktuellen App — beide laden vollständig. Die Version im Manifest ist nur im E2E-Build per `LATAIF_E2E_ABZUG_APPVERSION` vorgebbar (`#[cfg(feature = "e2e")]`).
+
+### 12.2 Sicherheit
+| Punkt | Nachweis |
+|---|---|
+| Passwortwechsel ohne Fotoverlust | `stufen1-5`: nach Passwortwechsel gleicher Datenschlüssel, bestehendes Foto im Fenster **entschlüsselt** (vorher nur Dateiexistenz geprüft); nach Schlüsselerneuerung Fotos neu verschlüsselt und mit neuem Schlüssel **gelesen** |
+| Verschlüsselte Offline-Verfügbarkeit | `stufen1-5`: ohne Drive Start aus Offline-Kopie (DPAPI), Foto aus dem Offline-Cache entschlüsselt; alle Dateien in `offline/` ohne SQLite-Kopf/Kundenname, alle in `fotos-cache/` nur `.enc` ohne Klartext |
+| Unberechtigter Direktstart | **Neu:** `lataif.exe --filialansicht <id> <ordner> <name>` ist nur berechtigt, wenn das Hauptprogramm dieser Installation (gleiche Basiskennung, `filialen-extern.json`) genau diese Filiale mit genau diesem Ordner eingetragen hat (nur ADMIN). Sonst lehnt jeder Befehl mit `FILIALANSICHT_NICHT_BERECHTIGT` ab — Info, Entsperren (auch mit richtigem Passwort), Abzug, Datenbank, Fotos; das Fenster nennt den Grund, nichts wird entschlüsselt oder offline abgelegt. Rust-Test (fehlende/kaputte Liste, andere ID, anderer Ordner, Schreibweise) + E2E. `--filialansicht` ohne Filiale öffnet weiter nur die leere Stufe-0-Prüfseite ohne Daten und ohne Datenbefehle. |
+
+### 12.3 Datentrennung — neuer E2E `filialansicht-final.e2e.mjs`
+Drei isolierte Filialen mit eindeutig verschiedenen Daten: Gold City (eigen, `GoldCityKundeHassan`), Yateem Center (`YateemKundeOmar`, `YateemKundeLina`), Babul Bahrain (`BabulKundeAli`, `BabulKundeSara`), je eigenes Foto, je eigene Filial-ID/Ordner/Passwort.
+- Beide Nur-Lesen-Fenster gleichzeitig, zwei Prozesse, je eigene Kennung; Passwort von Babul öffnet Yateem nicht.
+- Jede Ansicht zeigt nur ihre Kunden (keine der anderen beiden Filialen), liest nur ihr Foto; fremde Fotos `MEDIA_NOT_FOUND`.
+- Gold City: Datenbank und Medien während der Ansichten byte-gleich, nur eigene Kunden, Oberfläche ohne fremde Namen, arbeitet normal weiter (nur eigene Änderung). Filialdatenbanken der beiden anderen unverändert.
+
+### 12.4 Ergebnisse
+- E2E `filialansicht-final` **41/0**, `filialansicht-stufen1-5` **60/0** (echter 3-Minuten-Takt), `filialansicht-stufe0` **34/0**.
+- Rust `cargo test --lib filial` **9/0**; TS-Gate 0; r2c grün; process-isolation ohne Filialansicht-Befund (übrige Meldungen vorbestehend).
+- Keine Produktionsänderung, keine Versionserhöhung, kein Release-Build, kein Push.

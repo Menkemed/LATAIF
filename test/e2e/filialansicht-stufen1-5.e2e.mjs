@@ -246,7 +246,10 @@ try {
   const vSt = await inv(v, 'filialansicht_status');
   ok(vSt.identifier === `${V_IDENT}.${FID}` && norm(vSt.appLocalDataDir) === norm(join(LOCALAPPDATA, `${V_IDENT}.${FID}`)), `eigene Kennung/Ordner je Filiale (${vSt.identifier})`);
   ok(listenPorts(vPid).length === 0, 'Nur-Lesen-Prozess lauscht auf keinem Port');
-  const foto = await v.ev(`const b = await window.__TAURI_INTERNALS__.invoke('media_read_verified_raw', { tenantScope: 'tenant-1', hash: ${S(fotoHash)}, extension: 'jpg' }); const u = new Uint8Array(b); return Array.from(u.slice(0, 12)).map(x=>String.fromCharCode(x)).join('') + ':' + u.length;`);
+  // Foto über denselben Befehl wie im Hauptprogramm lesen (liefert Kopf + Länge oder den Fehler)
+  const fotoLies = () => v.ev(`try { const b = await window.__TAURI_INTERNALS__.invoke('media_read_verified_raw', { tenantScope: 'tenant-1', hash: ${S(fotoHash)}, extension: 'jpg' }); const u = new Uint8Array(b); return Array.from(u.slice(0, 12)).map(x=>String.fromCharCode(x)).join('') + ':' + u.length; } catch (e) { return 'ERR:' + String(e); }`);
+  const fotoSoll = 'FOTO-INHALT-:' + fotoBytes.length;
+  const foto = await fotoLies();
   ok(foto === 'FOTO-INHALT-:' + fotoBytes.length, 'Foto im Nur-Lesen-Fenster entschlüsselt und geprüft (gleicher Befehl wie im Hauptprogramm)');
 
   console.log('S4 Technisch erzwungene Schreibsperre');
@@ -291,6 +294,14 @@ try {
   v = await viewerOeffnenPerSidebar();
   ok(!!v && !!(await waitFor(() => torPhase(v).then((p) => p === 'app'), 60000)), 'ohne erreichbaren Ordner: Nur-Lesen startet ohne Passwortabfrage (DPAPI) aus der Offline-Kopie');
   ok(await v.ev(`return /offline/.test(document.querySelector('[data-filialansicht-stand]')?.textContent||'');`), 'Leiste zeigt „offline“');
+  ok(await fotoLies() === fotoSoll, 'ohne Ordner: Foto aus dem Offline-Cache entschlüsselt');
+  {
+    const prof = join(LOCALAPPDATA, `${V_IDENT}.${FID}`);
+    const alle = (d) => ls(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? alle(p) : [p]; });
+    const cache = alle(join(prof, 'fotos-cache')), off = alle(join(prof, 'offline'));
+    ok(cache.length >= 1 && cache.every((p) => p.endsWith('.enc') && !enthaelt(readFileSync(p), 'FOTO-INHALT')), `Offline-Fotos nur verschlüsselt (${cache.length} Datei(en), kein Klartext)`);
+    ok(off.some((p) => p.endsWith('.lataif')) && off.every((p) => !enthaelt(readFileSync(p), 'SQLite format 3') && !enthaelt(readFileSync(p), 'Filiale1')), 'Offline-Datenbanken nur verschlüsselt (kein SQLite-Kopf, kein Kundenname)');
+  }
   ok(await neuerKunde('FilialeOhneDrive'), 'Filiale speichert normal weiter, obwohl der Ordner fehlt');
   const fehl = await m.ev(`try { await window.__TAURI_INTERNALS__.invoke('filialabzug_jetzt'); return 'OK'; } catch (e) { return String(e); }`);
   ok(/NICHT_ERREICHBAR/.test(fehl), 'Abzug meldet nur „Ordner nicht erreichbar“, ohne die Arbeit zu blockieren');
@@ -318,7 +329,7 @@ try {
   ok(JSON.parse(readFileSync(join(fd, 'schluessel.json'), 'utf8')).keyId === sd.keyId, 'Passwortwechsel: Datenschlüssel bleibt, nur die Schlüsseldatei neu');
   r = await inv(v, 'filialansicht_laden');
   ok(r.seq >= 5, 'Ansicht liest nach dem Passwortwechsel ohne neue Eingabe weiter');
-  ok(existsSync(fotoEnc), 'Fotos bleiben unverändert lesbar');
+  ok(existsSync(fotoEnc) && await fotoLies() === fotoSoll, 'Passwortwechsel: bestehendes Foto weiter entschlüsselt (gleicher Datenschlüssel)');
   await inv(m, 'filialabzug_passwort', { passwort: PW3, erneuern: true });
   await waitFor(async () => (await inv(m, 'filialabzug_status')).lauf.letzteSeq > r.seq, 60000, 1000);
   const sd3 = JSON.parse(readFileSync(join(fd, 'schluessel.json'), 'utf8'));
@@ -332,6 +343,7 @@ try {
   ok(!!(await waitFor(() => v.ev(`return !!document.querySelector('[data-filialansicht-fehler]');`), 15000)), 'altes Passwort nach Erneuerung abgelehnt');
   await entsperren(v, PW3);
   ok(!!(await waitFor(() => torPhase(v).then((p) => p === 'app'), 60000)), 'neues Passwort: Ansicht öffnet den neuen Stand');
+  ok(await fotoLies() === fotoSoll, 'nach Schlüsselerneuerung: bestehendes Foto mit dem neuen Schlüssel lesbar');
 
   console.log('S5 Update schließt die Nur-Lesen-Fenster');
   const n = await inv(m, 'filialansichten_schliessen');
