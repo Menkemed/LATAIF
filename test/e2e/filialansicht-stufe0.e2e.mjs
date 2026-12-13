@@ -11,9 +11,9 @@
 //       Nur-Lesen-Prozess läuft; ein zweiter Nur-Lesen-Start endet still; ein zweiter Hauptstart wird weiter abgewiesen.
 //   T6  Schließen des Nur-Lesen-Prozesses lässt das Hauptprogramm laufen; Nur-Lesen allein (ohne Hauptprogramm) startet
 //       und berührt das Profil des Hauptprogramms nicht.
-// Produktion (E:\LATAIF\Data, com.lataif.app, 3001/3443) wird nie berührt — nur Zeitstempel/Hashes werden gelesen.
+// Produktion (Datenort des Hauptprogramms, dessen Kennung und Ports) wird nie berührt — nur Zeitstempel/Hashes werden gelesen.
 import { spawn, execFileSync } from 'node:child_process';
-import { e2ePreflight } from './_e2e-preflight.mjs';
+import { e2ePreflight, PROD_IDENT } from './_e2e-preflight.mjs';
 import { killTestImage } from './_e2e-process.mjs';
 import { mkdirSync, rmSync, existsSync, readdirSync, statSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,7 +35,10 @@ const LOCALAPPDATA = process.env.LOCALAPPDATA || join(os.homedir(), 'AppData', '
 const MAIN_DATA = join(APPDATA, IDENT), MAIN_LOCAL = join(LOCALAPPDATA, IDENT);
 const V_DATA = join(APPDATA, V_IDENT), V_LOCAL = join(LOCALAPPDATA, V_IDENT);
 const BIZ_DB = join(MAIN_DATA, 'lataif.db');
-const PROD = ['E:/LATAIF/Data/lataif.db', 'E:/LATAIF/Data/lataif_sync_server.db', join(APPDATA, 'com.lataif.app', 'data-location.json')];
+// Produktion nur LESEND beobachten: Datenort aus dem Zeiger des Hauptprogramms (kein Produktionspfad im Test).
+const PROD_ZEIGER = join(APPDATA, PROD_IDENT, 'data-location.json');
+const PROD_ROOT = (() => { try { return String(JSON.parse(readFileSync(PROD_ZEIGER, 'utf8')).dataRoot || ''); } catch { return ''; } })();
+const PROD = [PROD_ZEIGER, ...(PROD_ROOT ? [join(PROD_ROOT, 'lataif.db'), join(PROD_ROOT, 'lataif_sync_server.db')] : [])];
 
 let PASS = 0, FAIL = 0; const fails = [];
 const ok = (c, m) => { if (c) { PASS++; console.log('  ✓ ' + m); } else { FAIL++; fails.push(m); console.log('  x ' + m); } };
@@ -248,7 +251,7 @@ try {
 } finally {
   try { m?.close(); } catch {} try { v?.close(); } catch {}
   killAll(); await allesWeg();
-  ok(S(PROD.map(sig)) === S(PROD_VOR), 'Produktion (E:\\LATAIF\\Data, Zeiger com.lataif.app) unberührt');
+  ok(S(PROD.map(sig)) === S(PROD_VOR), 'Produktion (Datenbanken am Datenort des Hauptprogramms, dessen Zeiger) unberührt');
   for (const d of [MAIN_DATA, MAIN_LOCAL, V_DATA, V_LOCAL]) rmSync(d, { recursive: true, force: true });
   rmSync(RUN, { recursive: true, force: true });
 }

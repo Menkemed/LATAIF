@@ -182,3 +182,31 @@ Nach Stufe 0 wird die Schätzung überprüft und bestätigt oder angepasst.
   - Ergebnis auf dem Stufe-0-Build: **44/0**, darunter „corrupt locator refuses to start, touches nothing“.
 - Stand Stufe 0 gesamt: filialansicht-stufe0 34/0, first-run-gate 36/0, native-confirm 3/0, data-root 44/0, desktop-contract 112/4 (vorbestehend), Rust 3/0.
 
+## 11. Ergebnis Stufen 1–5 (13.12.2026) — lokal umgesetzt, bereit für das Preview
+
+Branch `feature/filialansicht-stufe0`, Basis be65b5b6 (main 572528cd, v0.8.134). Keine Versionserhöhung, kein Release-Build, kein Push. Buchhaltungslogik, Sync, Mobile und Hintergrundprozesse der eigenen Filiale sind unverändert.
+
+### 11.1 Commits (je Stufe getrennt geprüft)
+| Stufe | Commit | Inhalt | Gezielte Prüfung |
+|---|---|---|---|
+| 1 | 48f3317f | `filialabzug.rs`: Paketformat `LATAIF-FILIALABZUG/1` (Kopf = AAD, AES-256-GCM, Manifest mit sha256), Umschlag-Verschlüsselung (zufälliger 256-bit-Datenschlüssel, mit argon2id aus dem Passwort verpackt in `schluessel.json`), DPAPI lokal, Fotos verschlüsselt mit Pfad+Filial-ID als AAD, Bereinigung auf 3 gültige Abzüge | `cargo test --lib filialabzug` 4/0 |
+| 2 | 5e0c59bc + 2d43b29b | `filialabzug_dienst.rs`: Hinweis nach erfolgreichem `persistDb`, nachlaufender 3-Minuten-Takt nur bei Änderung, Speicherplatzprüfung, Fotos abgleichen, letzter Abzug beim Schließen (max. 20 s), Befehle einrichten/Passwort/erneuern/aktiv/jetzt. Fix: abgelehntes Passwort legt keinen leeren Ordner an | cargo check, tsc |
+| 3 | 7845e636 | `filialansicht.rs`: `--filialansicht <id> <ordner> <name>`, eigene Kennung je Filiale, Entsperren (Passwort einmal, danach DPAPI), neuester gültiger Abzug aus Drive+Offline (nie älter als der geladene), 3 Offline-Kopien, Foto-Cache, Signale „vorn“/„ende“; Capability nur `core:default` | `cargo test --lib filial` 8/0 |
+| 4 | 07c4a993 | Gesamte ERP-Oberfläche: Abzug nur im Speicher (`initDatabaseFromSnapshot`), Schreibsperre an `run`/`exec`/`prepare`/`persistDb`, Nur-Lesen-Sitzung (`core/filialansicht/sitzung.ts`), Passwort-Tor, Leiste „READ ONLY · as of … · Refresh“, Seiten wie auf PC2 mit Hinweis | tsc |
+| 5 | 2cd69116 | Filialauswahl mit externen Filialen, Settings → „Branch Views“, Knöpfe für Neu/Bearbeiten/Löschen ausgeblendet und Rechte verweigert, Nur-Lesen-Fenster vor dem Update geschlossen (gemeinsamer Update-Ablauf) | tsc, cargo check |
+| Tests/Doku | (dieser Commit) | `filialansicht-stufen1-5.e2e.mjs`, Preview-Skript, Stufe-0-Test ohne Produktionspfad, §11 | siehe 11.2 |
+
+### 11.2 Testergebnisse
+- Integrierter E2E `filialansicht-stufen1-5.e2e.mjs` (isolierte Filialen, Test-exe, Test-Drive unter %TEMP%, echter 3-Minuten-Takt): **56/0** — nachlaufender Abzug nach 181 s.
+- Regression E2E: filialansicht-stufe0 **34/0**, first-run-gate **36/0**, native-confirm **3/0**, data-root **44/0**, desktop-contract **112/4** (die vier vorbestehenden Gold-Schmuck-Fehler `diamond_weight`/`stones`, unverändert wie in §10.1).
+- Node-Sweep: 19 Tests rot; 14 davon schon auf be65b5b6 rot und mit identischen Fehlzeilen. Die 5 durch die Umsetzung zunächst gebrochenen Quelltext-Pins (write-foundation, b1-foundation, r6b, r7b, r2c) sind grün, weil der Code die festgeschriebenen Stellen wörtlich beibehält: Routenweichen `clientMode ? (` unverändert, Nur-Lesen-Routen stehen davor; `return installWriteGuard(db);` unverändert, die Nur-Lesen-Sperre wird beim Öffnen des Abzugs zuerst angelegt; Sitzungsaufbau liegt im Kern statt in `components/`. `process-isolation` meldet für die Filialtests nichts mehr (Stufe-0-Test liest den Produktionsdatenort jetzt nur aus dem Zeiger statt ihn als Pfad zu nennen); die übrigen Meldungen sind vorbestehend.
+
+### 11.3 Bewusste Abweichungen / Präzisierungen
+- Das Passwort einer fremden Filiale wird beim ersten Öffnen im Nur-Lesen-Fenster eingegeben (danach DPAPI), nicht in den Einstellungen des Owners.
+- Oberflächentexte englisch wie der Rest der App.
+- Das Ausblenden der Schreibknöpfe ist musterbasiert (Beschriftung); die eigentliche Sicherheit liegt in der Schreibsperre der Datenbank und in den fehlenden Rust-Rechten (fs/dialog/updater/shell/process).
+- Versionsprüfung über `appVersion` im Manifest: ein Abzug einer neueren App-Version wird mit Hinweis abgelehnt.
+
+### 11.4 Offen
+- Owner-Abnahme im Preview (`node test/e2e/filialansicht-preview.mjs`, aufräumen mit `--aufraeumen`).
+- Vorbestehend und nicht Teil dieses Auftrags: 14 Node-Tests und desktop-contract 112/4.
