@@ -1,0 +1,6 @@
+{
+  "identifier": "filialansicht",
+  "description": "MULTI-BRANCH: Nur-Lesen-Fenster — nur die Kern-Grundrechte (Ereignisse, Fenster, Pfade). Kein Dateisystem, kein Dialog, kein Updater, keine Shell, kein Prozess.",
+  "windows": ["filialansicht"],
+  "permissions": ["core:default"]
+}
