@@ -37,6 +37,10 @@ import { useListState } from '@/hooks/useListNav';
 import { calendarPeriodDays, dayRangeToIso } from '@/core/utils/calendar-period';
 import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
 import type { InvoiceLine } from '@/core/models/types';
+import { inventoryMovements, MOVEMENT_LABELS, type MovementSection } from '@/core/reports/inventory-movements';
+import { postedStockAdjustmentsInPeriod } from '@/core/reports/inventory-movements-read';
+import { readsFromPrimary } from '@/core/data/primary-source';
+import { localReadContext } from '@/core/data/read-context';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -173,7 +177,7 @@ export function BusinessReportsPage() {
   const { suppliers, loadSuppliers } = useSupplierStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { partners, itemOverview, loadPartners } = usePartnerStore();
-  const { purchases, loadPurchases } = usePurchaseStore();
+  const { purchases, loadPurchases, returns: purchaseReturns, loadReturns: loadPurchaseReturns } = usePurchaseStore();
   const { returns: salesReturns, loadReturns: loadSalesReturns } = useSalesReturnStore();
   const { employees, loadEmployees } = useEmployeeStore();
   const { repairs, loadRepairs } = useRepairStore();
@@ -184,7 +188,7 @@ export function BusinessReportsPage() {
 
   useEffect(() => {
     loadInvoices(); loadProducts(); loadCategories();
-    loadExpenses(); loadSuppliers(); loadCustomers(); loadPartners(); loadPurchases(); loadSalesReturns();
+    loadExpenses(); loadSuppliers(); loadCustomers(); loadPartners(); loadPurchases(); loadPurchaseReturns(); loadSalesReturns();
     loadEmployees(); loadRepairs(); loadTransfers(); loadConsignments(); loadDebts(); loadScrapTrades();
   }, [loadInvoices, loadProducts, loadCategories, loadExpenses, loadSuppliers, loadCustomers, loadPartners, loadPurchases, loadSalesReturns, loadEmployees, loadRepairs, loadTransfers, loadConsignments, loadDebts, loadScrapTrades]);
 
@@ -363,6 +367,21 @@ export function BusinessReportsPage() {
     const bulkLoss = (bestand.bulkLossByDay ?? []).filter(([d]) => d >= from && d <= to).reduce((s, [, v]) => s + v, 0) / 1000;
     return { count: totalCount, value: totalValue + (bulkIn ? bulkValue : 0), byCat: rows, bulkLoss: catF ? 0 : bulkLoss, items };
   }, [products, categories, bestand, periodDays, catF]);
+
+  // UX-0136 Nr. 8 — Lagerbewegungen im Zeitraum, aus den Belegen, bewertet zum HEUTE gültigen Einkaufspreis.
+  // Kein historischer Anfangs-/Endbestand; Zahlungsstatus egal. Bestandskorrekturen nur lokal (am PC2: Hinweis).
+  const adjustmentsRemote = readsFromPrimary();
+  const movements: MovementSection[] = useMemo(() => {
+    let adjustments: ReturnType<typeof postedStockAdjustmentsInPeriod> = [];
+    if (!adjustmentsRemote) {
+      try { adjustments = postedStockAdjustmentsInPeriod(localReadContext().branchId, periodDays.from, periodDays.to); } catch { adjustments = []; }
+    }
+    return inventoryMovements({
+      products: products.map(p => ({ id: p.id, name: productDisplayName(p) || p.sku || p.id, purchasePrice: p.purchasePrice || 0, sourceType: p.sourceType, categoryId: p.categoryId })),
+      invoices, purchases, salesReturns, purchaseReturns, adjustments,
+      range: periodDays, categoryId: catF || undefined,
+    });
+  }, [products, invoices, purchases, salesReturns, purchaseReturns, periodDays, catF, adjustmentsRemote]);
 
   // ── Expense Report (Plan §Reports §E)
   const expenseReport = useMemo(() => {
@@ -608,6 +627,9 @@ export function BusinessReportsPage() {
           ...inventoryReport.byCat.map(c => [c.name, String(c.count), c.value.toFixed(2)]),
           ['', '', ''],
           ['Total', String(inventoryReport.count), inventoryReport.value.toFixed(2)],
+          ['', '', ''],
+          ['Movements in period (current cost)', 'Qty own / consignment', 'Value own / consignment (BHD)'],
+          ...movements.map(s => [MOVEMENT_LABELS[s.kind], `${s.own.qty} / ${s.consignment.qty}`, `${s.own.total.toFixed(2)} / ${s.consignment.total.toFixed(2)}`]),
         ]};
       case 'expense':
         return { title: 'Expense Report', rows: [
@@ -705,6 +727,9 @@ export function BusinessReportsPage() {
       case 'inventory': return [
         ['Item', 'Category', 'Qty', 'Value (cost)'],
         ...inventoryReport.items.map(it => [it.name, it.category, String(it.qty), it.value.toFixed(3)]),
+        [],
+        ['Movement', 'Date', 'Document', 'Item', 'Stock', 'Qty', 'Current cost', 'Total'],
+        ...movements.flatMap(s => s.rows.map(r => [MOVEMENT_LABELS[s.kind], day(r.date), r.docLabel, r.productName, r.ownership === 'CONSIGNMENT' ? 'Consignment' : 'Own', String(r.qty), r.unitCost.toFixed(3), r.total.toFixed(3)])),
       ];
       default: return [];
     }
@@ -983,6 +1008,7 @@ export function BusinessReportsPage() {
               ))}
             </div>
           </Card>
+          <MovementsPanel sections={movements} adjustmentsRemote={adjustmentsRemote} onOpen={(href) => navigate(href)} />
         </div>
       )}
 
@@ -1241,6 +1267,43 @@ function PeriodInvoiceList({ title, invoices, customerNameOf, onOpen, amountOf, 
         })}
       </div>
       {invoices.length > 0 && footer}
+    </Card>
+  );
+}
+
+// UX-0136 Nr. 8 — Lagerbewegungen im Zeitraum: je Abschnitt Summen eigener Bestand / Kommission und die Belegzeilen.
+function MovementsPanel({ sections, adjustmentsRemote, onOpen }: { sections: MovementSection[]; adjustmentsRemote: boolean; onOpen: (href: string) => void }) {
+  const link = { color: '#0F0F10', textDecoration: 'underline', textDecorationColor: '#D5D9DE', cursor: 'pointer' } as const;
+  return (
+    <Card>
+      <span className="text-overline" style={{ marginBottom: 4, display: 'block' }}>STOCK MOVEMENTS IN PERIOD</span>
+      <p style={{ color: '#6B7280', fontSize: 12, margin: '0 0 12px' }}>Valued at the current purchase price (current cost), not historical cost. Additional costs not included. Counted regardless of payment status.</p>
+      {sections.map(s => (
+        <div key={s.kind} data-report-movements={s.kind} style={{ marginBottom: 16 }}>
+          <div className="flex justify-between items-center" style={{ padding: '8px 0', borderBottom: '1px solid #D5D9DE', fontSize: 13 }}>
+            <span style={{ color: '#0F0F10', fontWeight: 600 }}>{MOVEMENT_LABELS[s.kind]} · {s.rows.length}</span>
+            <span style={{ color: '#4B5563', fontSize: 12 }} data-report-movements-sum={`${s.own.qty}|${s.own.total.toFixed(3)}|${s.consignment.qty}|${s.consignment.total.toFixed(3)}`}>
+              Own: {s.own.qty} pc · <span className="font-mono"><Bhd v={s.own.total}/> BHD</span>
+              {'  '}│ Consignment: {s.consignment.qty} pc · <span className="font-mono"><Bhd v={s.consignment.total}/> BHD</span>
+            </span>
+          </div>
+          {s.kind === 'ADJUSTMENT' && adjustmentsRemote && <p style={{ color: '#B45309', fontSize: 12 }}>Stock adjustments are only listed on the main PC.</p>}
+          {s.rows.length === 0 && !(s.kind === 'ADJUSTMENT' && adjustmentsRemote) && <p style={{ color: '#6B7280', fontSize: 12, padding: '6px 0' }}>None in this period.</p>}
+          <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+            {s.rows.map(r => (
+              <ClickRow key={r.key} dataAttr={{ 'data-report-movement': r.key }}>
+                <span style={{ color: '#6B7280', width: 84 }}>{fmtDay(r.date)}</span>
+                <span style={{ width: 130 }}>{r.docHref ? <span style={link} onClick={() => onOpen(r.docHref!)}>{r.docLabel}</span> : r.docLabel}</span>
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.productId ? <span style={link} onClick={() => onOpen(`/collection/${r.productId}`)}>{r.productName}</span> : r.productName}</span>
+                <span style={{ color: '#6B7280', width: 90 }}>{r.ownership === 'CONSIGNMENT' ? 'Consignment' : 'Own'}</span>
+                <span style={{ color: '#6B7280', width: 50, textAlign: 'right' }}>{r.qty} pc</span>
+                <span className="font-mono" style={{ color: '#6B7280', width: 110, textAlign: 'right' }}><Bhd v={r.unitCost}/></span>
+                <span className="font-mono" style={{ color: '#0F0F10', width: 120, textAlign: 'right' }}><Bhd v={r.total}/> BHD</span>
+              </ClickRow>
+            ))}
+          </div>
+        </div>
+      ))}
     </Card>
   );
 }
