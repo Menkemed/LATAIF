@@ -1340,4 +1340,56 @@ Dazu kommen die Node- und Cargo-Gates aus §15.5–§15.7 und C1–C3.
 - **PC2:** muss vor dem Wiedereinschalten auf 0.8.134. Ältere PC2 stellen die neuen Tabellen in Quarantäne und kennen die neuen Fernbefehle nicht.
 - **Befund:** Die Log-Kennungen des Servers springen bei Gruppen-Staging. Das sind Lücken in der Nummerierung, kein Doppel.
 
-Nächster Schritt nur auf Owner-Ansage: main FF, Tag v0.8.134, Veröffentlichung, Installation (Sicherung vorher).
+Nächster Schritt nur auf Owner-Ansage: main FF, Tag v0.8.134, Veröffentlichung, Installation (Sicherung vorher). → **erledigt, siehe §16.5.**
+
+### 16.5 Veröffentlichung und Produktionsabschluss (12./13.12.2026) — KANONISCH ABGESCHLOSSEN
+
+**Veröffentlichung (12.12.):**
+- origin/main per Fast-forward 6366ddf3 → d01959f4.
+- Annotierter Tag **v0.8.134 → d48b02c7** (Build-Quelle; danach nur Doku).
+- GitHub-Release **v0.8.134 Latest** (nicht Entwurf, nicht Vorabversion) mit Setup, `.sig` und `latest.json`.
+- Die öffentlichen Downloads sind byte-gleich mit dem Staging:
+  - Setup 0e500276…;
+  - .sig 04f1257a…;
+  - latest.json a0c97c8f….
+- Endpunkt `releases/latest/download/latest.json` antwortet 200, ohne BOM, Version 0.8.134, und verweist auf die v0.8.134-URL.
+- Die Signatur des Downloads ist gültig (Schlüssel 6C3EE2144C0C6F91); die Gegenprobe mit einem veränderten Byte wird abgelehnt.
+
+**Installation (12.12.):**
+- Sicherung **2026-12-12_vor-v0.8.134** bei geschlossener App auf E: und F:. 2668 Dateien, geprüft 0 Abweichungen, Manifest E: = F:.
+- Installiert wurde nur das öffentliche Setup (SHA geprüft) mit `/S /UPDATE`, ExitCode 0.
+- Version 0.8.134 laut VersionInfo, Registrierung „LATAIF 0.8.134“.
+- Die Daten nach der Installation sind byte-gleich mit der Sicherung (lataif.db 0e53972a…, Server 34a1ad04…).
+- Die App hat Claude nie gestartet; den ersten Start hat der Owner am 13.12. gemacht.
+
+**Prüfung nach dem ersten Start (13.12.): 28/0**, auf einer stabilen Kopie, nur lesend.
+- **Datenbanken:** beide heil.
+- **Schema:** genau die neuen Tabellen (`item_cost_entries`, `sync_mirror_baseline`, `sync_mirror_dirty`) und die Gruppen-Spalten in `sync_changelog`; nichts fehlt.
+- **Geschäftsdaten:**
+  - Hauptbuch-Salden unverändert und ausgeglichen;
+  - Margin-Zeilen, final_issued_at (49/111), CON-6 und die 5 umgestellten Altartikel unverändert;
+  - keine fachliche Zeile neu, weg oder geändert.
+- **Erwartete Startänderungen:**
+  - `days_in_stock` (426), `categories.updated_at` (1);
+  - 1 Einstellung;
+  - Lesemarke des Abgleichs.
+- **Medien:** 2093 = Sicherung; Medien und Generationen unverändert.
+- **Recovery-Schnappschuss:**
+  - 16 Primary-only-Tabellen, **91 Zeilen je genau einmal** im Server-Log, Spiegel-Ausgang leer;
+  - **91 vollständige Vorgangsgruppen**, 0 unvollständig, Staging leer.
+- **Abgleich:**
+  - Ausgangskorb leer, Lesemarke 8270 = Server-Ende 8270;
+  - keine historische Bereinigung: Changelog, Audit und Server-Log mit 0 entfernten und 0 geänderten Zeilen.
+- **C1:** genau **500** erledigte Foto-Aufträge älter als 30 Tage entfernt (Grenze je Start); 2 nicht erledigte unverändert. Weitere alte Aufträge folgen bei den nächsten Starts.
+- **Additional Costs:** 0 Einträge; es wurden keine künstlichen Vorgänge angelegt.
+- **Sperren und Wartung:** kein Wartungslauf, keine Wartungssperre; `LATAIF-AKTIV.lock` wurde von der laufenden App gehalten.
+
+**Kurzprüfung durch den Owner (13.12.):** Costs & History, Artikelliste (Suche, Filter, Fotos, Zurück), Search by Photo und Mobile angesehen und in Ordnung. Die Artikelliste hat keine Sortierung zum Anklicken; es wurde keine Sortierung geprüft.
+
+**Sicherung nach der Installation:** **2026-12-13_nach-v0.8.134** bei geschlossener App auf E: und F:. 2668 Dateien, geprüft 0 Abweichungen, Manifest E: = F:.
+
+**Bleibt unverändert offen:**
+- die Altfehler und Grenzen aus §16.4;
+- **PC2 bleibt aus, bis er auf 0.8.134 aktualisiert ist** (vorher die Outbox prüfen).
+- Tag und Latest bleiben auf v0.8.134 / d48b02c7. Dieser Doku-Commit liegt nur auf main.
+
