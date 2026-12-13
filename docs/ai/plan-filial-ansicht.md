@@ -314,3 +314,47 @@ Isolierte Kopie der Sicherung `2026-12-13_nach-v0.8.134` (lataif.db = Manifest 3
   - Die Aussage stammte aus einer veralteten Arbeitsnotiz, nicht aus Code oder Test.
 - Item-Panel „Actual Profit“ zählt PARTIAL-Verkäufe mit (seit v0.8.134, nicht Teil der Report-Regel); nicht geändert.
 - PC2 bleibt aus und muss auf 0.8.135.
+
+## 15. Veröffentlichung und Produktionsabschluss v0.8.135 (13.12.2026) — KANONISCH ABGESCHLOSSEN
+
+Owner-Freigabe „V0.8.135 — PUBLISH & PRODUCTION CLOSEOUT“.
+
+### 15.1 Veröffentlichung
+- origin/main per Fast-Forward 572528cd..1359992f (ohne Force).
+- Annotierter Tag `v0.8.135` (eb9644d4) → **3bba0ed4** (Build-Quelle).
+- GitHub-Release v0.8.135 = **Public Latest** (kein Entwurf, keine Vorabversion). Drei Assets (Setup, .sig, latest.json), unverändert aus dem Staging (§14.4).
+- Prüfung nach Download: alle drei Assets und der Updater-Endpunkt `releases/latest/download/latest.json` (HTTP 200, ohne BOM) **byte-gleich mit dem Staging**. Setup SHA-256 `daa0bd09965ae124…`; die Signatur ist damit die im Staging geprüfte (Schlüssel 6C3EE2144C0C6F91).
+
+### 15.2 Installation am Primary
+- Owner hat die App geschlossen.
+- Sicherung **2026-12-13_vor-v0.8.135** auf E: und F: (je 2707 Dateien, `pruefen` ok, 0 Abweichungen, Manifest E: = F:).
+- Installation: öffentliches Setup (SHA = Download); Trockenlauf, dann `/S /UPDATE`.
+  - ExitCode 0, VersionInfo 0.8.135, Registrierung LATAIF 0.8.135.
+  - Daten nach der Installation byte-gleich mit der Sicherung (lataif.db `d9b69834…`, Server `491b15a4…`).
+- Erststart durch den Owner. Business Reports → Sales „All“ vom Owner bestätigt:
+  - 104 FINAL-Rechnungen, Gross 86 006.
+  - Standard VAT 6,091, Margin VAT 431,82, Total Sales VAT 437,911.
+  - Net Revenue 85 568,089, Gewinn 15 300,589.
+  - Mobile-Seite ok.
+
+### 15.3 Nachprüfung (laufende App, stabile Kopie, Vergleich mit vor-v0.8.135)
+**Ergebnis 24/29.** Alle 5 nicht bestandenen Punkte gehen auf einen **echten Einkauf des Owners** nach dem Erststart zurück, vom Owner bestätigt. Er ist kein Update-Effekt:
+- Der Einkauf: PUR-2026-000067, 19:14, Rolex RLX-WCH-025, 2 070 BHD bar, mit Foto, Befehl `purchases.create`, abgeschlossen.
+- Ausschließlich neue Zeilen dieses Vorgangs: Einkauf, Zeile, Zahlung, Artikel, Los, 4 Buchungen, Aufgabe, 1 Foto (2 Blobs) und Nummernfolgen.
+- Keine bestehende Zeile geändert. Hauptbuch: Kasse −2 070, Lager +2 070, ausgeglichen.
+- Der fünfte Punkt: C1 hat diesmal 0 Foto-Aufträge bereinigt, weil keine abgeschlossenen älter als 30 Tage mehr anstanden. Er gehört nicht zum Einkauf und ist kein Fehler.
+
+Sonst grün:
+- Beide Datenbanken heil; kein neues Schema; Kategorien, Modellgruppen, CON-6 und `final_issued_at` (50/112) unverändert.
+- Margin-Zeilen unverändert; die 5 Altartikel unverändert; keine Wartung, keine historische Bereinigung.
+- Recovery-Basis wie Sicherung (16 Tabellen, 91 Zeilen, kein erneuter Schnappschuss). Vorgangsgruppen vollständig (160), Staging leer.
+- **Sync:** Ausgangskorb leer, Cursor 8445 = Server-Ende. Die 13 neuen Einträge (der Einkauf) liegen im Server-Log.
+- Additional Costs unverändert; App hält `LATAIF-AKTIV.lock`.
+- **Filialabzüge nicht aktiviert:** keine `filialabzug.json`, kein Schlüssel, keine `filialen-extern.json`, kein Nur-Lesen-Ordner.
+- Report-Werte auf der Live-Kopie (`report-werte-0135.ts`) **8/0**, gleich der Anzeige.
+
+### 15.4 Abschluss
+- Owner hat die App geschlossen. Sicherung **2026-12-13_nach-v0.8.135** auf E: und F: (je 2710 Dateien, `pruefen` ok, 0 Abweichungen, Manifest E: = F:).
+- PC2 bleibt aus und muss vor dem nächsten Einsatz auf 0.8.135 (vorher Ausgangskorb prüfen).
+- Externe Filialen und Google Drive noch nicht eingerichtet (separat).
+- Bekannte Altfehler und Testabdeckungsgrenzen: §14.5 (unverändert), §13.3, §14.4 (Normalmodus der Release-exe erst bei der Installation gestartet, jetzt erfolgt).
