@@ -259,3 +259,54 @@ Echtes `schema.sql` + die Migrationsliste aus `database.ts`, sql.js, künstliche
 - **Abgelehnt:** fremde SQLite-Datei; leere SQLite-Datei; Kerntabelle fehlt; neuere Version mit umbenannter Spalte (`invoices.gross_amount`); neuere Version ohne bekannte Spalte; gleiche/ältere Version mit nicht migrierbarer Abweichung (`products.purchase_price`).
 - Pins: Erfassung vor `SCHEMA`, Prüfung vor jeder Nutzung, Tor übergibt die Richtung und zeigt die Meldung.
 - Die bestandenen E2E (§12.4) wurden bewusst nicht wiederholt (kein Build). Ihre Abzüge stammen aus demselben Build und tragen damit das vollständige Referenzschema; Manifest 9.9.9 (neuer) und 0.8.100 (älter) bestehen beide Prüfungen. TS-Gate 0.
+
+## 14. Release-Vorbereitung v0.8.135 (13.12.2026) — RELEASE-READY, nicht veröffentlicht
+
+Owner-Freigabe „V0.8.135 — RELEASE PREPARATION“. Umfang: Filialansicht nach Plan V4 (Stufen 0–5, §12, §13), Net Revenue ohne jede VAT, Gewinn ohne Margin VAT, VAT-Aufschlüsselung in Business Reports (`docs/mixed-invoice-contract.md` §2). Kein Push, kein Tag, keine Veröffentlichung, keine Installation.
+
+### 14.1 Commits (Branch `feature/filialansicht-stufe0`, über origin/main 572528cd)
+- **18cc3055**:
+  - Das Tor zeigt den Update-Hinweis nur noch, wenn der Abzug von einer **neueren** App stammt. Vorher erschien er bei jeder Versionsabweichung, also auch bei älteren Abzügen, wo ein Update hier nicht hilft.
+  - Neuer E2E `filialansicht-schema.e2e.mjs`.
+  - item-costs §6b (Owner-Beispiel).
+- **3bba0ed4**: Version 0.8.135 (package.json/-lock, tauri.conf.json, Cargo.toml/.lock), `RELEASE_NOTES_v0.8.135.md` — **Build-Quelle**.
+- Danach nur Test und Doku (dieser Abschnitt); das gebaute Programm ist davon nicht betroffen.
+
+### 14.2 Gezielte Nachweise
+| Punkt | Ergebnis |
+|---|---|
+| Schema-Kompatibilität im **gebauten** Nur-Lesen-Fenster (E2E-Build von 3bba0ed4) | `filialansicht-schema` **23/0**. Grundlage ist eine echte Filiale; daraus mit dem echten Filialschlüssel erzeugte Abzüge. **Angenommen und angezeigt:** gleiche Version; 0.8.100 mit fehlender späterer Spalte; 9.9.9 mit zusätzlicher Tabelle/Spalte. **Abgelehnt, nichts geladen:** 9.9.9 mit umbenannter `invoices.gross_amount` (mit Update-Hinweis); 0.8.100 mit nicht migrierbarer `products.purchase_price` (ohne Update-Hinweis); fremde SQLite-Datei; fehlende Kerntabelle. Eigene Filiale byte-gleich, Produktion unberührt. |
+| Actual Profit / Additional Costs | `item-costs` **64/0**, neu §6b mit dem Owner-Beispiel. **Business Reports:** Gross 1 550 − Margin VAT 50 = Net 1 500; − Einstand 1 000 = Gross Profit 500. **Artikel:** Actual Profit = 1 500 − 1 000 − 100 = **400**. Die Zusatzkosten stehen genau einmal im Betriebsaufwand und nicht im Einstand oder Gross Profit der Reports, also kein zweiter Abzug. Rechnung unverändert. |
+| Report-Regressionen | `sales-metrics-vat-net` 29/0, `purchase-edit` 183/0, `schema-kompat` 16/0, TS-Gate 0. Wiederverwendet: E2E `filialansicht-final` 41/0, `stufen1-5` 60/0, `stufe0` 34/0 (§12.4). |
+
+### 14.3 Migrationsprobe v0.8.134 → v0.8.135
+Isolierte Kopie der Sicherung `2026-12-13_nach-v0.8.134` (lataif.db = Manifest 3856c176…), nur diese Datei im Test-Datenordner (E2E-Build, eigene Kennung). Erst- und Zweitstart, Ergebnis **36/38**:
+- **Datenbank und Bestand:** heil. Kein neues Schema, keine neue Tabelle oder Spalte. Hauptbuch-Salden, Kategorien, Modellgruppen, `final_issued_at` (49/111), Approval-Transfers (32), `sync_changelog`/`audit_log` byte-gleich. Keine Wartung, keine Bildmigration. Zweitstart ohne jede fachliche Änderung. Quelle byte-gleich.
+- **Die 2 nicht bestandenen Punkte = vorhandenes Verhalten aus v0.8.134 (C1), kein Fehler:**
+  - 112 Einträge in `media_ingest_jobs` entfernt, alle `ready` und älter als 30 Tage (jüngster 12.11.).
+  - `ingest-job-retention.ts` ist seit 572528cd unverändert. Alle anderen Medientabellen sind unverändert.
+- **Ohne Filialeinrichtung:** keine `filialabzug.json`, kein Schlüssel, keine `filialen-extern.json`, kein Abzug. Status `konfig: null`, 0 externe Filialen.
+- **Report-Werte auf der migrierten Kopie** (Skript `report-werte-0135.ts`) **8/0**:
+  - 103 FINAL-Rechnungen zählen (6 PARTIAL nicht). Gross 85 976.
+  - Standard VAT 6,091, Margin VAT 431,82, Total Sales VAT 437,911.
+  - Net Revenue **85 538,089** (vorher 85 969,909).
+  - Gewinn **15 270,589** (vorher 15 702,409; Differenz = Margin VAT) = Net − Einstand 70 267,5.
+  - Analytics = Business Reports; Rechnungen unverändert.
+- **Unverändert seit 572528cd** (Quellvergleich leer): Rechnungen, Zahlungen, Hauptbuch, Steuer/VAT-Perioden, NBR-Export, Sync (Rust und TS), Mobile-Seite, Server. Die Probe startet ohne Server-DB, deshalb dort kein Sync-Server; Sync und Mobile sind über den unveränderten Quellcode belegt.
+
+### 14.4 Release-Build (Staging `E:\software\lataif\release-staging\v0.8.135`)
+- Setup `LATAIF_0.8.135_x64-setup.exe` 18 256 465 Byte, SHA-256 `daa0bd09965ae124…`; `.sig` `ae9cc279…`; `latest.json` `445911e7…` (ohne BOM, Signatur = .sig, URL → v0.8.135); `SHA256SUMS.txt`, `BUILD-INFO.txt`.
+- Updater-Signatur gültig (Schlüssel 6C3EE2144C0C6F91), Gegenprobe abgelehnt.
+- `lataif.exe` 0.8.135, SHA-256 `7ceb449b…`. Keine E2E-Werkzeuge im Programm.
+- Frontend 311/311 dist-Dateien eingebettet, dist unmittelbar vor dem Programm gebaut (HEAD 3bba0ed4, sauber).
+- **Startmodi derselben Release-exe:**
+  - **Nur-Lesen-Modus gestartet:** `release-viewer-0135.mjs` **9/0**, mit nicht eingetragener Test-Filiale. Fenster „LATAIF - Probe (nur lesen)“, kein Port. Nur eigene Ordner `com.lataif.app.filialansicht.<id>` (danach entfernt). Produktions-DB, Konfiguration und laufende App (PID 8328) unberührt.
+  - **Normalmodus nicht gestartet:** Er öffnete die Produktionsdaten (Regel). Belegt durch denselben Quellstand im E2E-Build (Migrationsprobe, Hauptprogramm in `filialansicht-schema`) und durch die Version/dist-Prüfung der Release-exe. Den ersten echten Normalstart macht der Owner bei der Installation.
+
+### 14.5 Bekannte Altfehler (unverändert)
+- `test/r6e/credit-note-reversal.test.ts`: Leser-Liste kennt `vat-correction.ts` nicht (schon auf main).
+- `desktop-contract` 112/4 (gold-jewelry `diamond_weight`/`stones`, an 572528cd).
+- 14 vorbestehende Node-Fehler und die vorbestehenden process-isolation-Meldungen (§12.4).
+- Offen aus v0.8.134: Recovery nur über den Sync-Server ohne Primary-only-Zuordnungen (siehe `docs/ai/item-costs.md`).
+- Item-Panel „Actual Profit“ zählt PARTIAL-Verkäufe mit (seit v0.8.134, nicht Teil der Report-Regel); nicht geändert.
+- PC2 bleibt aus und muss auf 0.8.135.
