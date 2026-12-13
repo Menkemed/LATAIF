@@ -68,15 +68,15 @@ Zwei-App-E2E test/e2e/item-costs.e2e.mjs (isoliert, Port 3011): 14/0 — Primary
 PC2 Add cost, Link expense, Work without cost, Remove (eigene Ausgabe storniert), Einkaufspreis/Los unverändert,
 Hauptbuch ausgeglichen, vier item_costs.change vom PC2, kein lokaler DB-Zugriff am PC2.
 
-## Recovery-Befund (Owner 11.12.2026) — behoben lokal (RECOVERY, b2-sync-integritaet-audit.md §15.3)
+## Recovery-Befund (Owner 11.12.2026) — BEHOBEN, released mit v0.8.134 (RECOVERY, b2-sync-integritaet-audit.md §15.3)
 
 - **Backup/Restore: sicher.** Die Sicherung kopiert die ganze `lataif.db` (`src-tauri/src/media/backup.rs`); `item_cost_entries`
   ist darin enthalten, ein Restore bringt alle Zuordnungen und Arbeiten ohne Kosten vollständig zurück.
-- **Wiederherstellung ausschließlich über den Sync-Server: nicht gesichert.** `item_cost_entries` ist primary-only (kein Changelog),
+- **Ursprünglicher Befund (vor der Behebung, gilt NICHT mehr):** Wiederherstellung ausschließlich über den Sync-Server war nicht gesichert. `item_cost_entries` ist primary-only (kein Changelog),
   der Server hält nur synchronisierte Tabellen. Die Ausgaben selbst (`expenses`, Zahlungen, Hauptbuch) überleben; die Zuordnung
   Ausgabe ↔ Artikel, die Anteile und die Arbeiten ohne Kosten gingen verloren. Das gilt gleich für alle Primary-only-Tabellen
   (u. a. `cost_corrections`, `purchase_edits`, `vat_filings`).
-- **Status (11.12.2026, lokal, nicht released):** behoben. `item_cost_entries` (und 9 weitere Primary-only-Geschäftstabellen)
+- **Status: behoben**, released mit v0.8.134 (12.12.2026), in Produktion seit der Installation; erneut geprüft 13.12.2026 (R6, Test 16/0). `item_cost_entries` (und 9 weitere Primary-only-Geschäftstabellen)
   reisen über `src/core/sync/primary-mirror.ts` in den Server-Log: Trigger-Markierung je Zeile, Eintrag in der Vorgangsgruppe
   der Handlung (atomar mit Ausgabe und Hauptbuch), Bestand einmal als Schnappschuss. Wiederaufbau einer leeren DB nur aus dem
   Server bringt Zuordnungen, Anteile und Arbeiten ohne Kosten identisch zurück, ohne Doppelbuchung

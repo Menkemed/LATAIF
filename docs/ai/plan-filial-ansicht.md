@@ -307,6 +307,10 @@ Isolierte Kopie der Sicherung `2026-12-13_nach-v0.8.134` (lataif.db = Manifest 3
 - `test/r6e/credit-note-reversal.test.ts`: Leser-Liste kennt `vat-correction.ts` nicht (schon auf main).
 - `desktop-contract` 112/4 (gold-jewelry `diamond_weight`/`stones`, an 572528cd).
 - 14 vorbestehende Node-Fehler und die vorbestehenden process-isolation-Meldungen (§12.4).
-- Offen aus v0.8.134: Recovery nur über den Sync-Server ohne Primary-only-Zuordnungen (siehe `docs/ai/item-costs.md`).
+- ~~Offen aus v0.8.134: Recovery nur über den Sync-Server ohne Primary-only-Zuordnungen~~ — **veraltet, korrigiert 13.12.:** seit v0.8.134 behoben.
+  - `item_cost_entries` gehört zu den gespiegelten Primary-only-Tabellen (`src/core/sync/primary-mirror.ts`, Trigger für insert/update/delete).
+  - `test/b2-sync/r1-primary-mirror-recovery.test.ts` **16/0** (13.12. erneut ausgeführt): R6 baut eine leere Datenbank nur aus dem Server-Log wieder auf. `item_cost_entries`, `expenses`, `ledger_entries`, Einkauf und Lose sind danach zeilen- und spaltengleich (`SELECT *`). Zuordnungen zu Artikel und Ausgabe, Anteile und Arbeiten ohne Kosten kommen zurück; keine Doppelbuchung, kein Echo, keine Quarantäne.
+  - Produktion: nach-install v0.8.134 hat den Bestand dieser Tabellen einmal an den Server gesendet (91 Zeilen, je genau einmal).
+  - Die Aussage stammte aus einer veralteten Arbeitsnotiz, nicht aus Code oder Test.
 - Item-Panel „Actual Profit“ zählt PARTIAL-Verkäufe mit (seit v0.8.134, nicht Teil der Report-Regel); nicht geändert.
 - PC2 bleibt aus und muss auf 0.8.135.
