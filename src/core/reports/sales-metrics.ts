@@ -16,6 +16,9 @@
 //    Abzug ueber Return-/Refund-Datum). REQUESTED (noch keine CN) und REJECTED (storniert
 //    via cancelReturn) zaehlen NICHT.
 //  - kundensichtbare VAT NUR aus VAT_10-Lines (Margin-VAT ist intern; siehe M-11)
+//  - Netto-Umsatz = Brutto − SÄMTLICHE VAT, auch die interne Margin-VAT (SALES-METRICS-VAT, Owner 13.12.):
+//    bei MARGIN-Zeilen ist der gespeicherte Netto-Betrag gleich dem Zeilenbetrag, die Margin-VAT steckt darin
+//    und wird hier abgezogen. Gewinn/Einstand bleiben unverändert (keine zweite VAT-Verrechnung).
 //  - Scrap/Altgold ist NICHT enthalten (separat ausweisen) — die Funktion nimmt
 //    bewusst keine Scrap-Daten entgegen
 //
@@ -78,7 +81,7 @@ export interface SalesPeriod {
 export interface SalesMetrics {
   count: number;    // Anzahl FINAL-Rechnungen in der Periode
   gross: number;    // Brutto-Umsatz (inkl. VAT) abzgl. wirksamer Returns (totalAmount)
-  net: number;      // Netto-Umsatz abzgl. anteiligem Return-Netto
+  net: number;      // Netto-Umsatz = Brutto − sämtliche VAT (VAT_10 + Margin-VAT), abzgl. anteiligem Return-Netto
   vat: number;      // kundensichtbare VAT (nur VAT_10-Lines) abzgl. anteiligem Return-VAT
   profit: number;   // Marge (marginSnapshot) abzgl. anteiligem Return-Profit
   cost: number;     // Wareneinsatz (purchasePriceSnapshot) abzgl. anteiligem Return-Cost
@@ -100,6 +103,18 @@ export function effectiveCost(inv: { purchasePriceSnapshot?: number; costCorrect
 function vat10Of(inv: SalesMetricsInvoice): number {
   return (inv.lines || []).reduce(
     (s, l) => s + (l.taxScheme === 'VAT_10' ? (l.vatAmount || 0) : 0), 0);
+}
+
+// SALES-METRICS-VAT — die interne Margin-VAT einer Rechnung (gespeicherte VAT der MARGIN-Zeilen; dieselbe Zahl
+// wie `vatEngine.marginVatOfLine` beim Anlegen/Korrigieren).
+function marginVatOf(inv: SalesMetricsInvoice): number {
+  return (inv.lines || []).reduce(
+    (s, l) => s + (l.taxScheme === 'MARGIN' ? (l.vatAmount || 0) : 0), 0);
+}
+
+/** Netto einer Rechnung = Brutto − sämtliche VAT: gespeichertes Netto (VAT_10/ZERO bereits ohne VAT) minus Margin-VAT. */
+export function netOfInvoice(inv: SalesMetricsInvoice): number {
+  return (inv.netAmount || 0) - marginVatOf(inv);
 }
 
 function invoiceInPeriod(inv: SalesMetricsInvoice, period: SalesPeriod): boolean {
@@ -130,7 +145,7 @@ export function computeSalesMetrics(
   let gross = 0, net = 0, vat = 0, profit = 0, cost = 0;
   for (const i of finalInvs) {
     gross += i.grossAmount || 0;
-    net += i.netAmount || 0;
+    net += netOfInvoice(i);
     vat += vat10Of(i);
     profit += effectiveMargin(i);
     cost += effectiveCost(i);
@@ -159,7 +174,7 @@ export function computeSalesMetrics(
     gross -= amt;
     if (g > 0) {
       const ratio = amt / g;
-      net -= (inv.netAmount || 0) * ratio;
+      net -= netOfInvoice(inv) * ratio;
       vat -= vat10Of(inv) * ratio;
       profit -= effectiveMargin(inv) * ratio;
       cost -= effectiveCost(inv) * ratio;
