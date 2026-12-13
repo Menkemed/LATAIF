@@ -23,7 +23,8 @@ import { SKU_SEQUENCES_DDL } from '../products/sku-sequence';
 import { A1_UPGRADE_SQL } from './a1-upgrade';
 import { COMMAND_LEDGER_DDL, COMMAND_LEDGER_INDEX } from '@/core/bridge/command-ledger';
 import { setDurableSaver, markDurabilityDegraded, noteDurableWrite } from '@/core/bridge/durability-state';
-import { installWriteGuard } from './write-guard';
+import { installWriteGuard, isDataMutation } from './write-guard';
+import { isFilialansicht, nurLesenSperre, NUR_LESEN_FEHLER } from '@/core/filialansicht/modus';
 import { assertTransactionHealthy, isTransactionUnhealthy } from './transaction-health';
 import {
   INVENTORY_SESSION_DDL, INVENTORY_SESSION_ITEMS_DDL, INVENTORY_SESSION_REVISION_UPGRADE,
@@ -168,6 +169,8 @@ async function loadSavedDb(): Promise<LoadedDb> {
 
 // ── Save DB to file (Tauri) or localStorage (browser) ──
 async function persistDb(data: Uint8Array): Promise<void> {
+  // MULTI-BRANCH Stufe 4 — im Nur-Lesen-Modus gibt es keinen Speicherweg (auch Rust hat dort keinen).
+  if (isFilialansicht()) throw new Error(NUR_LESEN_FEHLER);
   if (isTauri()) {
     const fs = await getFsLike();
     const dir = await getAppDataDir();
@@ -4074,6 +4077,8 @@ const saver = createSaveCoalescer({
 
 export function saveDatabase(): Promise<void> {
   if (!db) return Promise.resolve();
+  // MULTI-BRANCH Stufe 4 — Nur-Lesen: Schreiben ist gesperrt, also gibt es nie etwas zu speichern.
+  if (isFilialansicht()) return Promise.resolve();
   // CENTRAL-C3A: Nach einem gescheiterten ROLLBACK ist die Transaktion noch offen — und `export()`
   // beendet sie in sql.js STILL. Ein Speichern wuerde hier also nicht retten, sondern die Spur
   // verwischen: geschrieben wuerde der Stand VOR der Transaktion, waehrend der Aufrufer glaubt,
@@ -4103,6 +4108,7 @@ export function saveDatabase(): Promise<void> {
 // (M1-Root-Cause: Cursor-Advance vor bestaetigtem Disk-Write → permanenter Item-Verlust).
 export async function saveDatabaseDurably(): Promise<void> {
   if (!db) return;
+  if (isFilialansicht()) return;
   // Dieselbe Sperre wie oben, hier aber laut: wer auf ein durables Speichern wartet, darf kein
   // stilles „ist gespeichert" bekommen. Der Tiefenzaehler unten hilft hier nicht — nach einem
   // gescheiterten ROLLBACK ist er zurueckgesetzt, waehrend sql.js die Transaktion noch haelt.
@@ -4198,6 +4204,37 @@ export function getDatabase(): Database {
   // legt sein Schema deshalb unbehelligt an. `installWriteGuard` gibt dieselbe Instanz zurück und
   // patcht sie nur beim ersten Mal.
   return installWriteGuard(db);
+}
+
+/**
+ * MULTI-BRANCH Stufe 4 — die Datenbank einer anderen Filiale, nur im Speicher. Dieselben Migrationen wie beim
+ * normalen Öffnen (damit die Oberfläche denselben Stand sieht), aber: kein Speichern, keine Medien-
+ * Wiederherstellung, kein Seeding. Nur im Nur-Lesen-Prozess erlaubt.
+ */
+export async function initDatabaseFromSnapshot(bytes: Uint8Array): Promise<Database> {
+  if (!isFilialansicht()) throw new Error('initDatabaseFromSnapshot: nur im Nur-Lesen-Modus');
+  if (db) return db;
+  const SQL = await initSqlJs({ locateFile: () => wasmUrl });
+  const d = new SQL.Database(bytes);
+  d.run(SCHEMA);
+  runMigrations(d);
+  migrateCategoriesToV2(d);
+  migrateCategoriesToV3(d);
+  migrateCategoryStonesV1(d);
+  backfillStockLots(d);
+  reconcileProductQuantities(d);
+  backfillConsumedProducts(d);
+  sweepProductLeftovers(d);
+  // Die Nur-Lesen-Sperre ZUERST: `installWriteGuard` patcht eine Instanz nur einmal, also bleibt sie, wenn
+  // `getDatabase()` später die normale Bremse anlegen will.
+  installWriteGuard(d, nurLesenSperre);
+  // Sperre auch an den Nebeneingängen: exec() und prepare() mit INSERT/UPDATE/DELETE/REPLACE werfen.
+  const rawExec = d.exec.bind(d);
+  const rawPrepare = d.prepare.bind(d);
+  d.exec = ((sql: string, params?: unknown) => { if (isDataMutation(sql)) nurLesenSperre(); return rawExec(sql, params as never); }) as typeof d.exec;
+  d.prepare = ((sql: string) => { if (isDataMutation(sql)) nurLesenSperre(); return rawPrepare(sql); }) as typeof d.prepare;
+  db = d;
+  return db;
 }
 
 // ── MEDIA-04A-2B2-R3/R4 — DB-lifecycle lease + exclusive swap gate ─────

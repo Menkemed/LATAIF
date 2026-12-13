@@ -76,6 +76,10 @@ import { initDatabase, flushDatabase, flushDatabaseSync, saveDatabaseDurably, ge
 // DATA-ROOT-B1a — die Erstlauf-Weiche und ihre eine, nichts veraendernde Frage.
 import { isFirstRunPending } from '@/core/lifecycle/first-run';
 import { isClientMode, clientConfig, setClientToken } from '@/core/bridge/client-mode';
+// MULTI-BRANCH Stufe 4 — Nur-Lesen-Prozess einer anderen Filiale: dieselbe Oberfläche, eigene Eingangstür.
+import { isFilialansicht } from '@/core/filialansicht/modus';
+import { FilialansichtTor } from '@/components/filialansicht/FilialansichtTor';
+import { FilialansichtLeiste } from '@/components/filialansicht/FilialansichtLeiste';
 import { authService } from '@/core/auth/auth';
 // CENTRAL-UI-PARITY — auf PC2 entsteht die Sitzung aus dem geprueften Ausweis statt aus einer
 // Benutzertabelle, die es dort nicht gibt.
@@ -131,6 +135,12 @@ function CloseOverlay({ status, mode = 'close' }: { status: CloseStatus | null; 
   );
 }
 
+/** MULTI-BRANCH Stufe 4 — Seiten, die im Nur-Lesen-Fenster nicht zur Verfügung stehen (wie auf PC2). */
+const NUR_LESEN_ROUTEN: ReadonlyArray<readonly [string, string]> = [
+  ['/settings', 'Settings'], ['/import', 'Import'], ['/ai', 'AI'], ['/ledger-backfill', 'Ledger backfill'],
+  ['/admin/reconcile', 'Repair reconcile'], ['/admin/repair-flow-test', 'Repair flow test'], ['/ledger-debug', 'Ledger debug'],
+];
+
 export default function App() {
   const [dbReady, setDbReady] = useState(false);
   // DATA-ROOT-B1a — bevor irgendetwas geoeffnet wird: steht die Entscheidung ueber den Datenort
@@ -155,6 +165,8 @@ export default function App() {
     // CENTRAL-C2 — die Client-Weiche kommt VOR der Erstlauf-Frage. Ein Rechner, der ausdruecklich
     // eine Oberflaeche an einem anderen Server ist, hat keinen Datenort und braucht keinen: er
     // darf weder gefragt werden noch etwas anlegen. `initDatabase()` wird hier nie erreicht.
+    // MULTI-BRANCH — kein Erstlauf, keine eigene Datenbank, keine Automatik: das Tor öffnet den Abzug.
+    if (isFilialansicht()) { setFirstRun(false); return () => { cancelled = true; }; }
     if (isClientMode()) {
       setFirstRun(false);
       // CENTRAL-UI-PARITY — liegt bereits ein Ausweis vor, wird daraus die Sitzung gebaut und die
@@ -246,7 +258,8 @@ export default function App() {
   useEffect(() => {
     const isTauri = !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 
-    if (isTauri) {
+    // MULTI-BRANCH — der Nur-Lesen-Prozess hat nichts zu sichern: das Fenster schließt normal.
+    if (isTauri && !isFilialansicht()) {
       let unlisten: (() => void) | null = null;
       let cancelled = false;
       // M4-A/M4-A1 — kontrollierter Close via prepareAndCloseApplication. Single-Flight (Regel C)
@@ -336,7 +349,7 @@ export default function App() {
   // Listener wird frueh — vor Login/Onboarding/Loading — registriert, damit er auf allen Screens greift.
   useEffect(() => {
     const isTauri = !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-    if (!isTauri) return;
+    if (!isTauri || isFilialansicht()) return;
     let unlisten: (() => void) | null = null;
     let cancelled = false;
     // Single-Flight (produktiver Helper) einmal binden: schnelle Doppel-F5 starten keine zweite Kette.
@@ -374,7 +387,7 @@ export default function App() {
   // R7B PP-4 — in der Schreibreihenfolge und durabel (vorher lief er hier an der Warteschlange vorbei);
   // den Tageswechsel bei laufendem Primary uebernimmt der Taktgeber (`recurring-scheduler`).
   useEffect(() => {
-    if (!dbReady || !session) return;
+    if (!dbReady || !session || isFilialansicht()) return;
     import('@/core/payables/payables-save').then(m => m.runDueGeneratorOnPrimary())
       .catch((e) => console.warn('[recurring-expense] startup generator failed:', e));
   }, [dbReady, session?.branchId]);
@@ -384,6 +397,8 @@ export default function App() {
   // dieselben Seiten. Was fehlt, ist ausschliesslich die eigene Datenbank — die Stores holen
   // ihren Stand ueber die geprueften Store-Auskuenfte vom Primary.
   const clientMode = isClientMode();
+  const filial = isFilialansicht();
+  if (filial && !dbReady) return <FilialansichtTor onReady={() => { setDbReady(true); initialize(); }} />;
   if (clientMode) {
     if (!clientReady) return null;
     if (!session) {
@@ -427,13 +442,19 @@ export default function App() {
       <div className="app-layout" style={{ background: '#F2F7FA' }}>
         <CloseOverlay status={closeStatus ?? reloadStatus} mode={closeStatus ? 'close' : 'reload'} />
         <GlobalSearch />
-        <UpdateBanner />
+        {!filial && <UpdateBanner />}
+        {filial && <FilialansichtLeiste />}
         {clientMode && <PendingSavesBar />}
         {clientMode && <PrimaryReachabilityBar />}
-        <SyncDuplicateGuard />
+        {!filial && <SyncDuplicateGuard />}
         <Sidebar />
         <ErrorBoundary>
         <Routes>
+          {/* MULTI-BRANCH Stufe 4 — im Nur-Lesen-Fenster zeigen Seiten, die schreiben oder diese Maschine ändern, den
+              Hinweis. Sie stehen VOR den normalen Routen: bei gleichem Pfad gewinnt die frühere. */}
+          {filial && NUR_LESEN_ROUTEN.map(([pfad, titel]) => (
+            <Route key={pfad} path={pfad} element={<PrimaryOnlyNotice title={titel} reason="" />} />
+          ))}
           <Route path="/" element={<Dashboard />} />
           <Route path="/clients" element={<CustomerList />} />
           <Route path="/clients/:id" element={<CustomerDetail />} />

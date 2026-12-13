@@ -15,6 +15,7 @@
 import { Monitor } from 'lucide-react';
 import { PageLayout } from '@/components/layout/PageLayout';
 import { Card } from '@/components/ui/Card';
+import { isFilialansicht } from '@/core/filialansicht/modus';
 
 interface PrimaryOnlyNoticeProps {
   /** Der Name der Fläche, so wie er in der Navigation steht. */
@@ -23,7 +24,11 @@ interface PrimaryOnlyNoticeProps {
   reason: string;
 }
 
-export function PrimaryOnlyNotice({ title, reason }: PrimaryOnlyNoticeProps) {
+export function PrimaryOnlyNotice({ title, reason: grund }: PrimaryOnlyNoticeProps) {
+  // MULTI-BRANCH — in der Nur-Lesen-Ansicht einer anderen Filiale gilt ein anderer Grund.
+  const reason = isFilialansicht()
+    ? 'Read-only branch view: this page changes data or this computer, so it is not available here.'
+    : grund;
   return (
     <PageLayout title={title}>
       <div style={{ padding: '32px 48px', maxWidth: 720 }}>

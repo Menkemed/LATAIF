@@ -60,6 +60,11 @@ function parseSessionExpiry(v: unknown): number {
 export class AuthService {
   private currentSession: Session | null = null;
 
+  /** MULTI-BRANCH Stufe 4 — Sitzung der Nur-Lesen-Ansicht: nur im Speicher, nie in localStorage, nie in der DB. */
+  installReadOnlySession(s: Session): void {
+    this.currentSession = s;
+  }
+
   getSession(): Session | null {
     if (this.currentSession) return this.currentSession;
     // Try to restore from localStorage

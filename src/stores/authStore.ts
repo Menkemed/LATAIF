@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { authService, type Session, type UserBranch } from '@/core/auth/auth';
 import { readsFromPrimary, resetPrimarySource } from '@/core/data/primary-source';
+import { isFilialansicht } from '@/core/filialansicht/modus';
 import type { UserRole } from '@/core/models/types';
 
 /**
@@ -15,6 +16,8 @@ function triggerMediaRecoveryPostAuth(): void {
   // Rechner ohne Datenbank greift jeder dieser Schritte ins Leere — sichtbar als abgewiesene
   // Zusage bei JEDEM Seitenaufbau. Er wird dort deshalb gar nicht erst angestossen.
   if (readsFromPrimary()) return;
+  // MULTI-BRANCH Stufe 4 — der Nur-Lesen-Prozess hat keine eigene Maschine: kein Nachlauf.
+  if (isFilialansicht()) return;
   void import('@/stores/productStore')
     .then((m) => m.triggerStartupMediaRecovery())
     .catch(() => { /* never blocks auth */ })
