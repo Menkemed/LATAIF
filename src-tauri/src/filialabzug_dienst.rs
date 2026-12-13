@@ -369,7 +369,7 @@ pub fn filialabzug_einrichten(
         _ => {
             let pw = passwort.as_deref().ok_or("FILIALABZUG_PASSWORT_FEHLT")?;
             let ds = fa::Datenschluessel::neu();
-            std::fs::create_dir_all(filial_dir(&k)).map_err(|e| e.to_string())?;
+            // Erst verpacken (prüft das Passwort), dann schreiben: ein abgelehntes Passwort hinterlässt keinen Ordner.
             schluessel_datei_schreiben(&k, &ds, pw)?;
             datenschluessel_schreiben(&app, &ds)?;
             ds
