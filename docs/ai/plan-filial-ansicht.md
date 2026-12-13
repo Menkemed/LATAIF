@@ -171,3 +171,14 @@ Nach Stufe 0 wird die Schätzung überprüft und bestätigt oder angepasst.
 - **Erkenntnis für Stufe 3:** Ein Rechte-Umbau ist nicht nötig. Die Capability-Bindung an das Fenster `main` sperrt alle Plugin-Befehle im Nur-Lesen-Fenster bereits, und App-Befehle existieren dort nur, wenn sie im eigenen `generate_handler!` stehen.
 - **Neue Schätzung für die Stufen 1–5:** **11–16 Arbeitstage**.
 
+### 10.1 Regressionsabschluss Stufe 0 (13.12.2026)
+
+- **desktop-contract 112/4 — vorbestehend, nicht durch Stufe 0.**
+  - Der unveränderte Ausgangsstand 572528cd (eigener e2e-Build, Detached-Checkout im eigenen Worktree) zeigt dieselben 4 Fehler: 112/4, `cat-gold-jewelry field drift — missing ["diamond_weight","stones"]`, „product was not created“, 6/6-Sammelprüfungen.
+  - Ursache liegt in der Gold-Schmuck-Feldliste gegenüber dem Test-Vertrag. Nicht behoben (Auftrag: nur nachweisen).
+- **data-root — Testkonflikt, kein Produktfehler.**
+  - Fall §5.3 schreibt absichtlich einen unlesbaren Zeiger (`{ this is not json`). Die seit dem Vorfall 07.11. vorgeschaltete Isolations-Vorprüfung (`assertIsolatedLocator`) lehnt einen unlesbaren Zeiger zu Recht ab und brach den Lauf vor dem App-Start ab; das ist unabhängig vom Build.
+  - Korrektur nur im Test: Die Vorprüfung läuft für §5.3 vorher auf dem gültigen Zeiger (Test-exe, Testordner, Port), dann wird der kaputte Zeiger geschrieben. Die Vorprüfung selbst ist unverändert.
+  - Ergebnis auf dem Stufe-0-Build: **44/0**, darunter „corrupt locator refuses to start, touches nothing“.
+- Stand Stufe 0 gesamt: filialansicht-stufe0 34/0, first-run-gate 36/0, native-confirm 3/0, data-root 44/0, desktop-contract 112/4 (vorbestehend), Rust 3/0.
+

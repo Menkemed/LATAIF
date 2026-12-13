@@ -98,12 +98,14 @@ async function waitNoWindow(maxMs = 30000) {
  * Start the app EXPECTING it to refuse. Returns true when no window ever appeared.
  * A refusal that merely takes a long time is not a refusal, so the window is generous but finite.
  */
-async function startExpectingRefusal(waitMs = 22000) {
+async function startExpectingRefusal(waitMs = 22000, { vorpruefungErledigt = false } = {}) {
   // Ein WebView2 des VORIGEN Starts kann den Debug-Zugang noch bedienen. Wer dann nachsieht,
   // sieht ein fremdes Fenster und haelt die Verweigerung faelschlich fuer einen Start.
   const clear = await waitNoWindow();
   if (!clear) throw new Error('a previous window is still up — the refusal check would be meaningless');
-  e2ePreflight({ appPath: APP, appDataDir: APP_DATA_DIR, port: PORT, env: isoEnv() });
+  // §5.3: der Zeiger ist ABSICHTLICH unlesbar — die Isolations-Vorprüfung lief dann schon vorher, auf dem gültigen
+  // Zeiger (sie würde einen unlesbaren Zeiger zu Recht ablehnen, weil sie dessen Ziel nicht beweisen kann).
+  if (!vorpruefungErledigt) e2ePreflight({ appPath: APP, appDataDir: APP_DATA_DIR, port: PORT, env: isoEnv() });
   appProc = spawn(APP, [], { env: isoEnv(), stdio: 'ignore' });
   let exited = false;
   appProc.on('exit', () => { exited = true; });
@@ -275,8 +277,10 @@ async function main() {
   killApp(); await sleep(1200);
   writeFileSync(MARKER, goodMarker);
 
+  // Vorprüfung auf dem gültigen Zeiger (Test-exe, Testordner, Port), DANN erst der absichtlich kaputte Zeiger.
+  e2ePreflight({ appPath: APP, appDataDir: APP_DATA_DIR, port: PORT, env: isoEnv() });
   writeFileSync(LOCATOR, '{ this is not json');
-  r = await startExpectingRefusal();
+  r = await startExpectingRefusal(22000, { vorpruefungErledigt: true });
   ok(!r.started, '5.3 a corrupt locator refuses to start — no AppData fallback');
   ok(r.exited, '5.3b and the process exits');
   ok(sha(BIZ_DB) === dbAfterFirst, '5.4 and touches nothing');
