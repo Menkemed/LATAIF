@@ -15,6 +15,7 @@ mod sync;
 mod instance_lock;
 // MULTI-BRANCH READ-ONLY Stufe 0 — zweiter Startmodus `--filialansicht` (eigener Prozess, eigene Kennung).
 mod filialansicht;
+mod filialabzug;
 mod maintenance;
 mod maintenance_lock;
 

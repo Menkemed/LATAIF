@@ -2591,6 +2591,8 @@ dependencies = [
  "bcrypt",
  "chrono",
  "ed25519-dalek",
+ "flate2",
+ "hex",
  "hkdf",
  "hmac",
  "image",
