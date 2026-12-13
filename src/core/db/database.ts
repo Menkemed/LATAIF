@@ -25,6 +25,7 @@ import { COMMAND_LEDGER_DDL, COMMAND_LEDGER_INDEX } from '@/core/bridge/command-
 import { setDurableSaver, markDurabilityDegraded, noteDurableWrite } from '@/core/bridge/durability-state';
 import { installWriteGuard, isDataMutation } from './write-guard';
 import { isFilialansicht, nurLesenSperre, NUR_LESEN_FEHLER } from '@/core/filialansicht/modus';
+import { schemaVon, pruefeSchema, kompatFehler } from '@/core/filialansicht/schema-kompat';
 import { assertTransactionHealthy, isTransactionUnhealthy } from './transaction-health';
 import {
   INVENTORY_SESSION_DDL, INVENTORY_SESSION_ITEMS_DDL, INVENTORY_SESSION_REVISION_UPGRADE,
@@ -4211,16 +4212,29 @@ export function getDatabase(): Database {
  * normalen Öffnen (damit die Oberfläche denselben Stand sieht), aber: kein Speichern, keine Medien-
  * Wiederherstellung, kein Seeding. Nur im Nur-Lesen-Prozess erlaubt.
  */
-export async function initDatabaseFromSnapshot(bytes: Uint8Array): Promise<Database> {
-  if (!isFilialansicht()) throw new Error('initDatabaseFromSnapshot: nur im Nur-Lesen-Modus');
-  if (db) return db;
-  const SQL = await initSqlJs({ locateFile: () => wasmUrl });
-  const d = new SQL.Database(bytes);
+/** Was der Ladeweg auf einer Datenbank ausführt: SCHEMA + Migrationen (dieselbe Folge für Abzug und Referenz). */
+function schemaUndMigrationen(d: Database): void {
   d.run(SCHEMA);
   runMigrations(d);
   migrateCategoriesToV2(d);
   migrateCategoriesToV3(d);
   migrateCategoryStonesV1(d);
+}
+
+export async function initDatabaseFromSnapshot(bytes: Uint8Array, opts: { abzugNeuer?: boolean } = {}): Promise<Database> {
+  if (!isFilialansicht()) throw new Error('initDatabaseFromSnapshot: nur im Nur-Lesen-Modus');
+  if (db) return db;
+  const SQL = await initSqlJs({ locateFile: () => wasmUrl });
+  const d = new SQL.Database(bytes);
+  // MULTI-BRANCH Final Acceptance — Öffnen allein beweist nichts: das Schema der Datei, wie sie kam, gegen das, was
+  // diese App selbst anlegt (frische Referenz), prüfen — vorher (Herkunft, neuere App) und nach den Migrationen.
+  const original = schemaVon(d);
+  const ref = new SQL.Database();
+  let referenz;
+  try { schemaUndMigrationen(ref); referenz = schemaVon(ref); } finally { ref.close(); }
+  schemaUndMigrationen(d);
+  const k = pruefeSchema(original, schemaVon(d), referenz, !!opts.abzugNeuer);
+  if (!k.ok) { d.close(); throw kompatFehler(k); }
   backfillStockLots(d);
   reconcileProductQuantities(d);
   backfillConsumedProducts(d);

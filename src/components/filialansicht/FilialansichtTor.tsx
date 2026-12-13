@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { sitzungAufbauen } from '@/core/filialansicht/sitzung';
 import { filialansicht } from '@/core/filialansicht/modus';
+import { versionNeuer } from '@/core/filialansicht/schema-kompat';
 
 interface Info {
   filialId: string; name: string; ordner: string; ordnerErreichbar: boolean;
@@ -21,6 +22,8 @@ export let geladenerStand: Geladenes | null = null;
 
 function fehlerText(e: unknown): string {
   const s = e instanceof Error ? e.message : String(e);
+  if (s.includes('FILIALANSICHT_SCHEMA_INKOMPATIBEL') && s.includes('KEINE_LATAIF_DATENBANK')) return 'The branch snapshot does not contain a LATAIF database. Nothing was opened.';
+  if (s.includes('FILIALANSICHT_SCHEMA_INKOMPATIBEL')) return `The branch data has a database structure this LATAIF cannot read (${s.split(' — ')[1] ?? ''}).`;
   if (s.includes('FILIALANSICHT_NICHT_BERECHTIGT')) return 'This branch is not registered on this computer. Branch views open only from LATAIF (branch selector) after the owner has added the branch.';
   if (s.includes('FILIALABZUG_FALSCHES_PASSWORT')) return 'Wrong password for this branch.';
   if (s.includes('FILIALANSICHT_SCHLUESSELDATEI_FEHLT')) return 'The branch folder is not reachable and there is no offline copy yet. Check that Google Drive is running.';
@@ -51,7 +54,7 @@ export function FilialansichtTor({ onReady }: { onReady: () => void }) {
       const buf = await invoke<ArrayBuffer>('filialansicht_db');
       const { initDatabaseFromSnapshot } = await import('@/core/db/database');
       try {
-        await initDatabaseFromSnapshot(new Uint8Array(buf));
+        await initDatabaseFromSnapshot(new Uint8Array(buf), { abzugNeuer: versionNeuer(g.appVersion, i.appVersion) });
       } catch (e) {
         if (g.appVersion !== i.appVersion) throw new Error(`The data of this branch (LATAIF ${g.appVersion}) cannot be read by LATAIF ${i.appVersion} on this computer. Please update LATAIF here. (${fehlerText(e)})`);
         throw e;

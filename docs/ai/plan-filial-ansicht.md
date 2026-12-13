@@ -237,3 +237,25 @@ Drei isolierte Filialen mit eindeutig verschiedenen Daten: Gold City (eigen, `Go
 - E2E `filialansicht-final` **41/0**, `filialansicht-stufen1-5` **60/0** (echter 3-Minuten-Takt), `filialansicht-stufe0` **34/0**.
 - Rust `cargo test --lib filial` **9/0**; TS-Gate 0; r2c grün; process-isolation ohne Filialansicht-Befund (übrige Meldungen vorbestehend).
 - Keine Produktionsänderung, keine Versionserhöhung, kein Release-Build, kein Push.
+
+## 13. Schema-Kompatibilität (13.12.2026) — Öffnen allein ist kein Nachweis
+
+Owner-Auftrag „Abschließender Multi-Branch-Kompatibilitätsnachweis“: abweichende App-Versionen mit kompatiblem Schema annehmen, tatsächlich inkompatible Schemata zuverlässig ablehnen.
+
+### 13.1 Befund
+- §12.1 prüfte „öffnen + Migrationen laufen durch“. Das reicht nicht: Der Ladeweg führt zuerst `SCHEMA` aus (`CREATE TABLE IF NOT EXISTS`). Eine fremde oder leere SQLite-Datei, eine Datei ohne Kerntabelle oder ein Abzug mit umbenannter Grundspalte hätte danach vollständig ausgesehen und wäre leer bzw. falsch angezeigt worden.
+
+### 13.2 Korrektur (`src/core/filialansicht/schema-kompat.ts`, Einbau in `initDatabaseFromSnapshot`)
+- Referenz = das Schema, das **diese App** selbst anlegt: frische In-Memory-Datenbank mit derselben Folge `SCHEMA` + Migrationen (`schemaUndMigrationen`) wie der Abzug.
+- Das Schema der Datei wird **vor** `SCHEMA` erfasst. Drei Prüfungen, vor jeder Nutzung der Daten:
+  1. **Herkunft:** Die Kerntabellen (`branches`, `users`, `categories`, `products`, `customers`, `invoices`, `invoice_lines`) stehen schon in der Originaldatei, sonst `KEINE_LATAIF_DATENBANK`.
+  2. **Abzug einer neueren App** (Richtung aus den Manifest-Versionen, nur dafür): Alles, was diese App kennt, steht schon im Original. Neuere Versionen fügen nur hinzu; fehlt etwas (umbenannt/entfernt), würde es hier nur leer nachgezogen, daher `NEUERE_VERSION_ENTFERNT`.
+  3. **Gleiche oder ältere App:** Nach den Migrationen (im Speicher) ist jede Tabelle und Spalte der Referenz da, sonst `NICHT_MIGRIERBAR`.
+- Zusätzliche Tabellen/Spalten (neuere App) sind kompatibel. Bei Ablehnung wird die Datei geschlossen, nichts geladen; Fehlercode `FILIALANSICHT_SCHEMA_INKOMPATIBEL` mit den fehlenden Namen; das Tor zeigt eine verständliche Meldung.
+
+### 13.3 Nachweis — `test/filialansicht/schema-kompat.test.ts` **16/0** (`MULTI_BRANCH_SCHEMA_COMPAT_PROVED`)
+Echtes `schema.sql` + die Migrationsliste aus `database.ts`, sql.js, künstliche Daten:
+- **Angenommen:** gleiche Version; ältere Version (nur Grundschema, 68 Tabellen fehlen noch); ältere Version ohne nachträgliche Spalte (`final_issued_at`); neuere Version mit zusätzlicher Tabelle/Spalte.
+- **Abgelehnt:** fremde SQLite-Datei; leere SQLite-Datei; Kerntabelle fehlt; neuere Version mit umbenannter Spalte (`invoices.gross_amount`); neuere Version ohne bekannte Spalte; gleiche/ältere Version mit nicht migrierbarer Abweichung (`products.purchase_price`).
+- Pins: Erfassung vor `SCHEMA`, Prüfung vor jeder Nutzung, Tor übergibt die Richtung und zeigt die Meldung.
+- Die bestandenen E2E (§12.4) wurden bewusst nicht wiederholt (kein Build). Ihre Abzüge stammen aus demselben Build und tragen damit das vollständige Referenzschema; Manifest 9.9.9 (neuer) und 0.8.100 (älter) bestehen beide Prüfungen. TS-Gate 0.
