@@ -208,5 +208,5 @@ Branch `feature/filialansicht-stufe0`, Basis be65b5b6 (main 572528cd, v0.8.134).
 - Versionsprüfung über `appVersion` im Manifest: ein Abzug einer neueren App-Version wird mit Hinweis abgelehnt.
 
 ### 11.4 Offen
-- Owner-Abnahme im Preview (`node test/e2e/filialansicht-preview.mjs`, aufräumen mit `--aufraeumen`).
+- Owner-Abnahme im Preview: **erteilt 13.12.2026** („scheint ok“), mit Kopien der Sicherungen 09.12. (Yateem Center) und 17.11. (Babul Bahrain) über `--quelle`. Release, Push und Version weiter nur auf Ansage.
 - Vorbestehend und nicht Teil dieses Auftrags: 14 Node-Tests und desktop-contract 112/4.
