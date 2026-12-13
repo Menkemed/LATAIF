@@ -11,6 +11,10 @@ import { useAuthStore } from '@/stores/authStore';
 import { useOrderStore } from '@/stores/orderStore';
 import { useProductStore } from '@/stores/productStore';
 import { useNavigationTrail } from '@/hooks/useListNav';
+// MULTI-BRANCH Stufe 5 — externe Filialen (nur lesen) in der vorhandenen Filialauswahl.
+import { useExterneFilialen, ExterneFilialenMenue } from '@/components/filialansicht/ExterneFilialen';
+import { filialansicht } from '@/core/filialansicht/modus';
+import { canonicalRole } from '@/core/models/types';
 
 // localStorage-Key fuer expanded-Group-Persistence. Speichert ein JSON-Array
 // von Group-Labels, die der User offen lassen will.
@@ -105,6 +109,9 @@ export function Sidebar() {
   useNavigationTrail();
   const { session, branches, logout, switchBranch } = useAuthStore();
   const [branchOpen, setBranchOpen] = useState(false);
+  const nurLesen = filialansicht();
+  const { liste: externe, neuLaden: externeNeu } = useExterneFilialen(canonicalRole(session?.role ?? '') === 'ADMIN');
+  const auswahl = branches.length > 1 || externe.length > 0;
 
   // v0.6.9 — Live-Count fuer den „Need to Order"-Badge beim Orders-Menupunkt.
   // Reagiert auf Order- + Produkt-Mutationen; berechnet wird via Store-Selektor.
@@ -206,15 +213,17 @@ export function Sidebar() {
         <div
           className="flex items-center justify-between rounded-lg cursor-pointer transition-colors"
           style={{ padding: '8px 12px', background: '#F2F7FA', border: '1px solid #E5E9EE' }}
-          onClick={() => branches.length > 1 && setBranchOpen(!branchOpen)}
+          // MULTI-BRANCH — beim Öffnen die externen Filialen frisch holen; das Menü erscheint, sobald es etwas zu wählen gibt.
+          onClick={() => { if (!branchOpen) externeNeu(); setBranchOpen(!branchOpen); }}
         >
           <div className="flex items-center gap-2">
             <Building2 size={14} style={{ color: '#715DE3' }} />
-            <span style={{ fontSize: 12, color: '#0F0F10', fontWeight: 500 }}>{branchName}</span>
+            <span style={{ fontSize: 12, color: '#0F0F10', fontWeight: 500 }}>{nurLesen ? nurLesen.name : branchName}</span>
+            {nurLesen && <span data-sidebar-nur-lesen style={{ fontSize: 9, color: '#B7791F', fontWeight: 600, letterSpacing: '0.06em' }}>READ ONLY</span>}
           </div>
-          {branches.length > 1 && <ChevronDown size={12} style={{ color: '#6B7280', transform: branchOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />}
+          {auswahl && <ChevronDown size={12} style={{ color: '#6B7280', transform: branchOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />}
         </div>
-        {branchOpen && branches.length > 1 && (
+        {branchOpen && auswahl && (
           <div className="absolute left-4 right-4 rounded-lg" style={{ marginTop: 4, background: '#FFFFFF', border: '1px solid #E5E9EE', zIndex: 50, boxShadow: '0 8px 24px rgba(15,15,16,0.08)' }}>
             {branches.map(b => (
               <div key={b.branchId}
@@ -230,8 +239,10 @@ export function Sidebar() {
                 onMouseLeave={e => (e.currentTarget.style.background = b.branchId === session?.branchId ? 'rgba(113,93,227,0.06)' : 'transparent')}
               >
                 {b.branchName} <span style={{ fontSize: 10, color: '#6B7280', marginLeft: 4 }}>{b.role}</span>
+                {externe.length > 0 && <div style={{ fontSize: 10, color: '#6B7280' }}>Own branch · normal operation</div>}
               </div>
             ))}
+            <ExterneFilialenMenue liste={externe} onGeoeffnet={() => setBranchOpen(false)} />
           </div>
         )}
       </div>

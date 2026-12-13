@@ -3695,6 +3695,12 @@ pub fn run() {
             filialabzug_dienst::filialabzug_aktiv,
             filialabzug_dienst::filialabzug_hinweis,
             filialabzug_dienst::filialabzug_jetzt,
+            filialabzug_dienst::filialen_extern_liste,
+            filialabzug_dienst::filialen_extern_hinzufuegen,
+            filialabzug_dienst::filialen_extern_entfernen,
+            filialabzug_dienst::filialen_extern_umbenennen,
+            filialabzug_dienst::filialansicht_oeffnen,
+            filialabzug_dienst::filialansichten_schliessen,
             // DATA-ROOT-I1 — the renderer's only way to learn where anything lives.
             get_runtime_paths,
             // R7C — der Ordner der offenen PC2-Speichervorgänge (auch ohne Geschäftsbestand).

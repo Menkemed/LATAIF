@@ -77,6 +77,11 @@ export function UpdateBanner() {
       // 1. Aktuellen DB-Stand durabel schreiben; wirft bei Persist-Fehler ODER aktiver
       //    Ambient-Transaktion → kein Download, kein Relaunch, Stand bleibt sicher.
       durableSave: saveDatabaseDurably,
+      // MULTI-BRANCH Stufe 5 — die Nur-Lesen-Fenster laufen aus derselben exe und werden vorher beendet.
+      closeReadOnlyViews: async () => {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('filialansichten_schliessen');
+      },
       // 2. Erst NACH bestaetigtem Save: herunterladen + installieren, Progress live anzeigen.
       downloadAndInstall: () =>
         update.downloadAndInstall((event) => {

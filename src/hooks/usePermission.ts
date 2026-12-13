@@ -1,5 +1,6 @@
 import { useAuthStore } from '@/stores/authStore';
 import { canonicalRole } from '@/core/models/types';
+import { isFilialansicht } from '@/core/filialansicht/modus';
 
 /**
  * Quick permission check hooks.
@@ -13,7 +14,7 @@ export function usePermission() {
   const isManager = canonical === 'MANAGER';
   const isAdmin = isOwner || isManager;
 
-  return {
+  const p = {
     role: role(),
     isOwner,
     isManager,
@@ -43,4 +44,10 @@ export function usePermission() {
     canViewAnalytics: hasPermission('kpi.view') || hasPermission('kpi.view_own'),
     canExportData: isAdmin,
   };
+  // MULTI-BRANCH Stufe 5 — Nur-Lesen-Ansicht: Bearbeiten/Neu/Löschen/Buchen aus, Ansehen bleibt (die Schreibsperre greift ohnehin).
+  if (!isFilialansicht()) return p;
+  const r: Record<string, unknown> = { ...p };
+  for (const k of Object.keys(r)) if (/^can(Edit|Delete|Create|Record|Manage|Export)/.test(k)) r[k] = false;
+  r.can = (perm: string) => !/\.(create|edit|delete|update|record|\*)$/.test(perm) && hasPermission(perm);
+  return r as typeof p;
 }

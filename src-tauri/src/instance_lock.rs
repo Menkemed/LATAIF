@@ -70,6 +70,11 @@ pub fn lock_path(dir: &Path) -> PathBuf {
     dir.join(LOCK_FILE_NAME)
 }
 
+/// MULTI-BRANCH — hält gerade ein anderer Prozess die Sperre in diesem Ordner? Legt keinen fehlenden Ordner an.
+pub fn gehalten(dir: &Path) -> bool {
+    dir.is_dir() && matches!(try_acquire_file(lock_path(dir)), Err(LockError::HeldByAnotherProcess))
+}
+
 /// Ein Versuch, ohne Warten.
 pub fn try_acquire(dir: &Path) -> Result<InstanceLock, LockError> {
     std::fs::create_dir_all(dir).map_err(|e| LockError::Io(format!("{}: {e}", dir.display())))?;

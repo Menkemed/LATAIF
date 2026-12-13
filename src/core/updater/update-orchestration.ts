@@ -39,6 +39,8 @@ export interface UpdateOrchestrationOps {
   durableSave: () => Promise<void>;
   /** Laedt das Update herunter und installiert es (Tauri update.downloadAndInstall). */
   downloadAndInstall: () => Promise<void>;
+  /** MULTI-BRANCH Stufe 5 — vor der Installation alle Nur-Lesen-Fenster schließen (sie laufen aus derselben exe). */
+  closeReadOnlyViews?: () => Promise<void>;
   /** Startet die App neu (Tauri plugin-process relaunch). */
   relaunch: () => Promise<void>;
   /** Optional: Status-Callback fuer die UI (Saving… / Downloading / Installing / Relaunching). */
@@ -50,6 +52,7 @@ export interface UpdateOrchestrationOps {
 export async function prepareAndInstallUpdate(ops: UpdateOrchestrationOps): Promise<void> {
   ops.onPhase?.({ kind: 'saving' });
   await ops.durableSave();               // 1. Save-Fehler / aktive Tx → wirft VOR download+relaunch
+  await ops.closeReadOnlyViews?.();     // 1b. Nur-Lesen-Prozesse beenden; Fehler → kein Download, kein Install
   ops.onPhase?.({ kind: 'downloading', progress: 0 });
   await ops.downloadAndInstall();        // 2. nur nach bestaetigtem Save; Install-Fehler → wirft VOR relaunch
   ops.onPhase?.({ kind: 'relaunching' });

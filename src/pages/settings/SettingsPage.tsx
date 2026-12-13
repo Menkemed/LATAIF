@@ -13,6 +13,7 @@ import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { RuntimeScopeDialog } from './RuntimeScopeDialog';
+import { FilialansichtEinstellungen } from './FilialansichtEinstellungen';
 import { OwnerProvisionDialog } from './OwnerProvisionDialog';
 import { PrimaryAdoptDialog } from './PrimaryAdoptDialog';
 import { BackupRestorePanel } from './BackupRestorePanel';
@@ -48,7 +49,7 @@ import { INVOICE_COMPANY_DEFAULTS, INVOICE_COMPANY_KEYS, type InvoiceA5Company }
 
 // ── Constants ──
 
-type TabKey = 'company' | 'tax' | 'accounting' | 'opening' | 'categories' | 'branch' | 'branches' | 'users' | 'numbering' | 'language' | 'phone' | 'ai' | 'sync' | 'updates' | 'duplicates' | 'repairs' | 'danger';
+type TabKey = 'company' | 'tax' | 'accounting' | 'opening' | 'categories' | 'branch' | 'branches' | 'users' | 'numbering' | 'language' | 'phone' | 'ai' | 'sync' | 'branchviews' | 'updates' | 'duplicates' | 'repairs' | 'danger';
 
 interface TabDef {
   key: TabKey;
@@ -70,6 +71,7 @@ const TABS: TabDef[] = [
   { key: 'phone', label: 'Country Codes', icon: <Phone size={16} /> },
   { key: 'ai', label: 'AI / OpenAI', icon: <Sparkles size={16} /> },
   { key: 'sync', label: 'Sync / Server', icon: <Cloud size={16} /> },
+  { key: 'branchviews', label: 'Branch Views', icon: <GitBranch size={16} /> },
   { key: 'updates', label: 'Updates', icon: <Cloud size={16} /> },
   { key: 'duplicates', label: 'Duplicates', icon: <Copy size={16} /> },
   { key: 'repairs', label: 'Data Repairs', icon: <Wrench size={16} /> },
@@ -3382,7 +3384,7 @@ function SettingsPageBody() {
   const initialTab = ((): TabKey => {
     try {
       const t = new URLSearchParams(window.location.search).get('tab');
-      const valid: TabKey[] = ['company', 'tax', 'accounting', 'opening', 'categories', 'branch', 'branches', 'users', 'numbering', 'language', 'phone', 'ai', 'sync', 'updates', 'duplicates', 'repairs', 'danger'];
+      const valid: TabKey[] = ['company', 'tax', 'accounting', 'opening', 'categories', 'branch', 'branches', 'users', 'numbering', 'language', 'phone', 'ai', 'sync', 'branchviews', 'updates', 'duplicates', 'repairs', 'danger'];
       if (t && valid.includes(t as TabKey)) return t as TabKey;
     } catch { /* */ }
     return 'company';
@@ -3417,6 +3419,7 @@ function SettingsPageBody() {
       case 'phone': return <CountryCodesTab />;
       case 'ai': return <AiTab />;
       case 'sync': return <SyncTab />;
+      case 'branchviews': return <FilialansichtEinstellungen />;
       case 'updates': return <UpdatesTab />;
       case 'duplicates': return <DuplicatesTab />;
       case 'repairs': return <DataRepairsTab />;

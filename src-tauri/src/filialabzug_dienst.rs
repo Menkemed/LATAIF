@@ -445,3 +445,165 @@ pub async fn filialabzug_jetzt(app: tauri::AppHandle, dienst: tauri::State<'_, A
     r?;
     Ok(filialabzug_status(app, dienst))
 }
+
+// ── Befehle: Owner (externe Filialen) ────────────────────────────────────────
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ExterneFiliale {
+    pub filial_id: String,
+    pub name: String,
+    /// Der Filialordner `lataif-filiale-<id>` selbst.
+    pub ordner: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExterneFilialeStand {
+    #[serde(flatten)]
+    filiale: ExterneFiliale,
+    erreichbar: bool,
+    stand: Option<String>,
+    seq: Option<u64>,
+    offen: bool,
+}
+
+fn extern_pfad(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join(EXTERN))
+}
+fn extern_lesen(app: &tauri::AppHandle) -> Vec<ExterneFiliale> {
+    extern_pfad(app).ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Ordner des Nur-Lesen-Prozesses einer Filiale (LocalAppData, eigene Kennung).
+fn viewer_local_dir(app: &tauri::AppHandle, filial_id: &str) -> Option<PathBuf> {
+    let own = app.path().app_local_data_dir().ok()?;
+    let ident = crate::filialansicht::viewer_identifier_fuer(&app.config().identifier, filial_id);
+    Some(own.parent()?.join(ident))
+}
+
+fn viewer_offen(app: &tauri::AppHandle, filial_id: &str) -> bool {
+    viewer_local_dir(app, filial_id).map(|d| crate::instance_lock::gehalten(&d)).unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn filialen_extern_liste(app: tauri::AppHandle) -> Vec<ExterneFilialeStand> {
+    extern_lesen(&app)
+        .into_iter()
+        .map(|f| {
+            let dir = PathBuf::from(&f.ordner);
+            let kopf = fa::abzuege_auflisten(&dir, &f.filial_id)
+                .into_iter()
+                .find_map(|(_, p)| {
+                    let mut b = vec![0u8; 4096];
+                    let n = std::io::Read::read(&mut std::fs::File::open(p).ok()?, &mut b).ok()?;
+                    fa::kopf_lesen_teil(&b[..n])
+                });
+            ExterneFilialeStand {
+                erreichbar: dir.join(fa::SCHLUESSEL_DATEI).is_file(),
+                stand: kopf.as_ref().map(|k| k.erstellt.clone()),
+                seq: kopf.map(|k| k.seq),
+                offen: viewer_offen(&app, &f.filial_id),
+                filiale: f,
+            }
+        })
+        .collect()
+}
+
+/// Filiale eintragen: Ordner = der Filialordner (oder dessen übergeordneter Austauschordner mit genau einer
+/// Filiale). Die Filial-ID kommt aus `schluessel.json`, nie aus einer Eingabe.
+#[tauri::command]
+pub fn filialen_extern_hinzufuegen(app: tauri::AppHandle, ordner: String, name: String) -> Result<Vec<ExterneFilialeStand>, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 80 { return Err("FILIALABZUG_NAME_UNGUELTIG".into()); }
+    let o = PathBuf::from(ordner.trim());
+    let dir = if o.join(fa::SCHLUESSEL_DATEI).is_file() {
+        o
+    } else {
+        let kandidaten: Vec<PathBuf> = std::fs::read_dir(&o)
+            .map_err(|_| "FILIALABZUG_ORDNER_NICHT_ERREICHBAR".to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join(fa::SCHLUESSEL_DATEI).is_file()
+                && p.file_name().map(|n| n.to_string_lossy().starts_with("lataif-filiale-")).unwrap_or(false))
+            .collect();
+        match kandidaten.len() {
+            1 => kandidaten.into_iter().next().unwrap(),
+            0 => return Err("FILIALABZUG_KEINE_FILIALE_IM_ORDNER".into()),
+            _ => return Err("FILIALABZUG_MEHRERE_FILIALEN_IM_ORDNER".into()),
+        }
+    };
+    let sd: fa::SchluesselDatei = serde_json::from_slice(&std::fs::read(dir.join(fa::SCHLUESSEL_DATEI)).map_err(|e| e.to_string())?)
+        .map_err(|_| fa::E_BESCHAEDIGT.to_string())?;
+    if !fa::gueltige_filial_id(&sd.filial_id) || dir.file_name().map(|n| n.to_string_lossy() != fa::filial_ordner_name(&sd.filial_id)).unwrap_or(true) {
+        return Err(fa::E_FREMD.into());
+    }
+    let mut l = extern_lesen(&app);
+    if l.iter().any(|f| f.filial_id == sd.filial_id) { return Err("FILIALABZUG_FILIALE_SCHON_EINGETRAGEN".into()); }
+    l.push(ExterneFiliale { filial_id: sd.filial_id, name, ordner: dir.to_string_lossy().to_string() });
+    fa::atomar_schreiben(&extern_pfad(&app)?, &serde_json::to_vec_pretty(&l).map_err(|e| e.to_string())?)?;
+    Ok(filialen_extern_liste(app))
+}
+
+#[tauri::command]
+pub fn filialen_extern_entfernen(app: tauri::AppHandle, filial_id: String) -> Result<Vec<ExterneFilialeStand>, String> {
+    let l: Vec<ExterneFiliale> = extern_lesen(&app).into_iter().filter(|f| f.filial_id != filial_id).collect();
+    fa::atomar_schreiben(&extern_pfad(&app)?, &serde_json::to_vec_pretty(&l).map_err(|e| e.to_string())?)?;
+    Ok(filialen_extern_liste(app))
+}
+
+#[tauri::command]
+pub fn filialen_extern_umbenennen(app: tauri::AppHandle, filial_id: String, name: String) -> Result<Vec<ExterneFilialeStand>, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 80 { return Err("FILIALABZUG_NAME_UNGUELTIG".into()); }
+    let mut l = extern_lesen(&app);
+    for f in l.iter_mut().filter(|f| f.filial_id == filial_id) { f.name = name.clone(); }
+    fa::atomar_schreiben(&extern_pfad(&app)?, &serde_json::to_vec_pretty(&l).map_err(|e| e.to_string())?)?;
+    Ok(filialen_extern_liste(app))
+}
+
+/// Startet den Nur-Lesen-Prozess dieser Filiale — oder holt den laufenden nach vorn.
+#[tauri::command]
+pub fn filialansicht_oeffnen(app: tauri::AppHandle, filial_id: String) -> Result<(), String> {
+    let f = extern_lesen(&app).into_iter().find(|f| f.filial_id == filial_id).ok_or("FILIALABZUG_FILIALE_UNBEKANNT")?;
+    if !fa::gueltige_filial_id(&f.filial_id) { return Err(fa::E_FREMD.into()); }
+    if let Some(d) = viewer_local_dir(&app, &f.filial_id) {
+        if crate::instance_lock::gehalten(&d) {
+            crate::filialansicht::signal_senden(&d, crate::filialansicht::SIGNAL_VORN);
+            return Ok(());
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .arg(crate::filialansicht::ARG)
+        .arg(&f.filial_id)
+        .arg(&f.ordner)
+        .arg(&f.name)
+        .spawn()
+        .map_err(|e| format!("FILIALANSICHT_START: {e}"))?;
+    Ok(())
+}
+
+/// Vor einem Update: alle Nur-Lesen-Prozesse beenden lassen und warten, bis ihre Sperren frei sind.
+#[tauri::command]
+pub async fn filialansichten_schliessen(app: tauri::AppHandle) -> Result<u32, String> {
+    let own = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let praefix = format!("{}{}", app.config().identifier, crate::filialansicht::IDENT_SUFFIX);
+    let dirs: Vec<PathBuf> = std::fs::read_dir(own.parent().ok_or("kein Ordner")?)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&praefix))
+        .map(|e| e.path())
+        .filter(|d| crate::instance_lock::gehalten(d))
+        .collect();
+    for d in &dirs { crate::filialansicht::signal_senden(d, crate::filialansicht::SIGNAL_ENDE); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let bis = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < bis && dirs.iter().any(|d| crate::instance_lock::gehalten(d)) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if dirs.iter().any(|d| crate::instance_lock::gehalten(d)) { Err("FILIALANSICHT_NICHT_BEENDET".to_string()) } else { Ok(dirs.len() as u32) }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
