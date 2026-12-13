@@ -40,6 +40,8 @@ const OFFLINE_DIR: &str = "offline";
 const FOTO_CACHE_DIR: &str = "fotos-cache";
 const SCHLUESSEL_LOKAL: &str = "filialschluessel.dpapi";
 const HOECHSTE_SEQ: &str = "hoechste-seq";
+/// Direktstart mit `--filialansicht` für eine Filiale, die das Hauptprogramm dieser Installation nicht eingetragen hat.
+pub const E_NICHT_BERECHTIGT: &str = "FILIALANSICHT_NICHT_BERECHTIGT";
 
 /// Wurde der Nur-Lesen-Modus verlangt? Nur exakt `--filialansicht` (kein Präfix, kein `=`).
 pub fn requested_in<I: IntoIterator<Item = String>>(args: I) -> bool {
@@ -102,6 +104,7 @@ struct ViewerState {
     lock_path: PathBuf,
     local: PathBuf,
     ziel: Option<Ziel>,
+    berechtigt: bool,
     geladen: Mutex<Option<Geladen>>,
 }
 
@@ -140,7 +143,22 @@ fn filialansicht_status(app: tauri::AppHandle, state: tauri::State<'_, ViewerSta
 // ── Stufe 3: Schlüssel, Abzug, Fotos ─────────────────────────────────────────
 
 fn ziel<'a>(s: &'a ViewerState) -> Result<&'a Ziel, String> {
-    s.ziel.as_ref().ok_or_else(|| "FILIALANSICHT_KEINE_FILIALE".to_string())
+    let z = s.ziel.as_ref().ok_or_else(|| "FILIALANSICHT_KEINE_FILIALE".to_string())?;
+    if !s.berechtigt { return Err(E_NICHT_BERECHTIGT.into()); }
+    Ok(z)
+}
+
+fn pfad_norm(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Berechtigt ist ein Start nur, wenn das Hauptprogramm dieser Installation (gleiche Basiskennung) die Filiale mit
+/// genau diesem Ordner eingetragen hat — das tut nur ein ADMIN in den Einstellungen bzw. der Filialauswahl. Ohne
+/// Eintrag: kein Entsperren, kein Abzug, keine Fotos (jeder Befehl geht über `ziel`).
+pub fn berechtigt(basis_data_dir: &Path, z: &Ziel) -> bool {
+    let Ok(b) = std::fs::read(basis_data_dir.join(crate::filialabzug_dienst::EXTERN)) else { return false };
+    let Ok(liste) = serde_json::from_slice::<Vec<crate::filialabzug_dienst::ExterneFiliale>>(&b) else { return false };
+    liste.iter().any(|f| f.filial_id == z.filial_id && pfad_norm(Path::new(&f.ordner)) == pfad_norm(&z.ordner))
 }
 
 fn schluesseldatei(s: &ViewerState, z: &Ziel) -> Option<fa::SchluesselDatei> {
@@ -295,6 +313,7 @@ fn offline_aufraeumen(offline: &Path, filial_id: &str) {
 
 #[tauri::command]
 fn filialansicht_db(state: tauri::State<'_, ViewerState>) -> Result<tauri::ipc::Response, String> {
+    ziel(&state)?;
     let g = state.geladen.lock().map_err(|_| "sperre")?;
     let g = g.as_ref().ok_or("FILIALANSICHT_NICHT_GELADEN")?;
     Ok(tauri::ipc::Response::new(g.db.clone()))
@@ -369,6 +388,7 @@ fn signale_beobachten(app: tauri::AppHandle, local: PathBuf) {
 /// Startet den Nur-Lesen-Prozess. Kehrt erst zurück, wenn er endet.
 pub fn run(mut ctx: tauri::Context<tauri::Wry>) {
     let ziel = ziel_aus(std::env::args());
+    let basis_ident = ctx.config().identifier.clone();
     let identifier = match &ziel {
         Some(z) => viewer_identifier_fuer(&ctx.config().identifier, &z.filial_id),
         None => viewer_identifier(&ctx.config().identifier),
@@ -414,6 +434,9 @@ pub fn run(mut ctx: tauri::Context<tauri::Wry>) {
             let local = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
             assert_own_dir(&data, &identifier)?;
             assert_own_dir(&local, &identifier)?;
+            let basis_data = data.parent().map(|p| p.join(&basis_ident)).ok_or("FILIALANSICHT_KEIN_BASISORDNER")?;
+            let berechtigt = ziel.as_ref().map(|z| berechtigt(&basis_data, z)).unwrap_or(false);
+            if ziel.is_some() && !berechtigt { eprintln!("[filialansicht] Direktstart abgelehnt: Filiale nicht eingetragen"); }
             std::fs::create_dir_all(&local).map_err(|e| e.to_string())?;
             let lock = match instance_lock::try_acquire(&local) {
                 Ok(l) => l,
@@ -435,7 +458,7 @@ pub fn run(mut ctx: tauri::Context<tauri::Wry>) {
                 .build()?;
             let lock_path = instance_lock::lock_path(&local);
             signale_beobachten(app.handle().clone(), local.clone());
-            app.manage(ViewerState { webview_data_dir, _lock: lock, lock_path, local, ziel: ziel.clone(), geladen: Mutex::new(None) });
+            app.manage(ViewerState { webview_data_dir, _lock: lock, lock_path, local, ziel: ziel.clone(), berechtigt, geladen: Mutex::new(None) });
             Ok(())
         })
         .run(ctx);
@@ -448,6 +471,27 @@ pub fn run(mut ctx: tauri::Context<tauri::Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direktstart_nur_fuer_eingetragene_filiale_mit_gleichem_ordner() {
+        let basis = std::env::temp_dir().join(format!("lataif-berechtigt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&basis);
+        std::fs::create_dir_all(&basis).unwrap();
+        let id = "0fa6b017-be02-4ca3-b7cc-9eb73aebde07";
+        let ordner = PathBuf::from(format!("C:\\Drive\\lataif-filiale-{id}"));
+        let z = Ziel { filial_id: id.into(), ordner: ordner.clone(), name: "Yateem Center".into() };
+        assert!(!berechtigt(&basis, &z), "ohne Liste: abgelehnt");
+        let liste = |fid: &str, o: &str| format!(r#"[{{"filialId":"{fid}","name":"x","ordner":{}}}]"#, serde_json::to_string(o).unwrap());
+        std::fs::write(basis.join(crate::filialabzug_dienst::EXTERN), liste("42c88ee8-6b51-416c-bd45-bcbd1d3cb14f", &ordner.to_string_lossy())).unwrap();
+        assert!(!berechtigt(&basis, &z), "andere Filial-ID: abgelehnt");
+        std::fs::write(basis.join(crate::filialabzug_dienst::EXTERN), liste(id, &format!("C:\\Anderswo\\lataif-filiale-{id}"))).unwrap();
+        assert!(!berechtigt(&basis, &z), "gleiche ID, anderer Ordner: abgelehnt");
+        std::fs::write(basis.join(crate::filialabzug_dienst::EXTERN), liste(id, &format!("c:/drive/lataif-filiale-{id}/"))).unwrap();
+        assert!(berechtigt(&basis, &z), "eingetragen (Schreibweise egal): berechtigt");
+        std::fs::write(basis.join(crate::filialabzug_dienst::EXTERN), b"kaputt").unwrap();
+        assert!(!berechtigt(&basis, &z), "unlesbare Liste: abgelehnt");
+        let _ = std::fs::remove_dir_all(&basis);
+    }
 
     #[test]
     fn nur_das_genaue_argument_schaltet_um() {

@@ -26,14 +26,3 @@ export function isFilialansicht(): boolean {
 export function nurLesenSperre(): never {
   throw new Error(`${NUR_LESEN_FEHLER}: Read-only branch view — changes are not possible here.`);
 }
-
-/** Version `a` neuer als `b`? (x.y.z, fehlende Teile = 0) */
-export function versionNeuer(a: string, b: string): boolean {
-  const p = (s: string) => s.split('.').map((x) => parseInt(x, 10) || 0);
-  const [x, y] = [p(a), p(b)];
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d > 0;
-  }
-  return false;
-}

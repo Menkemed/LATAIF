@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { sitzungAufbauen } from '@/core/filialansicht/sitzung';
-import { filialansicht, versionNeuer } from '@/core/filialansicht/modus';
+import { filialansicht } from '@/core/filialansicht/modus';
 
 interface Info {
   filialId: string; name: string; ordner: string; ordnerErreichbar: boolean;
@@ -21,6 +21,7 @@ export let geladenerStand: Geladenes | null = null;
 
 function fehlerText(e: unknown): string {
   const s = e instanceof Error ? e.message : String(e);
+  if (s.includes('FILIALANSICHT_NICHT_BERECHTIGT')) return 'This branch is not registered on this computer. Branch views open only from LATAIF (branch selector) after the owner has added the branch.';
   if (s.includes('FILIALABZUG_FALSCHES_PASSWORT')) return 'Wrong password for this branch.';
   if (s.includes('FILIALANSICHT_SCHLUESSELDATEI_FEHLT')) return 'The branch folder is not reachable and there is no offline copy yet. Check that Google Drive is running.';
   if (s.includes('FILIALANSICHT_KEIN_ABZUG')) return 'No snapshot from this branch yet. The branch creates one within a few minutes after its next save.';
@@ -45,12 +46,16 @@ export function FilialansichtTor({ onReady }: { onReady: () => void }) {
       setInfo(i);
       if (!i.entsperrt) { setPhase('passwort'); return; }
       const g = await invoke<Geladenes>('filialansicht_laden');
-      if (versionNeuer(g.appVersion, i.appVersion)) {
-        throw new Error(`This branch already uses LATAIF ${g.appVersion}; this computer has ${i.appVersion}. Please update LATAIF here first.`);
-      }
+      // Versionsnummern allein sperren nicht: entscheidend ist, ob diese App das Schema des Abzugs lesen kann
+      // (Öffnen + Migrationen im Speicher). Nur wenn das scheitert und die Versionen abweichen, Hinweis auf ein Update.
       const buf = await invoke<ArrayBuffer>('filialansicht_db');
       const { initDatabaseFromSnapshot } = await import('@/core/db/database');
-      await initDatabaseFromSnapshot(new Uint8Array(buf));
+      try {
+        await initDatabaseFromSnapshot(new Uint8Array(buf));
+      } catch (e) {
+        if (g.appVersion !== i.appVersion) throw new Error(`The data of this branch (LATAIF ${g.appVersion}) cannot be read by LATAIF ${i.appVersion} on this computer. Please update LATAIF here. (${fehlerText(e)})`);
+        throw e;
+      }
       await sitzungAufbauen();
       geladenerStand = g;
       onReady();

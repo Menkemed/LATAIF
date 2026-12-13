@@ -24,7 +24,7 @@ use crate::filialabzug as fa;
 pub const TAKT: Duration = Duration::from_secs(180);
 const KONFIG: &str = "filialabzug.json";
 const SCHLUESSEL_LOKAL: &str = "filialabzug.key";
-const EXTERN: &str = "filialen-extern.json";
+pub const EXTERN: &str = "filialen-extern.json";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -216,7 +216,7 @@ pub fn abzug_ausfuehren(app: &tauri::AppHandle, dienst: &Dienst) -> Result<Optio
     let mut groesse = 0;
     if !unveraendert {
         let seq = k.seq.max(neuester.as_ref().map(|x| x.0).unwrap_or(0)) + 1;
-        let paket = fa::abzug_erstellen(&k.filial_id, &k.filial_name, seq, &jetzt(), &app.package_info().version.to_string(), &db, &ds)?;
+        let paket = fa::abzug_erstellen(&k.filial_id, &k.filial_name, seq, &jetzt(), &abzug_app_version(app), &db, &ds)?;
         // Erst prüfen, was geschrieben wird — ein ungültiger Abzug geht nie hinaus.
         fa::abzug_oeffnen(&paket, &k.filial_id, &ds)?;
         let ziel = dir.join(fa::abzug_dateiname(&k.filial_id, seq));
@@ -447,6 +447,14 @@ pub async fn filialabzug_jetzt(app: tauri::AppHandle, dienst: tauri::State<'_, A
 }
 
 // ── Befehle: Owner (externe Filialen) ────────────────────────────────────────
+
+/// App-Version im Manifest. Nur im E2E-Build per `LATAIF_E2E_ABZUG_APPVERSION` vorgebbar (Nachweis: andere
+/// Versionsnummern erzwingen kein Update der lesenden Filiale).
+fn abzug_app_version(app: &tauri::AppHandle) -> String {
+    #[cfg(feature = "e2e")]
+    if let Ok(v) = std::env::var("LATAIF_E2E_ABZUG_APPVERSION") { if !v.is_empty() { return v; } }
+    app.package_info().version.to_string()
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
