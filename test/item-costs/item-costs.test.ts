@@ -70,6 +70,8 @@ const { useExpenseStore } = await import('../../src/stores/expenseStore.ts');
 const { useAuthStore } = await import('../../src/stores/authStore.ts');
 const payables = await import('../../src/core/payables/payables-house.ts');
 const ic = await import('../../src/core/products/item-costs.ts');
+const { computeSalesMetrics } = await import('../../src/core/reports/sales-metrics.ts');
+const { loadSalesData } = await import('../../src/core/reports/sales-metrics-loader.ts');
 const booking = await import('../../src/core/repairs/repair-cost-booking.ts');
 const { nbrQuarterOfDate } = await import('../../src/core/tax/vat-period-lock.ts');
 await import('../../src/core/bridge/item-cost-commands.ts');
@@ -340,6 +342,30 @@ const stamm = (db: Db): string => S({ p: rows(db, 'SELECT id, purchase_price FRO
   ok(r5.summary.inventoryValue === 0 && r5.summary.actualProfit === 884.5,
     `§6 voll verkauft: Gewinn netto 4914.5 − 4000 − 30 = 884.5; Margen-VAT (85.5) unverändert (${S(r5.summary)})`);
   ok(Math.round((saldo(db, 'EXPENSES_OPERATING')) * 1000) / 1000 === 60, '§6 der Aufwand steht genau einmal im Hauptbuch (60)');
+}
+
+// ── §6b Release v0.8.135 (Owner-Beispiel): Gross 1550, Margin VAT 50 → Net 1500, Einstand 1000 → Gross Profit 500,
+//     Additional Costs 100 → Actual Profit 400. Sämtliche VAT und die Zusatzkosten genau einmal abgezogen. ───────────
+{
+  const db = freshDb();
+  product(db, 'p6', 1000, 1, 1);
+  insert(db, 'invoices', { id: 'inv-6', branch_id: 'branch-main', invoice_number: 'SINV-6', customer_id: 'cust-1', status: 'FINAL', gross_amount: 1550, net_amount: 1550,
+    vat_amount: 50, margin_snapshot: 550, purchase_price_snapshot: 1000, paid_amount: 1550, issued_at: NOW, created_at: NOW });
+  insert(db, 'invoice_lines', { id: 'il-6', invoice_id: 'inv-6', product_id: 'p6', quantity: 1, unit_price: 1550, line_total: 1550, vat_amount: 50, tax_scheme: 'MARGIN', purchase_price_snapshot: 1000, position: 1 });
+  const m0 = computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, []);
+  ok(m0.gross === 1550 && m0.marginVat === 50 && m0.totalVat === 50 && m0.net === 1500 && m0.cost === 1000 && m0.profit === 500,
+    `§6b Business Reports: Gross 1550 − Margin VAT 50 = Net 1500; − Einstand 1000 = Gross Profit 500 (${S(m0)})`);
+  const a = await primary({ actionId: aid(), action: 'add', productIds: ['p6'], category: 'SHIPPING', description: 'Versand', amount: 100, entryDate: DAY });
+  const r6 = read('p6');
+  ok(a.ok && r6.summary.soldNetRevenue === 1500 && r6.summary.soldCost === 1000 && r6.summary.additionalExpenses === 100 && r6.summary.actualProfit === 400,
+    `§6b Artikel: Net 1500 (ohne jede VAT) − Einstand 1000 − Additional Costs 100 = Actual Profit 400 (${S(r6.summary)})`);
+  const m1 = computeSalesMetrics(loadSalesData({ branchId: 'branch-main' }).invoices, []);
+  ok(m1.profit === 500 && m1.cost === 1000 && m1.net === 1500,
+    `§6b Zusatzkosten nicht im Einstand/Gross Profit der Reports (kein zweiter Abzug): Gross Profit bleibt 500 (${m1.profit})`);
+  ok(Math.round(saldo(db, 'EXPENSES_OPERATING') * 1000) / 1000 === 100 && n(db, "SELECT COUNT(*) FROM expenses WHERE status != 'CANCELLED'") === 1,
+    '§6b Zusatzkosten genau einmal: eine Ausgabe, 100 im Betriebsaufwand; Actual Profit = Gross Profit − Additional Costs = 400');
+  ok(S(rows(db, 'SELECT line_total, vat_amount, purchase_price_snapshot FROM invoice_lines')) === S([[1550, 50, 1000]]) && n(db, 'SELECT margin_snapshot FROM invoices') === 550,
+    '§6b Rechnung unverändert (Zeile 1550 / Margin VAT 50 / Einstand 1000, Marge 550)');
 }
 
 // ── §7 Reparaturen: keine Doppelbuchung, E1-Stichtag, Altfall ──────────────────────────────────────────────────

@@ -108,7 +108,7 @@ ok(fn.indexOf('const original = schemaVon(d)') > 0 && fn.indexOf('const original
 ok(/schemaUndMigrationen\(ref\)/.test(fn) && /pruefeSchema\(original, schemaVon\(d\), referenz, !!opts\.abzugNeuer\)/.test(fn) && /if \(!k\.ok\) \{ d\.close\(\); throw kompatFehler\(k\); \}/.test(fn),
   'Ladeweg: Referenz aus derselben Folge, Prüfung vor jeder Nutzung, Abbruch bei Inkompatibilität');
 const tor = src('src/components/filialansicht/FilialansichtTor.tsx');
-ok(/initDatabaseFromSnapshot\(new Uint8Array\(buf\), \{ abzugNeuer: versionNeuer\(g\.appVersion, i\.appVersion\) \}\)/.test(tor) && /FILIALANSICHT_SCHEMA_INKOMPATIBEL/.test(tor),
+ok(/const abzugNeuer = versionNeuer\(g\.appVersion, i\.appVersion\)/.test(tor) && /initDatabaseFromSnapshot\(new Uint8Array\(buf\), \{ abzugNeuer \}\)/.test(tor) && /FILIALANSICHT_SCHEMA_INKOMPATIBEL/.test(tor),
   'Tor: Richtung aus den Versionen, verständliche Meldung');
 
 console.log(`\nfilialansicht schema-kompat: ${PASS} passed, ${fails.length} failed`);

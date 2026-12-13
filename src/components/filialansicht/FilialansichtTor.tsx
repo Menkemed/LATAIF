@@ -50,13 +50,15 @@ export function FilialansichtTor({ onReady }: { onReady: () => void }) {
       if (!i.entsperrt) { setPhase('passwort'); return; }
       const g = await invoke<Geladenes>('filialansicht_laden');
       // Versionsnummern allein sperren nicht: entscheidend ist, ob diese App das Schema des Abzugs lesen kann
-      // (Öffnen + Migrationen im Speicher). Nur wenn das scheitert und die Versionen abweichen, Hinweis auf ein Update.
+      // (Öffnen + Migrationen im Speicher). Nur wenn das scheitert und der Abzug neuer ist, Hinweis auf ein Update.
       const buf = await invoke<ArrayBuffer>('filialansicht_db');
       const { initDatabaseFromSnapshot } = await import('@/core/db/database');
+      const abzugNeuer = versionNeuer(g.appVersion, i.appVersion);
       try {
-        await initDatabaseFromSnapshot(new Uint8Array(buf), { abzugNeuer: versionNeuer(g.appVersion, i.appVersion) });
+        await initDatabaseFromSnapshot(new Uint8Array(buf), { abzugNeuer });
       } catch (e) {
-        if (g.appVersion !== i.appVersion) throw new Error(`The data of this branch (LATAIF ${g.appVersion}) cannot be read by LATAIF ${i.appVersion} on this computer. Please update LATAIF here. (${fehlerText(e)})`);
+        // Update-Hinweis nur, wenn der Abzug von einer NEUEREN App stammt — bei einem älteren hilft ein Update hier nicht.
+        if (abzugNeuer) throw new Error(`The data of this branch (LATAIF ${g.appVersion}) cannot be read by LATAIF ${i.appVersion} on this computer. Please update LATAIF here. (${fehlerText(e)})`);
         throw e;
       }
       await sitzungAufbauen();
