@@ -36,6 +36,16 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  // MULTI-BRANCH READ-ONLY Stufe 0 — zweiter Einstieg `filialansicht.html` für den Startmodus `--filialansicht`.
+  // `index.html` bleibt der Einstieg der Hauptanwendung, unverändert.
+  build: {
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, 'index.html'),
+        filialansicht: path.resolve(__dirname, 'filialansicht.html'),
+      },
+    },
+  },
   server: {
     host: true, // LAN-Zugriff: erreichbar via http://<laptop-ip>:5173
     port: 5173,

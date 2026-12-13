@@ -13,6 +13,8 @@ mod media;
 mod sync;
 // INSTANCE-LOCK — höchstens ein LATAIF-Prozess je Anwendung und Benutzer (schließt die Lücke des Plugins).
 mod instance_lock;
+// MULTI-BRANCH READ-ONLY Stufe 0 — zweiter Startmodus `--filialansicht` (eigener Prozess, eigene Kennung).
+mod filialansicht;
 mod maintenance;
 mod maintenance_lock;
 
@@ -3355,6 +3357,13 @@ fn finalize_media_gc(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let ctx = tauri::generate_context!();
+    // MULTI-BRANCH READ-ONLY Stufe 0: nur mit genau `--filialansicht` ein getrennter Nur-Lesen-Prozess.
+    // Ohne das Argument läuft alles Folgende unverändert.
+    if filialansicht::requested() {
+        filialansicht::run(ctx);
+        return;
+    }
     tauri::Builder::default()
         // POST-RELEASE-SHUTDOWN — single-instance guard MUST be the first plugin. A second manually
         // launched instance runs this callback in the EXISTING instance (focus + surface the main
@@ -3804,6 +3813,6 @@ pub fn run() {
             staging_gc_dry_run,
             finalize_application_shutdown
         ])
-        .run(tauri::generate_context!())
+        .run(ctx)
         .expect("error while running tauri application");
 }
