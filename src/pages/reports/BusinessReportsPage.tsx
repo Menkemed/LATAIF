@@ -746,7 +746,8 @@ export function BusinessReportsPage() {
     ].filter(Boolean).join(' · ');
     const title = `${built.title} · ${periodFrom || 'start'} – ${periodTo || 'today'}${filterText ? ' · ' + filterText : ''}`;
     const base = `report_${active}`;
-    if (format === 'csv') downloadCsv(`${base}.csv`, rows);
+    // CSV trägt wie Excel/PDF Report, Zeitraum und Filter in der ersten Zeile — die Datei sagt, wofür sie steht.
+    if (format === 'csv') downloadCsv(`${base}.csv`, [[title], ...rows]);
     else if (format === 'xlsx') downloadExcel(`${base}.xls`, title, rows);
     else printPdf(title, rows);
   }

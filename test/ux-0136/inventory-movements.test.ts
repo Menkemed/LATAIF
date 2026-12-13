@@ -74,6 +74,7 @@ const page = src('src/pages/reports/BusinessReportsPage.tsx');
 check('P1 Report zeigt Bewegungen, Bestand und Lagerwert bleiben', page.includes('<MovementsPanel sections={movements}') && page.includes('STOCK VALUE (COST)') && page.includes('ITEMS IN STOCK (CURRENT)'));
 check('P2 Exporte enthalten Summen und Einzelzeilen der Bewegungen', page.includes("['Movements in period (current cost)'") && page.includes("['Movement', 'Date', 'Document', 'Item', 'Stock', 'Qty', 'Current cost', 'Total']"));
 check('P3 am PC2 offener Hinweis statt leerer Korrekturliste', page.includes('Stock adjustments are only listed on the main PC.'));
+check('P5 CSV beginnt wie Excel/PDF mit Report, Zeitraum und Filtern', page.includes('downloadCsv(`${base}.csv`, [[title], ...rows])'));
 const read = src('src/core/reports/inventory-movements-read.ts');
 check('P4 nur lesen (kein UPDATE/INSERT/DELETE)', /SELECT \* FROM stock_adjustments/.test(read) && !/UPDATE |INSERT |DELETE /.test(read));
 
