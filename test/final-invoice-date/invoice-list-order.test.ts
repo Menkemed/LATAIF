@@ -358,7 +358,9 @@ async function pc2Liste(): Promise<{ liste: string; finalVon: (id: string) => un
   const list = src('src/pages/invoices/InvoiceList.tsx');
   const memo = list.slice(list.indexOf('const filtered = useMemo(() => {'), list.indexOf('const acceptedOffers'));
   ok(/import \{ sortInvoicesByDisplayedDate \} from '@\/core\/invoices\/invoice-list-order';/.test(list), 'L10 Liste nutzt die gemeinsame Regel');
-  ok(/return sortInvoicesByDisplayedDate\(r, \(invId\) => nbrPaymentsByInvoice\.get\(invId\)\);\s*\}, \[[^\]]*nbrPaymentsByInvoice\]\);/.test(memo),
+  // UX-0136 — nach der Datumsreihenfolge darf nur noch die per Spaltenkopf gewählte, stabile Sortierung kommen
+  // (ohne Auswahl: unverändert die Datumsreihenfolge).
+  ok(/const byDate = sortInvoicesByDisplayedDate\(r, \(invId\) => nbrPaymentsByInvoice\.get\(invId\)\);\s*\/\/[^\n]*\n\s*return sortRows\(byDate, sort, \{[\s\S]*?\}\);\s*\}, \[[^\]]*nbrPaymentsByInvoice, sort\]\);/.test(memo),
     'L10 Sortierung ist der letzte Schritt von `filtered` (nach Kunde, Mitarbeiter, Status, Rückgabe, Suche) und hängt an den Zahlungen');
   ok((memo.match(/return r;/g) || []).length === 0 && /filterStatus === 'RETURNED'[\s\S]*filterStatus === 'returns'[\s\S]*invoiceMatchesFilter\(f, [\s\S]*searchQuery/.test(memo),
     'L10 kein Filterzweig gibt unsortiert zurück');

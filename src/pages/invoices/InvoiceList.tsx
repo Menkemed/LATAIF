@@ -30,6 +30,9 @@ import { useListState } from '@/hooks/useListNav';
 import { invoiceDisplayStatus, invoiceMatchesFilter, invoiceRemaining, INVOICE_LIST_FILTERS, INVOICE_STATUS_STYLE, type InvoiceDisplayStatus, type InvoiceListFilter } from '@/core/invoices/invoice-display-status';
 import { customerFullName } from '@/core/customers/customer-name';
 import { dayInRange } from '@/core/reports/report-period-lists';
+import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
+import { SortHeader } from '@/components/shared/SortHeader';
+import { sortRows, NO_SORT, type SortState } from '@/core/utils/list-sort';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '\u2014';
@@ -57,6 +60,8 @@ export function InvoiceList() {
   // Plan §Filter — Dashboard-Klick → ?filter=PARTIAL etc. übernimmt initialen Filter.
   const [filterStatus, setFilterStatus] = useState(searchParams.get('filter') || '');
   const [searchQuery, setSearchQuery] = useListState('searchQuery', '');
+  // UX-0136 — Sortierung per Spaltenkopf (bleibt beim Zurückgehen); ohne Auswahl die bisherige Datumsreihenfolge.
+  const [sort, setSort] = useListState<SortState>('sort', NO_SORT);
 
   // Bei Filter-Änderung URL syncen (für Browser-Back/Forward + bookmarkable)
   useEffect(() => {
@@ -144,23 +149,11 @@ export function InvoiceList() {
   const dateFrom = searchParams.get('from') || '';
   const dateTo = searchParams.get('to') || '';
   const dateFilterActive = !!(dateFrom || dateTo);
-  // Das Feld hält seinen Entwurf selbst: beim Tippen des Jahres liefert es Zwischenwerte (0002 → 0020 → 0202 …).
-  // In die Adresse (und damit in den Filter) geht nur ein vollständiges Datum ab Jahr 1900 oder ein leeres Feld —
-  // sonst setzt das Neuzeichnen das Feld mitten im Tippen zurück.
-  const [fromDraft, setFromDraft] = useState(dateFrom);
-  const [toDraft, setToDraft] = useState(dateTo);
-  useEffect(() => { setFromDraft(dateFrom); }, [dateFrom]);
-  useEffect(() => { setToDraft(dateTo); }, [dateTo]);
-  const setDateParam = (key: 'from' | 'to', value: string) => {
-    (key === 'from' ? setFromDraft : setToDraft)(value);
-    if (value && !(/^\d{4}-\d{2}-\d{2}$/.test(value) && value >= '1900-01-01')) return;
+  // Der Entwurf beim Tippen liegt im DateRangeFilter; in die Adresse kommt nur ein vollständiges Datum.
+  const setDateRange = (from: string, to: string) => {
     const next = new URLSearchParams(searchParams);
-    if (value) next.set(key, value); else next.delete(key);
-    setSearchParams(next, { replace: true });
-  };
-  const clearDateFilter = () => {
-    const next = new URLSearchParams(searchParams);
-    next.delete('from'); next.delete('to');
+    if (from) next.set('from', from); else next.delete('from');
+    if (to) next.set('to', to); else next.delete('to');
     setSearchParams(next, { replace: true });
   };
 
@@ -201,13 +194,32 @@ export function InvoiceList() {
     }
     // Nach dem Datum, das die Zeile zeigt (Endrechnung: Endrechnungsdatum), neueste zuerst — für jeden Filter.
     // Dieselben Zahlungen wie die Datumsspalte, damit Anzeige und Reihenfolge nie auseinanderlaufen.
-    return sortInvoicesByDisplayedDate(r, (invId) => nbrPaymentsByInvoice.get(invId));
-  }, [invoices, filterStatus, searchQuery, customers, products, customerFilter, staffFilter, dateFilterActive, dateFrom, dateTo, getInvoiceReturnSummary, nbrPaymentsByInvoice]);
+    const byDate = sortInvoicesByDisplayedDate(r, (invId) => nbrPaymentsByInvoice.get(invId));
+    // UX-0136 — gewählte Spalte; gleiche Werte behalten die Datumsreihenfolge (stabil).
+    return sortRows(byDate, sort, {
+      date: (i) => invoiceDocumentDate(i, nbrPaymentsByInvoice.get(i.id)).date,
+      number: (i) => formatInvoiceDisplayShort(i),
+      client: (i) => { const c = customers.find(x => x.id === i.customerId); return c ? customerFullName(c) || c.company || '' : ''; },
+      total: (i) => i.grossAmount,
+      paid: (i) => i.paidAmount,
+      remaining: (i) => invoiceRemaining(i) ?? 0,
+      status: (i) => deriveDisplayStatus(i, getInvoiceReturnSummary(i.id, i.grossAmount, i.paidAmount).returnState),
+    });
+  }, [invoices, filterStatus, searchQuery, customers, products, customerFilter, staffFilter, dateFilterActive, dateFrom, dateTo, getInvoiceReturnSummary, nbrPaymentsByInvoice, sort]);
+
+  // UX-0136 — Summen der ANGEZEIGTEN Rechnungen (Rechnungsbeträge, kein buchhalterischer Umsatz).
+  const listTotals = useMemo(() => filtered.reduce((s, i) => ({
+    total: s.total + (i.grossAmount || 0),
+    paid: s.paid + (i.paidAmount || 0),
+    remaining: s.remaining + (invoiceRemaining(i) ?? 0),
+  }), { total: 0, paid: 0, remaining: 0 }), [filtered]);
+  const listFiltered = !!(dateFilterActive || filterStatus || searchQuery || customerFilter || staffFilter);
 
   const acceptedOffers = useMemo(() => offers.filter(o => o.status === 'accepted'), [offers]);
 
   function handleExportCsv() {
-    const rows = invoices.map(inv => {
+    // UX-0136 — exportiert genau die angezeigten Rechnungen (alle aktiven Filter, Suche, Sortierung).
+    const rows = filtered.map(inv => {
       const c = customers.find(x => x.id === inv.customerId);
       const customerName = c ? `${customerFullName(c)}${c.company ? ' (' + c.company + ')' : ''}` : '';
       return {
@@ -363,7 +375,7 @@ export function InvoiceList() {
               );
             })}
           </div>
-          <Button variant="ghost" onClick={handleExportCsv} disabled={invoices.length === 0}><Download size={14} /> CSV</Button>
+          <Button variant="ghost" onClick={handleExportCsv} disabled={filtered.length === 0} data-invoice-csv><Download size={14} /> CSV</Button>
           <Button variant="secondary" onClick={() => { setNbrResult(null); setShowNbrExport(true); }} disabled={invoices.length === 0}><Table size={14} /> NBR VAT</Button>
           <Button variant="secondary" onClick={() => navigate('/invoices/new')}>Direct Sale</Button>
           <Button variant="primary" onClick={() => setShowFromOffer(true)}>From Offer</Button>
@@ -387,33 +399,17 @@ export function InvoiceList() {
         </div>
       )}
 
-      {/* Datumsfilter — von/bis auf das angezeigte Rechnungsdatum. */}
-      <div data-invoice-date-filter style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
-        <span className="text-overline">DATE</span>
-        <input type="date" value={fromDraft} max={dateTo || undefined} onChange={e => setDateParam('from', e.target.value)}
-          data-invoice-date-from aria-label="From date"
-          style={{ padding: '5px 8px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF', color: '#0F0F10' }} />
-        <span style={{ fontSize: 12, color: '#6B7280' }}>{'\u2192'}</span>
-        <input type="date" value={toDraft} min={dateFrom || undefined} onChange={e => setDateParam('to', e.target.value)}
-          data-invoice-date-to aria-label="To date"
-          style={{ padding: '5px 8px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF', color: '#0F0F10' }} />
-        {dateFilterActive && (
-          <>
-            <span data-invoice-date-count style={{ fontSize: 12, color: '#4B5563' }}>
-              {filtered.length} invoice{filtered.length === 1 ? '' : 's'} in this period
-            </span>
-            <button onClick={clearDateFilter} data-invoice-date-clear className="cursor-pointer"
-              style={{ padding: '4px 10px', fontSize: 12, borderRadius: 999, border: '1px solid #D5D9DE', background: 'transparent', color: '#6B7280' }}>
-              {'\u2715'} Clear dates
-            </button>
-          </>
-        )}
-      </div>
+      {/* UX-0136 — einheitlicher Datumsfilter (Kalenderzeitraum oder von/bis) auf das angezeigte Rechnungsdatum. */}
+      <DateRangeFilter from={dateFrom} to={dateTo} onChange={setDateRange} testId="invoices">
+        <span data-invoice-date-count style={{ fontSize: 12, color: '#4B5563' }}>
+          {filtered.length} invoice{filtered.length === 1 ? '' : 's'} in this period
+        </span>
+      </DateRangeFilter>
 
-      {/* Table — Plan §Sales Übersicht: Net/VAT entfernt, Remaining + granulare Status + Refund-Status. */}
+{/* Table — Plan §Sales Übersicht: Net/VAT entfernt, Remaining + granulare Status + Refund-Status. */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,0.9fr) minmax(0,1.1fr) minmax(0,1.5fr) minmax(0,1fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,1.3fr) minmax(0,1.2fr)', gap: 12, padding: '0 12px 10px' }}>
-        {['DATE', 'INVOICE #', 'CLIENT', 'PHONE', 'TOTAL', 'PAID', 'REMAINING', 'STATUS', 'REFUND'].map(h => (
-          <span key={h} className="text-overline">{h}</span>
+        {([['DATE', 'date'], ['INVOICE #', 'number'], ['CLIENT', 'client'], ['PHONE', ''], ['TOTAL', 'total'], ['PAID', 'paid'], ['REMAINING', 'remaining'], ['STATUS', 'status'], ['REFUND', '']] as const).map(([h, k]) => (
+          <SortHeader key={h} label={h} sortKey={k || undefined} sort={sort} onSort={setSort} />
         ))}
       </div>
       <div style={{ borderTop: '1px solid #E5E9EE' }} />
@@ -530,6 +526,19 @@ export function InvoiceList() {
           </div>
         );
       })}
+
+      {/* UX-0136 — Summen der angezeigten Rechnungen (Rechnungsbeträge, nicht Umsatz; Umsatz = Business Reports). */}
+      {listFiltered && filtered.length > 0 && (
+        <div data-invoice-list-totals style={{ display: 'grid', gridTemplateColumns: 'minmax(0,0.9fr) minmax(0,1.1fr) minmax(0,1.5fr) minmax(0,1fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,1.3fr) minmax(0,1.2fr)', gap: 12, padding: '12px 12px', alignItems: 'center', borderTop: '2px solid #E5E9EE', background: 'rgba(15,15,16,0.02)' }}>
+          <span style={{ gridColumn: 'span 4', fontSize: 12, color: '#4B5563' }} title="Invoice amounts of the listed invoices — not accounting revenue (see Business Reports)">
+            {filtered.length} listed · invoice amounts, not revenue
+          </span>
+          <span className="font-mono" data-invoice-total-sum={listTotals.total.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: '#0F0F10' }}><Bhd v={listTotals.total}/></span>
+          <span className="font-mono" data-invoice-paid-sum={listTotals.paid.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: '#16A34A' }}><Bhd v={listTotals.paid}/></span>
+          <span className="font-mono" data-invoice-remaining-sum={listTotals.remaining.toFixed(3)} style={{ fontSize: 13, fontWeight: 600, color: listTotals.remaining > 0.005 ? '#DC2626' : '#9CA3AF' }}><Bhd v={listTotals.remaining}/></span>
+          <span /><span />
+        </div>
+      )}
 
       {/* Create from Offer */}
       <Modal open={showFromOffer} onClose={() => setShowFromOffer(false)} title="Create Invoice from Offer" width={500}>

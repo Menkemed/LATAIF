@@ -106,7 +106,8 @@ const src = (p: string) => readFileSync(resolvePath(repo, p), 'utf8');
 const il = src('src/pages/invoices/InvoiceList.tsx');
 check('P5a Rechnungsliste: Filter auf das angezeigte Datum', /dayInRange\(invoiceDocumentDate\(i, nbrPaymentsByInvoice\.get\(i\.id\)\)\.date, dateFrom, dateTo\)/.test(il));
 check('P5b Rechnungsliste: von/bis in der URL (?from / ?to)', il.includes("searchParams.get('from')") && il.includes("searchParams.get('to')"));
-check('P5c Rechnungsliste: Felder + „Clear dates"', il.includes('data-invoice-date-from') && il.includes('data-invoice-date-to') && il.includes('data-invoice-date-clear'));
+// UX-0136 — Felder und „Clear dates" kommen aus dem gemeinsamen DateRangeFilter.
+check('P5c Rechnungsliste: Felder + „Clear dates"', il.includes('<DateRangeFilter from={dateFrom} to={dateTo} onChange={setDateRange}'));
 const br = src('src/pages/reports/BusinessReportsPage.tsx');
 check('P5d Reports: Rechnungsliste der Periode', br.includes('finalInvoicesInPeriod(filteredInvoices, periodRange)'));
 check('P5e Reports: Profit-Liste nicht mehr „erste 20 aller Zeiten"', !br.includes(".filter(i => i.status === 'FINAL').slice(0, 20)"));
