@@ -1,0 +1,173 @@
+# Plan: Filialen ansehen (nur lesen) — Version 4 „Ein Programm, zweiter Startmodus“ — Stand 12.12.2026
+
+**Status 12.12.: fachlich und architektonisch AKZEPTIERT (Owner). Implementierung NICHT freigegeben. Reihenfolge: erst v0.8.134-Abschluss, dann nur Stufe 0 (Nachweis der Trennung), danach Aufwand neu bewerten, dann Entscheidung über die Umsetzung.**
+Weitere Architekturvarianten werden nicht untersucht (Owner, 12.12.).
+
+## 1. Ziel
+
+- **Ein** Programm, **eine** Installation, **ein** Update — und trotzdem getrennte Filialdatenbanken.
+- In der **vorhandenen Filialauswahl** erscheinen die externen Filialen. Ein Klick öffnet dieselbe LATAIF-Software
+  in einem **eigenen Nur-Lesen-Fenster** (eigener Prozess) mit der vollständigen Oberfläche.
+- Die eigene Filiale bleibt offen und arbeitet uneingeschränkt weiter.
+- **Eigene Geschäftsdaten werden nie durch fremde Filialdaten überschrieben.**
+
+```
+BRANCHES
+  Gold City   Eigene Filiale · Normalbetrieb
+  Filiale 2   Read Only · Stand vor 4 Minuten
+  Filiale 3   Read Only · Stand vor 2 Minuten
+```
+
+## 2. Verbindliche Entscheidungen (Owner, 12.12.)
+
+| Thema | Entscheidung |
+|---|---|
+| Architektur | **Version 4:** dieselbe `lataif.exe`, Startmodus `--filialansicht`, eigener Prozess. Ein Installer, ein Update-Kanal. |
+| Transport | Google Drive „Meine Ablage“, „Dateien spiegeln“, **einmalig** einrichten; technisch anbieterunabhängig. Geprüft wird die tatsächliche lokale Lesbarkeit. |
+| Takt | Alle **3 Minuten**, nur bei Änderung; dazu der Knopf „Jetzt aktualisieren“. |
+| Sicherheit | Datenbank und Fotos verschlüsselt (AES-GCM, Schlüssel per argon2); das Manifest liegt im authentifizierten Paket; Schlüssel per Windows-DPAPI. |
+| Aufbewahrung | Die letzten **drei** gültigen Abzüge, **automatisch bereinigt**. Beim Owner offline verfügbar, auf der Platte nur verschlüsselt. |
+| Wartung | **Keine regelmäßige manuelle Wartung.** |
+| Oberfläche | Vollständige bestehende Oberfläche, nur lesen. |
+| Berechtigung | Nur ausdrücklich berechtigte Owner. |
+| Später | Filialbericht Phase 2. Native SQLite zurückgestellt. |
+
+## 3. Technische Grundlage (Code gelesen, 12.12.)
+
+| Befund | Folge |
+|---|---|
+| `switchBranch` (`auth.ts:230`) wechselt nur die Filial-Kennung in der Sitzung, **in derselben Datenbank**. Getrennte Datenbanken verwaltet LATAIF heute nicht. | Die Filialauswahl wird nur als **Bedienung** erweitert. Technisch läuft jede externe Filiale in einem eigenen Prozess. Keine Zusammenführung. |
+| 507 Zugriffe auf die eine globale DB-Instanz; Abgleich, Bridge, Mobile-Übernahme, Automatik und Daueraufträge greifen alle darauf zu. | Ein DB-Wechsel im eigenen Prozess würde diese Hintergrundprozesse auf fremde Daten lenken. Deshalb **eigener Prozess**; die 507 Stellen bleiben unverändert. |
+| `localStorage` hält Sitzung, Abgleich-Adresse und -Token, LAN-Modus. | Der Nur-Lesen-Prozess braucht ein **eigenes Browser-Profil**. |
+| Instanz-Sperre und Single-Instance-Plugin hängen an der App-Kennung. | Mit eigener Kennung ist ein zweiter Prozess möglich, ohne die Sperren des Hauptprogramms anzutasten. |
+| Tauri 2.10.3: `Context::config_mut()` erlaubt, die Kennung **vor** dem Start zu ändern; Fenster können ein eigenes WebView-Datenverzeichnis bekommen (`data_directory`). | **Ein** Programm mit zwei Startmodi ist möglich. Vorbild sind die E2E-Builds (eigene Kennung, eigene Konfiguration). |
+| Die Schreibsperre `installWriteGuard(db, check)` nimmt eine eigene Prüffunktion. | Wird vollständig wiederverwendet: Im Nur-Lesen-Modus wirft sie immer. |
+| `MediaGateway` hat einen austauschbaren `invoker`. | Die Fotos im Nur-Lesen-Modus kommen ohne Eingriff in den Medienpfad aus dem entschlüsselten Filialpaket. |
+| `aes-gcm` und `argon2` sind schon in Rust. | Keine neue Krypto-Abhängigkeit. |
+
+## 4. Umsetzung in Stufen
+
+**Stufe 0 – Nachweis der Trennung (Go/No-Go, vor allem anderen)**
+- Ein minimaler Startmodus `--filialansicht`, der noch nichts anzeigt außer einer Leerseite.
+- Nachgewiesen wird (isoliert, nie mit Produktionsdaten):
+  - AppData, LocalAppData, WebView-Profil (`localStorage`, IndexedDB, Cache), Instanz-Sperre und
+    Single-Instance-Kennung liegen **getrennt** vom Hauptprogramm;
+  - der Datenort-Zeiger `data-location.json` des Hauptprogramms wird **nicht** gelesen;
+  - Hauptprogramm und Nur-Lesen-Prozess laufen gleichzeitig, und keiner sperrt oder verändert den anderen;
+  - das Hauptprogramm verhält sich ohne Argument exakt wie vorher.
+- **Schlägt ein Punkt fehl**, werden die Pfade ausdrücklich gesetzt (eigenes WebView-Datenverzeichnis, eigene
+  Sperrpfade), statt sich nur auf die Kennung zu verlassen. Geht auch das nicht: Stopp und Rücksprache.
+
+**Stufe 1 – Paketformat (Rust, rein, testbar)**
+- Paket = AES-GCM über `[Manifest | gepackte DB]`; Schlüssel per argon2 aus dem Filial-Passwort.
+- Eindeutige Dateinamen `abzug-<filialId>-<zeit>-<folge>.lataif`; nie umbenennen, nie überschreiben.
+- Fotos einzeln verschlüsselt, nur fehlende kommen dazu.
+- **Automatische Bereinigung:** nur eigene Abzüge, die drei neuesten gültigen bleiben.
+
+**Stufe 2 – Abzug in der Filiale (Hauptprogramm)**
+- Einstellungen (ADMIN, einmalig): Drive-Ordner per Dialog, Filialname, Passwort (DPAPI), Ein/Aus, Drive-Prüfung.
+- Nach einem **erfolgreichen** Speichern geht nur ein Hinweis an Rust. Rust liest die gerade geschriebene
+  `lataif.db` selbst im Hintergrund: höchstens alle 3 Minuten, nur bei Änderung, dazu beim Schließen.
+  Kein zusätzliches `export()`, kein Eingriff in den Speicherablauf.
+- Fehler blockieren nie die Arbeit; es gibt nur die Anzeige „Letzter Abzug: vor X Min.“. Nur auf dem Primary.
+
+**Stufe 3 – Nur-Lesen-Startmodus (Rust)**
+- Früher Startzweig in `run()`, nur bei `--filialansicht <filialId>`:
+  - eigene Kennung, kein Single-Instance-Plugin des Hauptprogramms;
+  - kein Datenort-Zeiger, keine Server (3001/3443), kein Abgleich, keine Wartung, keine Sicherung, kein Updater;
+  - eigener Befehlssatz: Abzüge auflisten, prüfen und **in den Speicher** entschlüsseln, Fotos entschlüsseln.
+- Offline-Ablage der letzten drei Pakete verschlüsselt im eigenen AppData.
+
+**Stufe 4 – Nur-Lesen-Startpfad (Frontend, gleiche Oberfläche)**
+- Vorbild ist der Client-Modus-Zweig in `App.tsx`.
+- DB aus den Bytes im Speicher; Migrationen nur im Speicher; nie speichern; Schreibsperre immer an.
+- Nicht gestartet werden: Medien-Wiederherstellung, C1, Automatik, Bridge, Abgleich, Close-Flush.
+- Synthetische Nur-Lesen-Sitzung, Foto-Umleitung über den `invoker`.
+- Banner „Filiale X — nur lesen — Stand 14:05“; Aktualisieren alle 3 Minuten und per Knopf, die Seite bleibt erhalten.
+- Ein nicht vorhandener Befehl zeigt „im Nur-Lesen-Modus nicht verfügbar“, kein Absturz.
+
+**Stufe 5 – Filialauswahl und Nur-Lesen-Bedienung**
+- Die vorhandene Auswahl in der Seitenleiste zeigt die externen Filialen mit „Read Only · Stand vor X Minuten“.
+- Ein Klick startet bzw. holt den Nur-Lesen-Prozess dieser Filiale nach vorn.
+- Filialen eintragen (Name, Ordner, Passwort) und berechtigte Owner festlegen, einmalig in den Einstellungen.
+- Auf den Hauptseiten werden Bearbeiten-, Neu- und Löschknöpfe ausgeblendet; die Schreibsperre greift überall.
+- Update: Das Hauptprogramm schließt vor der Installation auch die Nur-Lesen-Prozesse.
+
+## 5. Nicht-Ziele
+
+- Bearbeiten, Umbuchungen, gemeinsame Kunden.
+- Filialbericht (Phase 2).
+- Native SQLite.
+- Änderungen an Buchungen, Abgleich, Sicherung oder Datenbankformat.
+
+## 6. Nachweise (Abnahme)
+
+- Stufe 0 komplett grün, sonst kein Weiterbau.
+- Eigene `lataif.db` und Medien vor und nach der Nur-Lesen-Nutzung **byte-gleich**.
+- Während die Fremdansicht offen ist: Das Hauptprogramm speichert, gleicht ab und nimmt Mobile-Fotos an.
+- Die Filiale arbeitet normal, auch wenn Drive fehlt, voll ist oder offline geht.
+- Halbe oder manipulierte Pakete und ein falsches Passwort werden abgelehnt.
+- Ein neuerer Schema-Stand der Filiale wird verständlich abgelehnt.
+- Die bestehenden Kern-E2E des Hauptprogramms sind unverändert grün (wegen des Startzweigs in `run()`).
+- Preview-Abnahme durch den Owner mit echter Maus und Tastatur; danach ein Release nur auf Freigabe.
+
+## 7. Aufwand (Claudes Schätzung nach Code-Lesen, nicht bestätigt)
+
+| Stufe | Arbeitstage |
+|---|---|
+| 0 – Nachweis der Trennung | 1–2 |
+| 1 – Paketformat, Verschlüsselung, Fotos, Bereinigung | 2–3 |
+| 2 – Abzug in der Filiale | 2–3 |
+| 3 – Nur-Lesen-Startmodus Rust | 1,5–2 |
+| 4 – Nur-Lesen-Startpfad Frontend | 3–4 |
+| 5 – Filialauswahl, Nur-Lesen-Bedienung, Update-Schließen | 1,5–2 |
+| Tests, Regression, Preview-Abnahme, Doku | 2–3 |
+| **Gesamt** | **13–18 Arbeitstage** |
+
+Nach Stufe 0 wird die Schätzung überprüft und bestätigt oder angepasst.
+
+## 8. Entscheidungen zu den offenen Punkten (Owner, 12.12.)
+
+1. **Filialen:** „Yateem Center“ und „Babul Bahrain“; eigene Filiale „Gold City“. Namen bleiben frei änderbar.
+2. **Filial-Passwörter verwahrt der Owner.**
+   - Das Passwort wird je Filiale einmal in der Filiale und einmal beim Owner eingegeben; danach schützt Windows es auf beiden PCs (DPAPI).
+   - Geht es verloren, ist das unkritisch: In der Filiale ein neues setzen und beim Owner neu eintragen. Nur die höchstens drei alten Abzüge werden unlesbar, ab dem nächsten Abzug gilt das neue Passwort.
+3. **Fotos:** Die Größe ist noch unbekannt. Sie wird bei der Einrichtung gemessen und angezeigt; die App meldet, wenn Drive knapp wird. Zur Einordnung: die eigenen Fotos haben etwa 33 MB.
+4. **Berechtigung:** Windows-Konto des Owners und Filial-Passwort reichen. **Kein** eigenes Anmeldepasswort für die Fremdansicht.
+
+## 9. Absicherungen (Owner-Ergänzung, 12.12.) — Teil der geplanten Stufen, keine neuen Funktionen
+
+1. **Passwortwechsel ohne Fotoverlust:** Umschlag-Verschlüsselung.
+   - Abzüge und Fotos werden mit einem zufälligen Filial-Datenschlüssel verschlüsselt. Das Passwort verschlüsselt nur diesen Datenschlüssel, in einer kleinen Schlüsseldatei im Drive-Ordner.
+   - Passwortwechsel: Nur die Schlüsseldatei wird neu geschrieben; alle Fotos und Abzüge bleiben sofort lesbar. Beim Owner das neue Passwort einmal eintragen.
+   - Bei einem tatsächlich verratenen Passwort **muss** ein neuer Datenschlüssel erzeugt werden. Von Dritten bereits kopierte alte Abzüge lassen sich nachträglich nicht schützen.
+   - Datenschlüssel erneuern: Fotos und Abzüge werden dann automatisch im Hintergrund neu verschlüsselt. (Stufe 1)
+2. **Direktstart `--filialansicht` gibt keinen Zugriff:**
+   - Ohne das Filial-Passwort ist nichts lesbar. Es liegt nur per DPAPI an das **Windows-Konto des Owners** gebunden.
+   - Anderes Windows-Konto oder anderer PC: kein Zugriff, die Ansicht fragt nach dem Passwort.
+   - Die Einträge in der Filialauswahl sieht nur ein berechtigter Owner. (Stufen 3 und 5; Berechtigungsmodell gemäß Entscheidung 8.4)
+3. **Letzte Änderung kommt sicher an:** Der Takt ist **nachlaufend**. Eine Änderung, die in die 3-Minuten-Sperre fällt, wird vorgemerkt und spätestens zum nächsten Abzugszeitpunkt bereitgestellt, auch wenn danach stundenlang nichts mehr passiert. Dazu ein Abzug beim Schließen. (Stufe 2)
+4. **Dauerhafte Filialkennung und Reihenfolge:**
+   - Jede Filiale erhält bei der Einrichtung eine zufällige, dauerhafte Kennung (UUID), unabhängig vom Namen. Sie steht im Paket und im Dateinamen.
+   - Der Owner ordnet Pakete nur über diese Kennung zu.
+   - Jede Filiale zählt ihre Abzüge fortlaufend. Ein verspätet eintreffender älterer Abzug ersetzt **nie** einen neueren.
+   - Ein Paket mit fremder Kennung im Ordner wird ignoriert und gemeldet. (Stufen 1 und 3)
+
+## 10. Ergebnis Stufe 0 (13.12.2026) — Trennung nachgewiesen
+
+- Umsetzung: `src-tauri/src/filialansicht.rs` (früher Startzweig in `run()`, eigene Kennung `<Kennung>.filialansicht`, eigenes WebView-Profil, eigene Instanzsperre, genau ein Befehl), Einstieg `filialansicht.html` / `src/filialansicht/main.ts` (importiert nichts aus der Hauptanwendung), Vite-Mehrseiten-Build.
+- Nachweis `test/e2e/filialansicht-stufe0.e2e.mjs` **34/0**:
+  - getrennte Kennung, AppData, LocalAppData, WebView-Profil, Sperre und Prozess;
+  - localStorage, IndexedDB und Cache Storage in beiden Richtungen getrennt;
+  - kein Zeiger, keine DB, keine Medien;
+  - keine Ports;
+  - Befehle des Hauptprogramms nicht vorhanden; fs und Updater "not allowed" (die Nur-Lesen-Fenster haben keine Capability);
+  - das Hauptprogramm speichert gleichzeitig dauerhaft;
+  - ein zweiter Nur-Lesen-Start endet still; ein zweiter Hauptstart wird weiter abgewiesen;
+  - Schließen per Fenster-X;
+  - ein alleiniger Start berührt das Hauptprogramm nicht;
+  - Produktion unberührt.
+- Rust-Tests 3/0. Regression des Normalstarts: first-run-gate 36/0, native-confirm 3/0.
+- **Erkenntnis für Stufe 3:** Ein Rechte-Umbau ist nicht nötig. Die Capability-Bindung an das Fenster `main` sperrt alle Plugin-Befehle im Nur-Lesen-Fenster bereits, und App-Befehle existieren dort nur, wenn sie im eigenen `generate_handler!` stehen.
+- **Neue Schätzung für die Stufen 1–5:** **11–16 Arbeitstage**.
+
