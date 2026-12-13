@@ -127,6 +127,18 @@ export function ExpenseList() {
       setSearchParams({}, { replace: true });
     }
   }, [searchParams, setSearchParams]);
+  // Direkt-Sprung auf eine Ausgabe (?focus=<id>, z. B. aus Business Reports oder dem Mitarbeiter):
+  // öffnet dieselbe Ansicht wie ein Klick auf die Zeile, sobald die Ausgabe geladen ist.
+  const focusId = searchParams.get('focus') || '';
+  useEffect(() => {
+    if (!focusId) return;
+    const e = expenses.find(x => x.id === focusId);
+    if (!e) return;
+    setFehler(''); setEditId(e.id); setEditForm({ ...e });
+    const next = new URLSearchParams(searchParams);
+    next.delete('focus');
+    setSearchParams(next, { replace: true });
+  }, [focusId, expenses, searchParams, setSearchParams]);
   const [confirmDeleteTemplate, setConfirmDeleteTemplate] = useState<string | null>(null);
 
   // v0.7.7 — Record-Payment-State: nur noch die ID, das Modal verwaltet

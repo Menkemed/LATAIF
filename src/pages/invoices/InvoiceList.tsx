@@ -29,6 +29,7 @@ import { invoiceListExtrasFor } from '@/core/data/page-reads';
 import { useListState } from '@/hooks/useListNav';
 import { invoiceDisplayStatus, invoiceMatchesFilter, invoiceRemaining, INVOICE_LIST_FILTERS, INVOICE_STATUS_STYLE, type InvoiceDisplayStatus, type InvoiceListFilter } from '@/core/invoices/invoice-display-status';
 import { customerFullName } from '@/core/customers/customer-name';
+import { dayInRange } from '@/core/reports/report-period-lists';
 
 function fmtDate(iso?: string): string {
   if (!iso) return '\u2014';
@@ -139,11 +140,35 @@ export function InvoiceList() {
     if (!staffFilter) return '';
     return employees.find(e => e.id === staffFilter)?.name || '';
   }, [staffFilter, employees]);
+  // Datumsfilter (?from=JJJJ-MM-TT&to=JJJJ-MM-TT) — auf das Datum, das die Zeile zeigt; beide Tage gehören dazu.
+  const dateFrom = searchParams.get('from') || '';
+  const dateTo = searchParams.get('to') || '';
+  const dateFilterActive = !!(dateFrom || dateTo);
+  // Das Feld hält seinen Entwurf selbst: beim Tippen des Jahres liefert es Zwischenwerte (0002 → 0020 → 0202 …).
+  // In die Adresse (und damit in den Filter) geht nur ein vollständiges Datum ab Jahr 1900 oder ein leeres Feld —
+  // sonst setzt das Neuzeichnen das Feld mitten im Tippen zurück.
+  const [fromDraft, setFromDraft] = useState(dateFrom);
+  const [toDraft, setToDraft] = useState(dateTo);
+  useEffect(() => { setFromDraft(dateFrom); }, [dateFrom]);
+  useEffect(() => { setToDraft(dateTo); }, [dateTo]);
+  const setDateParam = (key: 'from' | 'to', value: string) => {
+    (key === 'from' ? setFromDraft : setToDraft)(value);
+    if (value && !(/^\d{4}-\d{2}-\d{2}$/.test(value) && value >= '1900-01-01')) return;
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(key, value); else next.delete(key);
+    setSearchParams(next, { replace: true });
+  };
+  const clearDateFilter = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('from'); next.delete('to');
+    setSearchParams(next, { replace: true });
+  };
 
   const filtered = useMemo(() => {
     let r = invoices;
     if (customerFilter) r = r.filter(i => i.customerId === customerFilter);
     if (staffFilter) r = r.filter(i => i.staffId === staffFilter);
+    if (dateFilterActive) r = r.filter(i => dayInRange(invoiceDocumentDate(i, nbrPaymentsByInvoice.get(i.id)).date, dateFrom, dateTo));
     // 'RETURNED'  → Invoices mit irgendeinem Sales-Return-Record (egal welcher refund-state)
     // 'returns'   → Sub-Filter: nur Invoices mit offenem Refund-Payable (Dashboard-Click "REFUND PAYABLE")
     // 'PARTIAL' / 'FINAL' → Returned-Invoices ausschliessen, damit sie nicht doppelt auftauchen
@@ -177,7 +202,7 @@ export function InvoiceList() {
     // Nach dem Datum, das die Zeile zeigt (Endrechnung: Endrechnungsdatum), neueste zuerst — für jeden Filter.
     // Dieselben Zahlungen wie die Datumsspalte, damit Anzeige und Reihenfolge nie auseinanderlaufen.
     return sortInvoicesByDisplayedDate(r, (invId) => nbrPaymentsByInvoice.get(invId));
-  }, [invoices, filterStatus, searchQuery, customers, products, customerFilter, staffFilter, getInvoiceReturnSummary, nbrPaymentsByInvoice]);
+  }, [invoices, filterStatus, searchQuery, customers, products, customerFilter, staffFilter, dateFilterActive, dateFrom, dateTo, getInvoiceReturnSummary, nbrPaymentsByInvoice]);
 
   const acceptedOffers = useMemo(() => offers.filter(o => o.status === 'accepted'), [offers]);
 
@@ -362,6 +387,29 @@ export function InvoiceList() {
         </div>
       )}
 
+      {/* Datumsfilter — von/bis auf das angezeigte Rechnungsdatum. */}
+      <div data-invoice-date-filter style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+        <span className="text-overline">DATE</span>
+        <input type="date" value={fromDraft} max={dateTo || undefined} onChange={e => setDateParam('from', e.target.value)}
+          data-invoice-date-from aria-label="From date"
+          style={{ padding: '5px 8px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF', color: '#0F0F10' }} />
+        <span style={{ fontSize: 12, color: '#6B7280' }}>{'\u2192'}</span>
+        <input type="date" value={toDraft} min={dateFrom || undefined} onChange={e => setDateParam('to', e.target.value)}
+          data-invoice-date-to aria-label="To date"
+          style={{ padding: '5px 8px', fontSize: 12, border: '1px solid #D5D9DE', borderRadius: 6, background: '#FFFFFF', color: '#0F0F10' }} />
+        {dateFilterActive && (
+          <>
+            <span data-invoice-date-count style={{ fontSize: 12, color: '#4B5563' }}>
+              {filtered.length} invoice{filtered.length === 1 ? '' : 's'} in this period
+            </span>
+            <button onClick={clearDateFilter} data-invoice-date-clear className="cursor-pointer"
+              style={{ padding: '4px 10px', fontSize: 12, borderRadius: 999, border: '1px solid #D5D9DE', background: 'transparent', color: '#6B7280' }}>
+              {'\u2715'} Clear dates
+            </button>
+          </>
+        )}
+      </div>
+
       {/* Table — Plan §Sales Übersicht: Net/VAT entfernt, Remaining + granulare Status + Refund-Status. */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,0.9fr) minmax(0,1.1fr) minmax(0,1.5fr) minmax(0,1fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,1.3fr) minmax(0,1.2fr)', gap: 12, padding: '0 12px 10px' }}>
         {['DATE', 'INVOICE #', 'CLIENT', 'PHONE', 'TOTAL', 'PAID', 'REMAINING', 'STATUS', 'REFUND'].map(h => (
@@ -373,7 +421,7 @@ export function InvoiceList() {
       {filtered.length === 0 && (
         <div style={{ padding: '64px 0', textAlign: 'center' }}>
           <Receipt size={40} strokeWidth={1} style={{ color: '#6B7280', margin: '0 auto 16px' }} />
-          <p style={{ fontSize: 14, color: '#6B7280' }}>No invoices yet.</p>
+          <p style={{ fontSize: 14, color: '#6B7280' }}>{dateFilterActive ? 'No invoices in this period.' : 'No invoices yet.'}</p>
         </div>
       )}
 

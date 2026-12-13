@@ -1,6 +1,7 @@
 // Plan §Reports — 8 strukturierte Reports mit Export
 // SALES / PROFIT / TAX / INVENTORY / EXPENSE / PAYABLES / RECEIVABLES / PARTNER
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Download, BarChart3, TrendingUp, Percent, Package, Wallet, ShoppingCart, FileText, UserPlus, Users } from 'lucide-react';
 import { PageLayout } from '@/components/layout/PageLayout';
 import { Button } from '@/components/ui/Button';
@@ -30,6 +31,8 @@ import { useSharedRead } from '@/core/data/shared-read';
 import { receivableRowsFor, lotAggregatesFor } from '@/core/data/domain-reads';
 import { partnerOpenRows } from '@/core/partners/partner-open-balances';
 import { customerFullName } from '@/core/customers/customer-name';
+import { productDisplayName } from '@/core/products/display-name';
+import { finalInvoicesInPeriod, expensesInPeriod, expenseTotalsByCategory } from '@/core/reports/report-period-lists';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -115,6 +118,7 @@ type ExportFormat = 'csv' | 'xlsx' | 'pdf';
 type Period = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
 export function BusinessReportsPage() {
+  const navigate = useNavigate();
   const [active, setActive] = useState<ReportKey>('sales');
   const [period, setPeriod] = useState<Period>('month');
   const [customFrom, setCustomFrom] = useState('');
@@ -144,7 +148,7 @@ export function BusinessReportsPage() {
 
   const { invoices, loadInvoices } = useInvoiceStore();
   const { products, categories, loadProducts, loadCategories } = useProductStore();
-  const { expenses, loadExpenses, getTotalsByCategory } = useExpenseStore();
+  const { expenses, loadExpenses } = useExpenseStore();
   const { suppliers, loadSuppliers } = useSupplierStore();
   const { customers, loadCustomers } = useCustomerStore();
   const { partners, itemOverview, loadPartners } = usePartnerStore();
@@ -173,6 +177,13 @@ export function BusinessReportsPage() {
       return when >= periodRange.from && when <= periodRange.to;
     });
   }, [invoices, periodRange, statusFilter, customerFilter]);
+
+  // REPORT-PERIOD-LISTS — genau die FINAL-Rechnungen, die in Sales/Profit/Tax der Periode zählen (Liste unter dem Report).
+  const periodFinalInvoices = useMemo(() => finalInvoicesInPeriod(filteredInvoices, periodRange), [filteredInvoices, periodRange]);
+  const customerNameOf = (customerId?: string | null): string => {
+    const c = customerId ? customers.find(x => x.id === customerId) : undefined;
+    return c ? customerFullName(c) || c.company || '\u2014' : '\u2014';
+  };
 
   // ── Sales Report (Plan §Reports §A) — only FINAL count (Plan §Sales §3)
   // Refunds (cash gezahlt auf FINAL-Invoices, im Periode-Range) ziehen Gross/Net/VAT
@@ -300,6 +311,7 @@ export function BusinessReportsPage() {
   // einzige korrekte Bewertung. Count zaehlt jetzt auch Stueck (qty), nicht Produkte.
   const inventoryReport = useMemo(() => {
     // BULK METAL V1 — der Bulk-Systemartikel ist kein Stück; sein Wert kommt als eigene Zeile dazu.
+    const items: { id: string; name: string; category: string; qty: number; value: number }[] = [];
     const inStock = products.filter(p =>
       (p.stockStatus === 'in_stock' || p.stockStatus === 'IN_STOCK') && p.sourceType === 'OWN' && !p.id.startsWith('bulk-')
     );
@@ -317,19 +329,24 @@ export function BusinessReportsPage() {
       const e = byCat[p.categoryId] || { count: 0, value: 0, name };
       e.count += qty; e.value += val; e.name = name;
       byCat[p.categoryId] = e;
+      items.push({ id: p.id, name: productDisplayName(p) || p.sku || p.id, category: name, qty, value: val });
     }
+    items.sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
     const bulkValue = (bestand.bulkValueFils ?? 0) / 1000;
     const rows = Object.values(byCat);
     if (bulkValue > 0) rows.push({ count: 0, value: bulkValue, name: 'Bulk metal (by weight)' });
     const from = periodRange.from.slice(0, 10);
     const to = periodRange.to.slice(0, 10);
     const bulkLoss = (bestand.bulkLossByDay ?? []).filter(([d]) => d >= from && d <= to).reduce((s, [, v]) => s + v, 0) / 1000;
-    return { count: totalCount, value: totalValue + bulkValue, byCat: rows, bulkLoss };
+    return { count: totalCount, value: totalValue + bulkValue, byCat: rows, bulkLoss, items };
   }, [products, categories, bestand, periodRange]);
 
   // ── Expense Report (Plan §Reports §E)
   const expenseReport = useMemo(() => {
-    const totals = getTotalsByCategory();
+    // REPORT-PERIOD-LISTS — der Expense-Report folgt jetzt der gewählten Periode (vorher: immer alle Ausgaben).
+    // Dieselbe Regel wie getTotalsByCategory (stornierte zählen nicht), nur auf das Ausgabedatum der Periode.
+    const list = expensesInPeriod(expenses, periodRange);
+    const totals = expenseTotalsByCategory(list);
     // v0.6.0 — Inventory-Kosten sind kapitalisierte Herstellkosten (COGS), keine
     // laufende Betriebsausgabe → vom operativen Total ausgeschlossen.
     const total = Object.entries(totals)
@@ -337,17 +354,18 @@ export function BusinessReportsPage() {
       .reduce((s, [, v]) => s + v, 0);
     // By month — kapitalisierte Kategorien ausgeschlossen
     const byMonth: Record<string, number> = {};
-    for (const e of expenses) {
+    for (const e of list) {
       if (isCapitalizedExpenseCategory(e.category)) continue;
       const m = (e.expenseDate || '').substring(0, 7);
       byMonth[m] = (byMonth[m] || 0) + e.amount;
     }
-    return { total, totals, byMonth };
-  }, [expenses, getTotalsByCategory]);
+    return { total, totals, byMonth, list };
+  }, [expenses, periodRange]);
 
   // ── Payables Report (Plan §Reports §F)
   const payablesReport = useMemo(() => {
     const bySupplier = suppliers.map(s => ({
+      id: s.id,
       name: s.name,
       totalPurchases: s.totalPurchases || 0,
       totalPaid: s.totalPaid || 0,
@@ -376,9 +394,9 @@ export function BusinessReportsPage() {
     // PARTNER — die Aufstellung enthält auch, was Partner schulden. Jede Zeile zählt genau einmal:
     // Kunden in der Kundensumme (unverändert), Partner getrennt darunter.
     const rows = forderungen.rows.filter((r) => r.source !== 'PARTNER');
-    const byCustomer: Record<string, { name: string; outstanding: number; count: number }> = {};
+    const byCustomer: Record<string, { id: string; name: string; outstanding: number; count: number }> = {};
     for (const r of rows) {
-      const e = byCustomer[r.customerId] || { name: r.customerName, outstanding: 0, count: 0 };
+      const e = byCustomer[r.customerId] || { id: r.customerId, name: r.customerName, outstanding: 0, count: 0 };
       e.outstanding += r.open; e.count += 1;
       byCustomer[r.customerId] = e;
     }
@@ -758,6 +776,9 @@ export function BusinessReportsPage() {
             ))}
             {Object.keys(salesReport.byMonth).length === 0 && <p style={{ color: '#6B7280', fontSize: 13 }}>No FINAL invoices yet.</p>}
           </Card>
+          <PeriodInvoiceList title="INVOICES IN PERIOD (FINAL)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
+            onOpen={id => navigate(`/invoices/${id}`)}
+            amountOf={i => ({ label: 'Gross', node: <><Bhd v={i.grossAmount}/> BHD</> })} />
         </div>
       )}
 
@@ -841,16 +862,14 @@ export function BusinessReportsPage() {
             </Card>
           )}
 
-          <Card>
-            <span className="text-overline" style={{ marginBottom: 12, display: 'block' }}>FINAL INVOICES (Profit per Invoice)</span>
-            {invoices.filter(i => i.status === 'FINAL').slice(0, 20).map(i => (
-              <div key={i.id} className="flex justify-between" style={{ padding: '8px 0', borderBottom: '1px solid #E5E9EE', fontSize: 12 }}>
-                <span className="font-mono" style={{ color: '#0F0F10' }}>{formatInvoiceDisplayShort(i)}</span>
-                <span style={{ color: '#6B7280' }}>Cost: <Bhd v={effectiveCost(i)}/>{i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span>
-                <span className="font-mono" style={{ color: '#16A34A' }}>+<Bhd v={profitOfInvoice(i)}/> BHD</span>
-              </div>
-            ))}
-          </Card>
+          {/* REPORT-PERIOD-LISTS — vorher: die ersten 20 FINAL-Rechnungen aller Zeiten; jetzt alle der Periode, anklickbar. */}
+          <PeriodInvoiceList title="FINAL INVOICES IN PERIOD (Profit per Invoice)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
+            onOpen={id => navigate(`/invoices/${id}`)}
+            amountOf={i => ({
+              label: 'Profit',
+              extra: <span style={{ color: '#6B7280' }}>Cost: <Bhd v={effectiveCost(i)}/>{i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span>,
+              node: <span style={{ color: profitOfInvoice(i) >= 0 ? '#16A34A' : '#DC2626' }}>{profitOfInvoice(i) >= 0 ? '+' : ''}<Bhd v={profitOfInvoice(i)}/> BHD</span>,
+            })} />
         </div>
       )}
 
@@ -864,6 +883,20 @@ export function BusinessReportsPage() {
           <Card>
             <p style={{ fontSize: 13, color: '#6B7280' }}>Plan §Tax: VAT 10% ist sichtbar auf Rechnung, Margin-VAT wird intern gerechnet (nicht sichtbar für Kunden), Zero ist 0%.</p>
           </Card>
+          <PeriodInvoiceList title="FINAL INVOICES IN PERIOD (VAT per Invoice)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
+            onOpen={id => navigate(`/invoices/${id}`)}
+            amountOf={i => {
+              let v10 = 0, mv = 0;
+              for (const l of i.lines) {
+                if (l.taxScheme === 'VAT_10') v10 += l.vatAmount;
+                else if (l.taxScheme === 'MARGIN') mv += vatEngine.marginVatOfLine(l.lineTotal, l.purchasePriceSnapshot, l.quantity, l.vatRate);
+              }
+              return {
+                label: 'VAT',
+                extra: <span style={{ color: '#6B7280' }}>VAT 10%: <Bhd v={v10}/> · Margin VAT: <Bhd v={mv}/></span>,
+                node: <><Bhd v={v10 + mv}/> BHD</>,
+              };
+            }} />
         </div>
       )}
 
@@ -888,6 +921,21 @@ export function BusinessReportsPage() {
               </div>
             ))}
           </Card>
+          {/* REPORT-PERIOD-LISTS — der Bestand ist ein Stand von heute (die Periode gilt hier nur für den Bulk-Verlust). */}
+          <Card>
+            <span className="text-overline" style={{ marginBottom: 12, display: 'block' }}>ITEMS IN STOCK (CURRENT) · {inventoryReport.items.length}</span>
+            <div style={{ maxHeight: 520, overflowY: 'auto' }}>
+              {inventoryReport.items.length === 0 && <p style={{ color: '#6B7280', fontSize: 13 }}>No items in stock.</p>}
+              {inventoryReport.items.map(it => (
+                <ClickRow key={it.id} onClick={() => navigate(`/collection/${it.id}`)} dataAttr={{ 'data-report-stock-item': it.id }}>
+                  <span style={{ color: '#0F0F10', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.name}</span>
+                  <span style={{ color: '#6B7280', width: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.category}</span>
+                  <span style={{ color: '#6B7280', width: 60, textAlign: 'right' }}>{it.qty} pc</span>
+                  <span className="font-mono" style={{ color: '#0F0F10', width: 130, textAlign: 'right' }}><Bhd v={it.value}/> BHD</span>
+                </ClickRow>
+              ))}
+            </div>
+          </Card>
         </div>
       )}
 
@@ -908,6 +956,22 @@ export function BusinessReportsPage() {
                 </div>
               );
             })}
+            {Object.keys(expenseReport.totals).length === 0 && <p style={{ color: '#6B7280', fontSize: 13 }}>No expenses in this period.</p>}
+          </Card>
+          <Card>
+            <span className="text-overline" style={{ marginBottom: 12, display: 'block' }}>EXPENSES IN PERIOD · {expenseReport.list.length}</span>
+            <div style={{ maxHeight: 520, overflowY: 'auto' }}>
+              {expenseReport.list.length === 0 && <p style={{ color: '#6B7280', fontSize: 13 }}>No expenses in this period.</p>}
+              {expenseReport.list.map(e => (
+                <ClickRow key={e.id} onClick={() => navigate(`/expenses?focus=${e.id}`)} dataAttr={{ 'data-report-expense': e.id }}>
+                  <span style={{ color: '#6B7280', width: 90 }}>{fmtDay(e.expenseDate)}</span>
+                  <span className="font-mono" style={{ color: '#0F0F10', width: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.expenseNumber}</span>
+                  <span style={{ color: '#0F0F10', width: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.category}</span>
+                  <span style={{ color: '#6B7280', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.description || ''}</span>
+                  <span className="font-mono" style={{ color: isCapitalizedExpenseCategory(e.category) ? '#6B7280' : '#DC2626', width: 130, textAlign: 'right' }}><Bhd v={e.amount}/> BHD</span>
+                </ClickRow>
+              ))}
+            </div>
           </Card>
         </div>
       )}
@@ -919,13 +983,13 @@ export function BusinessReportsPage() {
             {payablesReport.bySupplier.length === 0
               ? <p style={{ fontSize: 13, color: '#6B7280' }}>No outstanding supplier balances.</p>
               : payablesReport.bySupplier.map(s => (
-                <div key={s.name} className="flex justify-between items-center" style={{ padding: '10px 0', borderBottom: '1px solid #E5E9EE', fontSize: 13 }}>
-                  <span style={{ color: '#0F0F10' }}>{s.name}</span>
+                <ClickRow key={s.id} onClick={() => navigate(`/suppliers/${s.id}`)} dataAttr={{ 'data-report-supplier': s.id }}>
+                  <span style={{ color: '#0F0F10', flex: 1 }}>{s.name}</span>
                   <div className="flex gap-6">
                     <span style={{ color: '#6B7280' }}>of <Bhd v={s.totalPurchases}/> purchases + expenses</span>
                     <span className="font-mono" style={{ color: '#DC2626' }}>− <Bhd v={s.outstanding}/> BHD</span>
                   </div>
-                </div>
+                </ClickRow>
               ))}
           </Card>
           {payablesReport.byPartner.length > 0 && (<>
@@ -952,13 +1016,13 @@ export function BusinessReportsPage() {
             {receivablesReport.byCustomer.length === 0
               ? <p style={{ fontSize: 13, color: '#6B7280' }}>No open receivables.</p>
               : receivablesReport.byCustomer.map(c => (
-                <div key={c.name} className="flex justify-between items-center" style={{ padding: '10px 0', borderBottom: '1px solid #E5E9EE', fontSize: 13 }}>
-                  <span style={{ color: '#0F0F10' }}>{c.name}</span>
+                <ClickRow key={c.id || c.name} onClick={c.id ? () => navigate(`/clients/${c.id}`) : undefined} dataAttr={{ 'data-report-receivable-customer': c.id || '' }}>
+                  <span style={{ color: '#0F0F10', flex: 1 }}>{c.name}</span>
                   <div className="flex gap-6">
                     <span style={{ color: '#6B7280' }}>{c.count} open</span>
                     <span className="font-mono" style={{ color: '#16A34A' }}><Bhd v={c.outstanding}/> BHD</span>
                   </div>
-                </div>
+                </ClickRow>
               ))}
           </Card>
           {receivablesReport.byPartner.length > 0 && (<>
@@ -986,7 +1050,10 @@ export function BusinessReportsPage() {
             {partnerReport.rows.length === 0
               ? <p style={{ fontSize: 13, color: '#6B7280' }}>No partners yet.</p>
               : partnerReport.rows.map(r => (
-                <div key={r.name} style={{ padding: '12px 0', borderBottom: '1px solid #E5E9EE' }}>
+                <div key={r.name} className="cursor-pointer transition-colors" onClick={() => navigate('/partners')}
+                  onMouseEnter={e => (e.currentTarget.style.background = 'rgba(15,15,16,0.03)')}
+                  onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+                  style={{ padding: '12px 0', borderBottom: '1px solid #E5E9EE' }}>
                   <div className="flex justify-between items-center" style={{ marginBottom: 4 }}>
                     <span style={{ fontSize: 14, color: '#0F0F10' }}>{r.name}</span>
                     <span style={{ fontSize: 12, color: '#6B7280' }}>{r.share}% share</span>
@@ -1034,7 +1101,13 @@ export function BusinessReportsPage() {
               </p>
             ) : (
               staffReport.rows.map(r => (
-                <div key={r.id} style={{
+                <div key={r.id} data-report-staff={r.id}
+                  className={r.id === '__unassigned__' ? undefined : 'cursor-pointer transition-colors'}
+                  title={r.id === '__unassigned__' ? undefined : 'Open the invoices of this staff member'}
+                  onClick={r.id === '__unassigned__' ? undefined : () => navigate(`/invoices?staff=${r.id}`)}
+                  onMouseEnter={e => { if (r.id !== '__unassigned__') e.currentTarget.style.background = 'rgba(15,15,16,0.03)'; }}
+                  onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+                  style={{
                   display: 'grid', gridTemplateColumns: 'minmax(0,1.3fr) minmax(0,0.8fr) minmax(0,0.55fr) minmax(0,0.85fr) minmax(0,0.85fr) minmax(0,0.55fr) minmax(0,0.85fr) minmax(0,0.55fr) minmax(0,0.85fr) minmax(0,0.55fr) minmax(0,0.55fr) minmax(0,0.55fr) minmax(0,0.55fr)',
                   gap: 10, padding: '12px 16px', alignItems: 'center',
                   borderBottom: '1px solid rgba(229,225,214,0.6)',
@@ -1060,6 +1133,57 @@ export function BusinessReportsPage() {
         </div>
       )}
     </PageLayout>
+  );
+}
+
+function fmtDay(iso?: string | null): string {
+  if (!iso) return '\u2014';
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso + 'T00:00:00' : iso);
+  return Number.isFinite(d.getTime()) ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) : '\u2014';
+}
+
+// REPORT-PERIOD-LISTS — eine anklickbare Zeile (Hover wie in den Listen); ohne onClick nur Anzeige.
+function ClickRow({ onClick, dataAttr, children }: { onClick?: () => void; dataAttr?: Record<string, string>; children: React.ReactNode }) {
+  return (
+    <div {...dataAttr} onClick={onClick}
+      className={onClick ? 'cursor-pointer transition-colors' : undefined}
+      onMouseEnter={e => { if (onClick) e.currentTarget.style.background = 'rgba(15,15,16,0.03)'; }}
+      onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+      style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '9px 6px', borderBottom: '1px solid #E5E9EE', fontSize: 12 }}>
+      {children}
+    </div>
+  );
+}
+
+type ReportInvoice = ReturnType<typeof useInvoiceStore.getState>['invoices'][number];
+
+// REPORT-PERIOD-LISTS — die Rechnungen eines Reports in der Periode: Datum, Nummer, Kunde, Betrag; Klick öffnet die Rechnung.
+function PeriodInvoiceList({ title, invoices, customerNameOf, onOpen, amountOf }: {
+  title: string;
+  invoices: ReportInvoice[];
+  customerNameOf: (customerId?: string | null) => string;
+  onOpen: (id: string) => void;
+  amountOf: (i: ReportInvoice) => { label: string; node: React.ReactNode; extra?: React.ReactNode };
+}) {
+  return (
+    <Card>
+      <span className="text-overline" style={{ marginBottom: 12, display: 'block' }}>{title} · {invoices.length}</span>
+      <div style={{ maxHeight: 520, overflowY: 'auto' }} data-report-invoice-list>
+        {invoices.length === 0 && <p style={{ color: '#6B7280', fontSize: 13 }}>No FINAL invoices in this period.</p>}
+        {invoices.map(i => {
+          const a = amountOf(i);
+          return (
+            <ClickRow key={i.id} onClick={() => onOpen(i.id)} dataAttr={{ 'data-report-invoice': i.id }}>
+              <span style={{ color: '#6B7280', width: 90 }}>{fmtDay(i.issuedAt || i.createdAt)}</span>
+              <span className="font-mono" style={{ color: '#0F0F10', width: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatInvoiceDisplayShort(i)}</span>
+              <span style={{ color: '#0F0F10', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{customerNameOf(i.customerId)}</span>
+              {a.extra}
+              <span className="font-mono" title={a.label} style={{ color: '#0F0F10', width: 140, textAlign: 'right' }}>{a.node}</span>
+            </ClickRow>
+          );
+        })}
+      </div>
+    </Card>
   );
 }
 
