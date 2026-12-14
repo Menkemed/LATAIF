@@ -423,6 +423,7 @@ async function auftragAendern(c, felder) {
     if (alle) break;
   }
   await sleep(300);
+  if (!(await c.ev("return !!document.querySelector('[data-order-save]');"))) return 'MASKE-ZU:' + String(await c.ev("return location.pathname + ' :: ' + document.body.innerText.replace(/\\s+/g, ' ').slice(0, 500);")) + ' :: ' + r.join(',');
   await click(c, '[data-order-save]');
   if (!(await warteBis(c, "!document.querySelector('[data-order-save]')", 45000))) r.push('NICHT-GESPEICHERT:' + (await fehlerAnzeige(c)));
   const schlecht = r.filter((x) => x !== 'OK');
@@ -700,7 +701,7 @@ try {
       `EDIT Marge 400 − 100 und Rest 400 − 120 vom Haus (${S([z.expected_margin, z.remaining_amount])})`);
     ok(Number(z.revision) > revVor, `EDIT die Fassung steigt (${revVor} → ${z.revision})`);
     await geh(primary, '/orders/' + pNormal.id);
-    ok(await auftragAendern(primary, FELDER.map(([l, v]) => [l, l === 'NOTES' ? 'R5E PC2 geaendert' : v])) === 'OK', 'EDIT-PARITAET dieselbe Aenderung am Primary');
+    { const ea = await auftragAendern(primary, FELDER.map(([l, v]) => [l, l === 'NOTES' ? 'R5E PC2 geaendert' : v])); ok(ea === 'OK', 'EDIT-PARITAET dieselbe Aenderung am Primary' + (ea === 'OK' ? '' : ' (' + ea + ')')); }
     await warteAuf(() => (dbQ(BIZ_DB, 'SELECT notes FROM orders WHERE id = ?', [pNormal.id])[0] || {}).notes === 'R5E PC2 geaendert');
     const zp = dbQ(BIZ_DB, 'SELECT * FROM orders WHERE id = ?', [pNormal.id])[0] || {};
     ok(norm(zp, AUF_OHNE) === norm(z, AUF_OHNE), `EDIT-PARITAET Kopf: Primary == PC2${norm(zp, AUF_OHNE) !== norm(z, AUF_OHNE) ? ` (${norm(zp, AUF_OHNE)} / ${norm(z, AUF_OHNE)})` : ''}`);
