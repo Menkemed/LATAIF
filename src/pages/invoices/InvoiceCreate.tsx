@@ -311,7 +311,9 @@ export function InvoiceCreate() {
   useEffect(() => {
     if (!isEditMode || !hydrated || conHydrated || !editInvoice) return;
     if (!mixedAllowed) { setConHydrated(true); return; }
-    if (products.length === 0) return;
+    // Bulk-Systemartikel stehen nie in der Artikelliste: eine Rechnung nur aus Bulk-Zeilen wartet nicht auf Artikel
+    // (sonst blieb „Save Changes“ ohne normale Artikel für immer gesperrt).
+    if (products.length === 0 && lines.some((l) => l.productId && !l.bulk)) return;
     const kandidaten = lines.filter((l) => l.lineId && products.find((p) => p.id === l.productId)?.sourceType === 'CONSIGNMENT');
     const gebunden = consignments.filter((c) => c.invoiceId === editInvoice.id);
     if (kandidaten.some((l) => !gebunden.some((c) => c.productId === l.productId))) return;
