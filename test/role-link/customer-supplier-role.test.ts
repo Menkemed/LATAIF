@@ -327,11 +327,11 @@ const gegenparteien = (db: Db): string => all(db,
 
 // ── Vertrag: Registry, Buchungscode, Oberfläche ─────────────────────────────────────────────
 {
-  ok((registry.ALLOWED_MUTATIONS as readonly string[]).length === 139 && (registry.ALLOWED_MUTATIONS as readonly string[]).includes('suppliers.create'),
-    'REGISTRY keine neue Buchung — suppliers.create trägt die Rolle (116 Mutationen mit BULK METAL V1 + STOCK CORRECTION)');
+  ok((registry.ALLOWED_MUTATIONS as readonly string[]).length === 140 && (registry.ALLOWED_MUTATIONS as readonly string[]).includes('suppliers.create'),
+    'REGISTRY keine neue Buchung für die Rolle — suppliers.create trägt sie (140 Mutationen mit BULK METAL V1 + STOCK CORRECTION + ITEM COSTS)');
   const rust = src('src-tauri/src/bridge.rs');
   const ops = [...(/pub const REMOTE_OPS: &\[&str\] = &\[([\s\S]*?)\];/.exec(rust)?.[1] ?? '').matchAll(/OP_[A-Z_]+/g)].length;
-  ok(ops === 227, `REGISTRY 214 (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION) (${ops})`);
+  ok(ops === 230, `REGISTRY 230 (PRE-G5 + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION + ITEM COSTS 2 + UX-0136 1) (${ops})`);
   // Kein Buchungs-, Saldo- oder Belegcode liest die Verknüpfung.
   const walk = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
   const leser = walk(resolvePath(repo, 'src')).filter((p) => /\.(ts|tsx)$/.test(p))
