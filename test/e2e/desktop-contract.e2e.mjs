@@ -256,7 +256,13 @@ async function main() {
     const beforeCount = num('SELECT COUNT(*) c FROM products');
     const name = `E2E ${cat.id} ${Date.now()}`;
     if (isBrandRequired(cat.id)) await setVal(app, '#new-field-brand input', 'E2E Brand');
-    await setVal(app, '#new-field-name input', name);
+    // Seit ca8ba70d (29.09.) zeigt Gold-Schmuck kein Marken-/Namensfeld (der Anzeigename kommt aus den Merkmalen) —
+    // dann wird der neue Artikel über seine Kennung gefunden, nicht über den Namen.
+    const mitNamensfeld = await exists(app, '#new-field-name input');
+    if (mitNamensfeld) await setVal(app, '#new-field-name input', name);
+    const idsVor = new Set(dbQ(BIZ_DB, 'SELECT id FROM products').map((x) => x.id));
+    const neuerArtikel = () => mitNamensfeld ? productByName(name)
+      : (dbQ(BIZ_DB, `SELECT id,category_id,brand,name,attributes,purchase_price,planned_sale_price,min_sale_price,images FROM products WHERE category_id = '${cat.id}'`).find((x) => !idsVor.has(x.id)) || null);
     await submitCreate(app);
     await sleep(900);
     const stillOpen = await exists(app, '#new-field-categoryId');
@@ -271,10 +277,15 @@ async function main() {
     await setAttrsFor(app, cat, attrs);
     // §11: purchase price 0 must be acceptable on create
     await setVal(app, '#new-field-purchasePrice input', '0');
+    await app.ev(`window.__dcLog = []; if (!window.__dcHook) { window.__dcHook = 1; const ce = console.error.bind(console), cw = console.warn.bind(console);
+      console.error = (...a) => { try { window.__dcLog.push('E ' + a.map(String).join(' ').slice(0, 300)); } catch {} ce(...a); };
+      console.warn = (...a) => { try { window.__dcLog.push('W ' + a.map(String).join(' ').slice(0, 300)); } catch {} cw(...a); };
+      window.addEventListener('unhandledrejection', (e) => window.__dcLog.push('R ' + String(e.reason && (e.reason.stack || e.reason)).slice(0, 300))); } return 1;`);
     await submitCreate(app);
     const end = Date.now() + 25000; let row = null;
-    while (Date.now() < end) { row = productByName(name); if (row) break; await sleep(500); }
-    if (!row) { sixCreate = false; console.log(`  ${cat.id}: product was not created`); }
+    while (Date.now() < end) { row = neuerArtikel(); if (row) break; await sleep(500); }
+    if (!row) console.log('      [diag] Konsole ' + JSON.stringify(await app.ev('return window.__dcLog || [];')) + ' — letzte Artikel ' + JSON.stringify(dbQ(BIZ_DB, 'SELECT name, category_id, created_at FROM products ORDER BY created_at DESC LIMIT 3')));
+    if (!row) { sixCreate = false; console.log(`  ${cat.id}: product was not created — Fehlerfelder ${JSON.stringify(await createErrors(app))} — Maske: ${String(await app.ev("return ([...document.querySelectorAll('[role=dialog], .fixed')].map(e => e.innerText).join(' | ') || document.body.innerText).replace(/\\s+/g, ' ').slice(0, 600);")).slice(0, 600)}`); }
     ok(!!row, `${cat.id}: a contract-complete product saves (purchase price 0 accepted)`);
     if (row) {
       ok(row.purchase_price === 0, `${cat.id}: purchase price 0 persisted as 0 (no invented > 0 rule)`);
