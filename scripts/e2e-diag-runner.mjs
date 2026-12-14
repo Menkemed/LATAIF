@@ -14,10 +14,15 @@
 // Prozess, CET/Shadow-Stack, fetch gegen flatternden Port). Der Runner kennzeichnet ihn als TREIBER_ABSTURZ und räumt die
 // zurückgebliebenen Test-Apps (exakter Test-Pfad) ab. Freigabekriterien: docs/ai/acceptance-rules.md.
 //
+// Testbericht (docs/ai/test-standard.md Regel 9): zusätzlich `bericht.md` und `bericht.json` im Ausgabeordner — Commit,
+// Build (Zeitstempel + SHA-256 der Test-Apps), Laufzeit, je Suite Ergebnis/Dauer, nicht ausgeführte Suiten und eine Spalte
+// „Klasse", die IMMER „offen" ist. Eingestuft wird erst nach Untersuchung, nie durch dieses Skript.
+//
 // Aufruf (im Prüfbaum): node scripts/e2e-diag-runner.mjs <ausgabe-ordner> <test1.e2e.mjs> [test2 ...]
 // ════════════════════════════════════════════════════════════════════════════
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, openSync, closeSync, appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, openSync, closeSync, appendFileSync, readdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -36,8 +41,30 @@ const log = (s) => { appendFileSync(SUM, s + '\n'); console.log(s); };
 const fremde = () => ps(`@(Get-CimInstance Win32_Process -Filter "Name='lataif.exe'" | Where-Object { $_.ExecutablePath -notlike '*\\target\\debug\\*' } | ForEach-Object { $_.ProcessId }) -join ','`);
 const testAppsAbraeumen = () => { try { helper.killTestImage('lataif.exe'); helper.killTestImage('lataif-e2e-client.exe'); } catch { /* weg */ } };
 
-log(`START fremde lataif.exe: [${fremde()}]`);
-let i = 0, rot = 0, treiber = 0;
+const git = (...a) => { try { return execFileSync('git', a, { encoding: 'utf8' }).trim(); } catch { return '?'; } };
+const build = ['src-tauri/target/debug/lataif.exe', 'src-tauri/target/debug/lataif-e2e-client.exe'].map((f) => existsSync(f)
+  ? { datei: f, geaendert: statSync(f).mtime.toISOString(), sha256: createHash('sha256').update(readFileSync(f)).digest('hex') } : { datei: f, fehlt: true });
+const BERICHT = { start: new Date().toISOString(), commit: git('rev-parse', 'HEAD'), branch: git('rev-parse', '--abbrev-ref', 'HEAD'),
+  arbeitsbaum_sauber: git('status', '--porcelain') === '', build, zeitgrenze_min: ZEITGRENZE_MIN, suiten: [] };
+const berichtSchreiben = (abgebrochen) => {
+  const ausgefuehrt = new Set(BERICHT.suiten.map((s) => s.datei));
+  BERICHT.nicht_ausgefuehrt = TESTS.filter((x) => !ausgefuehrt.has(x));
+  BERICHT.ende = new Date().toISOString(); BERICHT.abgebrochen = abgebrochen || null;
+  BERICHT.laufzeit_min = Math.round((Date.parse(BERICHT.ende) - Date.parse(BERICHT.start)) / 6000) / 10;
+  const z = (a) => BERICHT.suiten.filter((s) => a.includes(s.ergebnis)).length;
+  BERICHT.summe = { gesamt: TESTS.length, gruen: z(['GRUEN']), rot: z(['ROT', 'ROT+TREIBER_ABSTURZ']), treiber_absturz: z(['TREIBER_ABSTURZ']), nicht_ausgefuehrt: BERICHT.nicht_ausgefuehrt.length };
+  writeFileSync(join(OUT, 'bericht.json'), JSON.stringify(BERICHT, null, 1));
+  const md = [`# E2E-Testbericht`, '', `- Commit \`${BERICHT.commit}\` (${BERICHT.branch})${BERICHT.arbeitsbaum_sauber ? '' : ' — Arbeitsbaum NICHT sauber'}`,
+    ...build.map((b) => `- Build \`${b.datei}\`: ${b.fehlt ? 'fehlt' : b.geaendert + ', SHA-256 ' + b.sha256.slice(0, 16)}`),
+    `- Start ${BERICHT.start}, Ende ${BERICHT.ende}, Laufzeit ${BERICHT.laufzeit_min} min${abgebrochen ? ', ABGEBROCHEN: ' + abgebrochen : ''}`,
+    `- Gesamt ${BERICHT.summe.gesamt}: grün ${BERICHT.summe.gruen}, rot ${BERICHT.summe.rot}, Treiberabsturz ${BERICHT.summe.treiber_absturz}, nicht ausgeführt ${BERICHT.summe.nicht_ausgefuehrt}`, '',
+    '| Nr. | Suite | Ergebnis | Dauer s | Klasse |', '|---|---|---|---|---|',
+    ...BERICHT.suiten.map((s) => `| ${s.nr} | ${s.name} | ${s.ergebnis} | ${s.dauer_s} | ${s.ergebnis === 'GRUEN' ? '—' : 'offen'} |`),
+    ...BERICHT.nicht_ausgefuehrt.map((x) => `| — | ${basename(x, '.mjs')} | NICHT AUSGEFÜHRT | — | offen |`)];
+  writeFileSync(join(OUT, 'bericht.md'), md.join('\n') + '\n');
+};
+log(`START fremde lataif.exe: [${fremde()}] commit ${BERICHT.commit.slice(0, 8)}`);
+let i = 0, rot = 0, treiber = 0, abbruch = null;
 for (const t of TESTS) {
   const vorFremd = fremde();
   i++;
@@ -72,9 +99,12 @@ for (const t of TESTS) {
     art = /^\s+(x|✗) /m.test(text) ? 'ROT+TREIBER_ABSTURZ' : 'TREIBER_ABSTURZ';
     treiber++;
   } else if (r.code !== 0) rot++;
+  BERICHT.suiten.push({ nr: i, name: basename(t, '.mjs'), datei: t, ergebnis: art, code: r.code, dauer_s: Math.round((Date.now() - t0) / 1000), log: name + '.log' });
+  berichtSchreiben(null);
   log(`${name} ${art} code=${r.code} ${hex} signal=${r.signal} pid=${r.pid} ${Math.round((Date.now() - t0) / 1000)}s berichte=${berichte} | vorher ${vor} | nachher ${reste()} | C: ${frei()}`);
   const nachFremd = fremde();
   const weg = vorFremd.split(',').filter(Boolean).filter((p) => !nachFremd.split(',').includes(p));
-  if (weg.length) { log(`ABBRUCH: fremde lataif.exe verschwunden während ${name}: ${weg.join(',')}`); break; }
+  if (weg.length) { abbruch = `fremde lataif.exe verschwunden während ${name}: ${weg.join(',')}`; log('ABBRUCH: ' + abbruch); break; }
 }
+berichtSchreiben(abbruch);
 log(`DIAG_DONE gruen=${TESTS.length - rot - treiber} rot=${rot} treiber_absturz=${treiber}`);
