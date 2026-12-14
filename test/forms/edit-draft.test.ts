@@ -126,7 +126,7 @@ for (const [datei, exp, inner, hook, alt] of SEITEN) {
 {
   const h = readFileSync(resolvePath(repo, 'src/core/forms/useRecordDraft.ts'), 'utf8');
   ok(/if \(!editing\) \{\s*basis\.current = null;\s*setForm\(fresh/.test(h), 'V5 außerhalb des Bearbeitens übernimmt die Maske den Datensatz wie bisher');
-  ok(/const r = await confirmDraftSave\(conflicts\(form\), \(q\) => window\.confirm\(q\), \(\) => geaendertSeit\(seen\)\);\s*if \(r === 'stale'\) setNotice\(DRAFT_STALE_NOTICE\);\s*return r === 'ok';/.test(h)
+  ok(/const r = await confirmDraftSave\(conflicts\(form\), async \(q\) => await window\.confirm\(q\), \(\) => geaendertSeit\(seen\)\);\s*if \(r === 'stale'\) setNotice\(DRAFT_STALE_NOTICE\);\s*return r === 'ok';/.test(h)
     && /const seen = record;/.test(h) && /recordRef\.current = record;/.test(h), 'V7 confirmSave vergleicht den Klick-Stand mit dem zuletzt gezeigten Datensatz');
   ok(/if \(!basis\.current\) basis\.current = fresh;/.test(h) && /setForm\(\(f\) => rebaseDraftUpdater\(fresh, b, strictRef\.current, lockedRef\.current\)\(f/.test(h),'V6 beim Bearbeiten: Ausgangsstand einmal, dann Updater auf dem neuesten Stand');
 }
