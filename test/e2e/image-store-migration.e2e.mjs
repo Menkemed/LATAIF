@@ -468,7 +468,13 @@ try {
     // Pflichtfelder aus der WIRKSAMEN Kategorie-Definition (die App schreibt sie beim Start): Auswahl = erste Option, Zahl = 1, Text = 'IM'.
     const def = JSON.parse(dbQ(BIZ_DB, 'SELECT attributes AS a FROM categories WHERE id = ?', [cat])[0]?.a || '[]');
     const attributes = Object.fromEntries(def.filter((x) => x.required).map((x) => [x.key, x.type === 'number' ? 1 : x.type === 'boolean' ? true : x.options?.length ? (x.type === 'multiselect' ? [x.options[0]] : x.options[0]) : 'IM']));
+    const tA = Date.now();
     const r = await befehl('products.create', { categoryId: cat, brand: 'IM', name: `IM Neu ${cat}`, attributes, stagingIds: [st.j?.stagingId] }, TOKEN);
+    if (!(r.status === 200 && r.j?.ok)) {   // Befund „outcome unknown": langsam (kommt später an) oder nie?
+      const msA = Date.now() - tA; let spaet = null; const endA = Date.now() + 120000;
+      while (Date.now() < endA) { spaet = dbQ(BIZ_DB, 'SELECT id, created_at FROM products WHERE name = ?', [`IM Neu ${cat}`])[0] || null; if (spaet) break; await sleep(2000); }
+      console.log(`      [diag] A ${cat}: Antwort nach ${msA} ms; Artikel danach ${spaet ? 'angekommen ' + S(spaet) + ' nach ' + (Date.now() - tA) + ' ms' : 'nicht angekommen (120 s)'}; Konsole ${S(await primary.ev('return (window.__e2eLog || []).slice(-4);').catch(() => '-'))}`);
+    }
     neu[cat] = { id: r.j?.value?.productId, quelle: Math.round(b64.length * 0.75) };
     ok(r.status === 200 && r.j?.ok, `A ${cat}: über PC2-Fernweg angelegt (${r.status} ${r.j?.ok ? "" : S(r.j).slice(0, 220)})`);
   }

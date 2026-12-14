@@ -161,7 +161,7 @@ async function main() {
 
   // (4) ALLOW — options from the real server DB (non-default tenant + UUID branches)
   await auth(c, OWNER_PW);
-  await waitFor(c, td('rs-phase-configure'), 15000);
+  try { await waitFor(c, td('rs-phase-configure'), 15000); } catch (e) { throw new Error(String(e && e.message) + ' — rs-error: ' + ((await text(c, td('rs-error'))) || '(leer)') + ' — Phase auth: ' + (await exists(c, td('rs-phase-auth'))) + ' — roh: ' + String(await c.ev('try { await window.__TAURI_INTERNALS__.invoke("mobile_runtime_scope_options", { email: ' + JSON.stringify(OWNER_EMAIL) + ', password: ' + JSON.stringify(OWNER_PW) + ' }); return "ok"; } catch (e) { return String(e && (e.message || e)).replace(/' + OWNER_PW.replace(/[^A-Za-z0-9]/g, '.') + '/g, "***").slice(0, 300); }').catch(() => '-'))); }
   ok(await exists(c, td('rs-tenant') + ` option[value="${TENANT}"]`), 'non-default tenant offered');
   await setVal(c, td('rs-tenant'), TENANT);
   ok(await exists(c, td('rs-branch') + ` option[value="${BRANCH_A}"]`), 'UUID branch A offered');
