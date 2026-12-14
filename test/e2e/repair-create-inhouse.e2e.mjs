@@ -195,6 +195,7 @@ const eigeneArbeit = (id) => Number(dbQ(`SELECT COALESCE(SUM(e1.amount),0) t FRO
     AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`, [id, id])[0]?.t || 0);
 const ausgaben = (id) => Number(dbQ("SELECT COALESCE(SUM(amount),0) t FROM expenses WHERE related_module = 'repair' AND related_entity_id = ? AND status != 'CANCELLED'", [id])[0]?.t || 0);
 const kopf = (id) => dbQ('SELECT repair_type, estimated_cost, actual_cost, internal_cost, status FROM repairs WHERE id = ?', [id])[0] || {};
+const rzeilen = (id) => dbQ('SELECT work_type, supplier_id, cost_amount, status FROM repair_lines WHERE repair_id = ? ORDER BY created_at', [id]);
 
 let app = null;
 try {
@@ -268,7 +269,13 @@ try {
   a = await anlegen(app);
   const ext = dbQ("SELECT id FROM repairs WHERE issue_description = 'External neu'");
   ok(a.zu && a.nachher === a.vorher + 1 && ext.length === 1 && a.pfad === `/repairs/${ext[0]?.id}`, `EXTERNAL genau eine Reparatur, Detailseite offen (${a.vorher}→${a.nachher}, ${a.pfad}; ${a.hinweis})`);
-  ok(kopf(ext[0]?.id).repair_type === 'external' && Number(kopf(ext[0]?.id).estimated_cost) === 30, `EXTERNAL Art und Gebühr gespeichert (${S(kopf(ext[0]?.id))})`);
+  // Seit a048fec3 (Owner 12.11.2026: Werkstattgebühr und Voranschlag getrennt) ist die Gebühr eine offene Werkstatt-Zeile;
+  // estimated_cost ist nur noch der freiwillige Voranschlag (hier leer).
+  {
+    const k = kopf(ext[0]?.id), z = rzeilen(ext[0]?.id);
+    ok(k.repair_type === 'external' && k.estimated_cost === null && z.length === 1 && z[0].supplier_id === 'rc-werkstatt' && Number(z[0].cost_amount) === 30,
+      `EXTERNAL Art und Gebühr gespeichert: eine Werkstatt-Zeile 30, kein Voranschlag (${S(k)}; ${S(z)})`);
+  }
 
   // ── 4 Hybrid ──
   ok(await neueMaske(app) === 'OK' && await ausfuellen(app, { issue: 'Hybrid neu', typ: 'Hybrid' }) === 'OK', 'HYBRID Maske ausgefüllt');
@@ -280,8 +287,11 @@ try {
   const hyb = dbQ("SELECT id FROM repairs WHERE issue_description = 'Hybrid neu'");
   ok(a.zu && a.nachher === a.vorher + 1 && hyb.length === 1 && a.pfad === `/repairs/${hyb[0]?.id}`, `HYBRID genau eine Reparatur, Detailseite offen (${a.vorher}→${a.nachher}, ${a.pfad}; ${a.hinweis})`);
   const hId = hyb[0]?.id;
-  ok(kopf(hId).repair_type === 'hybrid' && Number(kopf(hId).estimated_cost) === 20 && Number(kopf(hId).internal_cost || 0) === 0,
-    `HYBRID Gebühr 20, die Werkstattgebühr steht NICHT in den eigenen Kosten (${S(kopf(hId))})`);
+  {
+    const k = kopf(hId), z = rzeilen(hId), werk = z.filter((x) => x.supplier_id === 'rc-werkstatt'), eigen = z.filter((x) => !x.supplier_id);
+    ok(k.repair_type === 'hybrid' && werk.length === 1 && Number(werk[0].cost_amount) === 20 && eigen.every((x) => Number(x.cost_amount) === 0) && Number(k.internal_cost || 0) === 0,
+      `HYBRID Gebühr 20 als Werkstatt-Zeile, die Werkstattgebühr steht NICHT in den eigenen Kosten (${S(k)}; ${S(z)})`);
+  }
   ok(await bisReady(app, hId) === 'OK', 'HYBRID bis Ready');
   await spuelen(app);
   ok(eigeneArbeit(hId) === 0 && Math.abs(ausgaben(hId) - 20) < 0.0005 && Number(kopf(hId).internal_cost || 0) === 0,
@@ -300,14 +310,17 @@ try {
 
   // ── 6 Internal mit 10 BHD echten Zusatzkosten → genau 10 ──
   ok(await neueMaske(app) === 'OK' && await ausfuellen(app, { issue: 'Internal zehn' }) === 'OK', 'ZEHN Maske ausgefüllt');
+  // Seit 1a9a6aae (01.11.2026) werden die eigenen Zusatzkosten in New Repair erfasst („EXTRA IN-HOUSE COST"); Edit hat das Feld nicht mehr.
+  ok(await setVal(app, 'input[data-repair-create-inhouse-cost], [data-repair-create-inhouse-cost] input', '10') === 'OK', 'ZEHN „Extra In-house Cost" 10 in New Repair');
   a = await anlegen(app);
   const zId = dbQ("SELECT id FROM repairs WHERE issue_description = 'Internal zehn'")[0]?.id;
   ok(!!zId && a.pfad === `/repairs/${zId}`, `ZEHN angelegt, Detailseite offen (${a.pfad})`);
-  ok(await bearbeitenSpeichern(app, 10) === 'OK', 'ZEHN Edit → „Additional In-house Cost" 10 → Save');
   ok(await bisReady(app, zId) === 'OK', 'ZEHN bis Ready');
   await spuelen(app);
-  ok(Number(kopf(zId).internal_cost) === 10 && Math.abs(eigeneArbeit(zId) - 10) < 0.0005 && ausgaben(zId) === 0,
-    `ZEHN genau 10 BHD eigene Arbeit, keine Ausgabe/Zahlung (${S(kopf(zId))}, Eigenleistung ${eigeneArbeit(zId)}, Ausgaben ${ausgaben(zId)})`);
+  // Die Zusatzkosten aus New Repair sind eine eigene Arbeitszeile (repair_lines, ohne Lieferant) — nicht `internal_cost`.
+  { const eigen = rzeilen(zId).filter((l) => !l.supplier_id); const summe = eigen.reduce((t, l) => t + Number(l.cost_amount || 0), 0);
+  ok(Math.abs(summe - 10) < 0.0005 && Number(kopf(zId).internal_cost || 0) === 0 && Number(kopf(zId).actual_cost) === 10 && Math.abs(eigeneArbeit(zId) - 10) < 0.0005 && ausgaben(zId) === 0,
+    `ZEHN genau 10 BHD eigene Arbeit (eigene Zeile), keine Ausgabe/Zahlung (${S(kopf(zId))}, Zeilen ${S(rzeilen(zId))}, Eigenleistung ${eigeneArbeit(zId)}, Ausgaben ${ausgaben(zId)})`); }
 
   // ── 7 Eine Schätzung ist Information: weder ohne noch mit Edit → Save wird sie gebucht ──
   ok(await neueMaske(app) === 'OK' && await ausfuellen(app, { issue: 'Internal geschaetzt' }) === 'OK', 'SCHAETZUNG Maske');

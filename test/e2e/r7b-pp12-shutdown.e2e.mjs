@@ -1055,8 +1055,17 @@ try {
     return NaN;
   }
   const bytesSha = (b64) => createHash('sha256').update(Buffer.from(String(b64), 'base64')).digest('hex');
-  const bilder = (id) => { try { return JSON.parse(String(dbQ(BIZ_DB, 'SELECT images FROM repairs WHERE id = ?', [id])[0]?.images || '[]')); } catch { return []; } };
-  const bildSha = (url) => bytesSha(String(url || '').slice(String(url || '').indexOf(',') + 1));
+  // Seit MEDIA-REPAIR (58527d1f, 20.09.2026) liegt das Reparaturfoto im Medienkern (media_links → Hauptdatei);
+  // repairs.images bleibt leer. Geprüft wird die Hauptdatei des Medienspeichers, Byte für Byte über den Neustart.
+  const medienDateien = (id) => dbQ(BIZ_DB, `SELECT g.storage_key AS k FROM media_links l
+      JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id
+      JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id
+      JOIN media_blob_generations g ON g.tenant_id = b.tenant_id AND g.blob_id = b.blob_id AND g.generation_no = b.current_generation_no
+     WHERE l.entity_type = 'repair' AND l.entity_id = ? AND l.deleted_at IS NULL`, [id]).map((r) => String(r.k));
+  const dateiBytes = (k) => { try { return readFileSync(join(APP_DATA_DIR, 'media', k)); } catch { return null; } };
+  const dateiSha = (k) => { const b = dateiBytes(k); return b ? createHash('sha256').update(b).digest('hex') : 'FEHLT'; };
+  const fotoGespeichert = (id) => { const k = medienDateien(id); const b = k.length === 1 ? dateiBytes(k[0]) : null;
+    return { anzahl: k.length, sha: k.length === 1 ? dateiSha(k[0]) : 'FEHLT', bytes: b ? b.length : 0, jpeg: !!b && b[0] === 0xff && b[1] === 0xd8 }; };
   const aufnahme = (seed, w = 800, h = 533, q = 0.7) => primary.ev(`const c=document.createElement('canvas'); c.width=${w}; c.height=${h}; const g=c.getContext('2d');
     const gr=g.createLinearGradient(0,0,${w},${h}); gr.addColorStop(0,'#2b4a6f'); gr.addColorStop(1,'#d9b38c'); g.fillStyle=gr; g.fillRect(0,0,${w},${h});
     let s=${seed}; const r=()=>{ s=(s*1103515245+12345)&0x7fffffff; return s/0x7fffffff; };
@@ -1179,14 +1188,16 @@ try {
     t0 = performance.now();
     const r = await befehl('repairs.create', { customerId: KUNDE, issueDescription: name, photos: [{ stagingId: sid }] }, tok);
     const rid = String(r.j?.value?.repairId || '');
-    const fR = await fertig("SELECT COUNT(*) AS n FROM repairs WHERE id = ? AND instr(images, 'data:image/jpeg') > 0", [rid], t0);
-    const b = { label, name, rid, supplier: s.status, repair: r.status, supplierFertigS: +(fS / 1000).toFixed(1), repairFertigS: +(fR / 1000).toFixed(1), dbMB: Math.round(statSync(BIZ_DB).size / 1e6) };
+    const fR = await fertig("SELECT COUNT(*) AS n FROM media_links WHERE entity_type = 'repair' AND entity_id = ? AND deleted_at IS NULL", [rid], t0);
+    const foto = fotoGespeichert(rid);
+    const b = { label, name, rid, supplier: s.status, repair: r.status, supplierFertigS: +(fS / 1000).toFixed(1), repairFertigS: +(fR / 1000).toFixed(1), dbMB: Math.round(statSync(BIZ_DB).size / 1e6),
+      foto: foto.anzahl === 1 && foto.jpeg && foto.bytes > 0 && foto.bytes <= 100000 ? foto.sha : 'UNGUELTIG:' + JSON.stringify(foto) };
     MESS.stufen.push(b);
     return b;
   }
   function vorhanden(b) {
-    const img = bilder(b.rid);
-    return zahl('SELECT COUNT(*) AS n FROM suppliers WHERE name = ?', [b.name]) === 1 && img.length === 1 && bildSha(img[0]) === FOTO_SHA;
+    const foto = fotoGespeichert(b.rid);
+    return zahl('SELECT COUNT(*) AS n FROM suppliers WHERE name = ?', [b.name]) === 1 && foto.anzahl === 1 && !String(b.foto).startsWith('UNGUELTIG') && foto.sha === b.foto;
   }
   /**
    * Deterministisch: eine letzte kleine Buchung (ihre Änderung wartet auf das Hochladen), dann warten, bis der Abgleich
@@ -1237,8 +1248,8 @@ try {
   const klein = await buchen(tok, 'klein');
   const zuKlein = await schliessenBeobachtet('klein nach Buchung', 120000);
   SD.smallClosed = zuKlein.beendet;
-  ok(klein.supplier === 200 && klein.repair === 200 && Number.isFinite(klein.repairFertigS) && zuKlein.beendet,
-    `SCHLIESSEN ${zuKlein.dbMB} MB: bestätigte Buchung + Foto in der Datei, Fenster schließen → Prozess endet regulär (${zuKlein.sekunden} s)`);
+  ok(klein.supplier === 200 && klein.repair === 200 && Number.isFinite(klein.repairFertigS) && !String(klein.foto).startsWith('UNGUELTIG') && zuKlein.beendet,
+    `SCHLIESSEN ${zuKlein.dbMB} MB: bestätigte Buchung + Foto im Medienspeicher (JPEG ≤ 100 000 B), Fenster schließen → Prozess endet regulär (${zuKlein.sekunden} s; ${String(klein.foto).slice(0, 80)})`);
 
   // 2) 450 MB (gefüllt bei geschlossener Anwendung) — exakt die Abfolge, nach der der Primary vorher nicht endete
   fuellen(450_000_000);
@@ -1269,7 +1280,7 @@ try {
     && zahl('SELECT COUNT(*) AS n FROM documents WHERE file_name = ?', ['pp12-close-gross.png']) === 1
     && zahl("SELECT COUNT(*) AS n FROM documents WHERE file_name = ? AND COALESCE(ocr_text, '') <> ''", ['pp12-close-ocr.jpg']) === 1;
   await gehFrisch(primary, `/repairs/${gross.rid}`);
-  const sichtbar = await warteBis(primary, `[...document.images].some(i => i.complete && i.naturalWidth > 0 && /^data:image\\/jpeg/.test(i.src))`, 60000);
+  const sichtbar = await warteBis(primary, `[...document.querySelectorAll('img[alt="Item photo"]')].some(i => i.complete && i.naturalWidth > 0)`, 60000);
   SD.restartComplete = st2.oben && alle && sichtbar;
   ok(SD.restartComplete, `NEUSTART ${Math.round(statSync(BIZ_DB).size / 1e6)} MB nach regulärem Beenden: Buchungen, Fotos (Byte für Byte), Dokumente, Texterkennung da, das Foto wird angezeigt (${st2.sekunden} s; ${alle}/${sichtbar})`);
   const zuWieder = await schliessenBeobachtet('groß ohne Buchung', 600000);

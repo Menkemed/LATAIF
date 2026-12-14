@@ -1078,7 +1078,18 @@ try {
   }
   const passt = (x) => !!x && x.mime === 'image/jpeg' && x.jpeg && x.bytes > 0 && x.bytes <= 100000 && x.w > 0 && Math.max(x.w, x.h) <= 1600 && !x.exif;
   const kurz = (x) => `${x.bytes} B ${x.w}×${x.h}`;
-  const liste = (t, id, col = 'images') => { try { return JSON.parse(String(dbQ(BIZ_DB, `SELECT ${col} FROM ${t} WHERE id = ?`, [id])[0]?.[col] || '[]')); } catch { return []; } };
+  // Seit MEDIA-REPAIR (58527d1f) und MEDIA-INBOX (b8aba6ff), beide 20.09.2026, liegen Reparatur- und Posteingangsfotos im
+  // Medienkern (media_links → Hauptdatei); repairs.images / purchase_inbox.images bleiben leer. Geliefert werden die Fotos
+  // als data:-URL DERSELBEN Bytes der Hauptdatei, damit jede Prüfung (≤ 100 000 B, JPEG, ≤ 1600 px, Byte für Byte) bleibt.
+  const FOTO_ROLLE = { repairs: ['repair', 'gallery'], purchase_inbox: ['purchase_inbox', 'intake_photo'] };
+  const belegFotos = (t, id) => dbQ(BIZ_DB, `SELECT l.media_id AS mid, g.storage_key AS k FROM media_links l
+      JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id
+      JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id
+      JOIN media_blob_generations g ON g.tenant_id = b.tenant_id AND g.blob_id = b.blob_id AND g.generation_no = b.current_generation_no
+     WHERE l.entity_type = ? AND l.entity_id = ? AND l.media_role = ? AND l.deleted_at IS NULL ORDER BY l.sort_order, l.created_at`, [...FOTO_ROLLE[t], id])
+    .map((r) => { let b = Buffer.alloc(0); try { b = readFileSync(join(APP_DATA_DIR, 'media', String(r.k))); } catch { /* fehlt */ }
+      return { mid: String(r.mid), url: 'data:image/jpeg;base64,' + b.toString('base64') }; });
+  const liste = (t, id) => belegFotos(t, id).map((m) => m.url);
   const MEDIA_MAIN = `SELECT g.byte_size AS bytes, g.storage_key AS key, g.width AS w, g.height AS h FROM media_links l
       JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id
       JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id
@@ -1099,7 +1110,8 @@ try {
   const medienOk = (m) => m.main[0] > 0 && m.main[0] <= 100000 && m.main[3] === m.main[0] && Math.max(m.main[1], m.main[2]) <= 1600
     && m.thumb[0] > 0 && m.thumb[0] <= 20000 && m.thumb[3] === m.thumb[0] && m.legacy === '[]';
   const EIN_BILD = '[...document.images].some(i => i.complete && i.naturalWidth >= 200)';
-  const BELEGBILD = `[...document.images].some(i => i.complete && i.naturalWidth > 0 && /^data:image\\/jpeg/.test(i.src))`;
+  // Die Detailseite zeigt das Reparaturfoto aus dem Medienkern (keine data:-URL mehr).
+  const BELEGBILD = `[...document.querySelectorAll('[data-repair-photo-main] img')].some(i => i.complete && i.naturalWidth > 0)`;
   const aufnahme = (seed, w = 800, h = 533, q = 0.7) => primary.ev(`const c=document.createElement('canvas'); c.width=${w}; c.height=${h}; const g=c.getContext('2d');
     const gr=g.createLinearGradient(0,0,${w},${h}); gr.addColorStop(0,'#2b4a6f'); gr.addColorStop(1,'#d9b38c'); g.fillStyle=gr; g.fillRect(0,0,${w},${h});
     let s=${seed}; const r=()=>{ s=(s*1103515245+12345)&0x7fffffff; return s/0x7fffffff; };
@@ -1146,77 +1158,79 @@ try {
   ok(!!TOKEN && abg && stand && !!KUNDE && !!LIEF && PH.every((u) => jpegInfo(u).bytes > 100000 && Math.max(jpegInfo(u).w, jpegInfo(u).h) === 1600),
     `SETUP angemeldet, Abgleich des Primary an und sein Stand durabel (${MESS.abgleichsstandS} s), Handyfotos wie gesendet (${MESS.handyGesendet.join(' / ')}) — jedes über 100 000 B`);
   {
-    const mp = readFileSync(join(process.cwd(), 'src-tauri/src/sync/mobile_page.rs'), 'utf8').replace(/\r\n/g, '\n');
-    MT.phoneContract = mp.includes('photos[mode] = await resizePhoto(file, 1600, 0.85);')
-      && mp.includes('images: JSON.stringify(photos.repair ? [photos.repair] : []),')
-      && mp.includes('images: JSON.stringify([photos.purchase]),')
-      && mp.includes("{ table_name: 'repairs', record_id: repairId, action: 'insert', data: JSON.stringify(repairData) },")
-      && mp.includes("await pushChanges([{ table_name: 'purchase_inbox', record_id: inboxId, action: 'insert', data: JSON.stringify(inboxData) }]);")
-      && mp.includes("const res = await fetch('/api/sync/push', {");
-    ok(MT.phoneContract, 'HANDY die hier gesendeten Zeilen sind die der Handy-Seite (resizePhoto 1600/0,85; Kunde + Reparatur; Inbox; /api/sync/push)');
+    const lies = (f) => readFileSync(join(process.cwd(), 'src-tauri/src/sync', f), 'utf8').replace(/\r\n/g, '\n');
+    const cmd = lies('mobile_repair_commands.js'), ui = lies('mobile_repair_ui.js'), mp = lies('mobile_page.rs');
+    MT.phoneContract = cmd.includes("const r = await post('/api/staging/media', { mime: m[1], dataBase64: m[2] });")
+      && cmd.includes("const r = await post('/api/command', { op: entry.op, commandId: entry.commandId, payload: entry.payload });")
+      && cmd.includes("if (ids.length) body.photos = ids.map(function (id) { return { stagingId: id }; });")
+      && ui.includes("const r = await rpClient.mutate(key, 'customers.create', body);")
+      && !mp.includes("fetch('/api/sync/push'") && !cmd.includes('/api/sync/push') && !ui.includes('/api/sync/push');
+    ok(MT.phoneContract, 'HANDY die hier gesendeten Aufträge sind die der Handy-Seite (Foto in die Ablage /api/staging/media, dann customers.create / repairs.create über /api/command; kein /api/sync/push mehr)');
   }
   const handyPush = (changes) => api('/api/sync/push', { changes }, HANDY.token);
-  const jetzt = () => new Date().toISOString();
+  const ablegenH = async (url) => String((await api('/api/staging/media', { mime: 'image/jpeg', dataBase64: String(url).slice(String(url).indexOf(',') + 1) }, HANDY.token)).j?.stagingId || '');
 
-  // ══ HANDY — Reparatur (Kunde + Reparatur mit Foto) und Einkaufs-Inbox ═════════
-  const KH = crypto.randomUUID(), REP_H = crypto.randomUUID(), INBOX_H = crypto.randomUUID();
+  // ══ HANDY — Reparatur (Kunde + Reparatur mit Foto) und Einkaufs-Posteingang ═════════
+  // Wie die Handy-Seite seit MEDIA-REPAIR: erst die Bytes in die Ablage, dann der Auftrag mit ihrer Kennung.
+  // Der Posteingang kommt seit Mobile Purchase nicht mehr vom Telefon (mobile_page.rs: „Purchase Photo" entfernt);
+  // sein Auftrag purchase_inbox.create bleibt — er wird hier mit derselben Anmeldung gesendet.
+  let KH = '', REP_H = '', INBOX_H = '';
   {
-    const now = jetzt();
-    const customerData = { id: KH, branch_id: HANDY.branch, first_name: 'Handy', last_name: 'Kunde PP12', created_at: now, updated_at: now };
-    const repairData = {
-      id: REP_H, branch_id: HANDY.branch, repair_number: 'REP-MOB-' + Date.now(), voucher_code: crypto.randomUUID().replace(/-/g, '').substring(0, 8).toUpperCase(),
-      customer_id: KH, item_brand: 'Omega', item_model: 'Seamaster', issue_description: 'PP12 Handy-Reparatur', repair_type: 'internal', status: 'received',
-      received_at: now, images: JSON.stringify([PH[0]]), notes: null, created_at: now, updated_at: now, created_by: HANDY.user,
-    };
-    const inboxData = { id: INBOX_H, branch_id: HANDY.branch, images: JSON.stringify([PH[1]]), note: 'PP12 Handy-Inbox', status: 'pending', created_at: now, created_by: HANDY.user };
     const t0 = Date.now();
-    const p1 = await handyPush([
-      { table_name: 'customers', record_id: KH, action: 'insert', data: JSON.stringify(customerData) },
-      { table_name: 'repairs', record_id: REP_H, action: 'insert', data: JSON.stringify(repairData) },
-    ]);
-    const p2 = await handyPush([{ table_name: 'purchase_inbox', record_id: INBOX_H, action: 'insert', data: JSON.stringify(inboxData) }]);
-    const da = await bis(() => zahl('SELECT COUNT(*) AS n FROM repairs WHERE id = ?', [REP_H]) === 1 && zahl('SELECT COUNT(*) AS n FROM purchase_inbox WHERE id = ?', [INBOX_H]) === 1);
+    const kc = await befehl('customers.create', { firstName: 'Handy', lastName: 'Kunde PP12' }, HANDY.token);
+    KH = String(kc.j?.value?.customerId || '');
+    const s0 = await ablegenH(PH[0]);
+    const p1 = await befehl('repairs.create', { customerId: KH, itemBrand: 'Omega', itemModel: 'Seamaster', issueDescription: 'PP12 Handy-Reparatur', photos: [{ stagingId: s0 }] }, HANDY.token);
+    REP_H = String(p1.j?.value?.repairId || '');
+    const s1 = await ablegenH(PH[1]);
+    const p2 = await befehl('purchase_inbox.create', { note: 'PP12 Handy-Inbox', photos: [{ stagingId: s1 }] }, HANDY.token);
+    INBOX_H = String(dbQ(BIZ_DB, "SELECT id FROM purchase_inbox WHERE note = 'PP12 Handy-Inbox' ORDER BY created_at DESC LIMIT 1")[0]?.id || '');
+    const da = await bis(() => !!REP_H && !!INBOX_H && liste('repairs', REP_H).length === 1 && liste('purchase_inbox', INBOX_H).length === 1);
     MESS.abholenS = Math.round((Date.now() - t0) / 1000);
     const r = liste('repairs', REP_H).map(jpegInfo), i = liste('purchase_inbox', INBOX_H).map(jpegInfo);
     const roh = [jpegInfo(PH[0]), jpegInfo(PH[1])];
     MESS.handyReparatur = { gesendet: kurz(roh[0]), gespeichert: r.map(kurz) };
     MESS.handyInbox = { gesendet: kurz(roh[1]), gespeichert: i.map(kurz) };
-    MT.phoneRepair = p1.status === 200 && da && r.length === 1 && passt(r[0]) && r[0].sha !== roh[0].sha && zahl('SELECT COUNT(*) AS n FROM customers WHERE id = ?', [KH]) === 1;
+    MT.phoneRepair = kc.status === 200 && p1.status === 200 && da && r.length === 1 && passt(r[0]) && r[0].sha !== roh[0].sha && zahl('SELECT COUNT(*) AS n FROM customers WHERE id = ?', [KH]) === 1;
     MT.phoneInbox = p2.status === 200 && da && i.length === 1 && passt(i[0]) && i[0].sha !== roh[1].sha;
-    ok(MT.phoneRepair, `HANDY Reparatur übernommen (nach ${MESS.abholenS} s): Foto ${kurz(roh[0])} → ${r.map(kurz)} (≤ 100 000 B, ≤ 1600 px, JPEG, ohne Metadaten), Kunde da (${p1.status})`);
-    ok(MT.phoneInbox, `HANDY Inbox-Foto übernommen: ${kurz(roh[1])} → ${i.map(kurz)} (${p2.status})`);
+    ok(MT.phoneRepair, `HANDY Reparatur übernommen (nach ${MESS.abholenS} s): Foto ${kurz(roh[0])} → ${r.map(kurz)} (≤ 100 000 B, ≤ 1600 px, JPEG, ohne Metadaten), Kunde da (${kc.status}/${p1.status} ${p1.j?.error || ''})`);
+    ok(MT.phoneInbox, `HANDY Inbox-Foto übernommen: ${kurz(roh[1])} → ${i.map(kurz)} (${p2.status} ${p2.j?.error || ''})`);
   }
 
-  // ══ UMWEG — derselbe Eingang mit einem kaputten Foto und einem Verweis: Quarantäne; das Gültige daneben kommt an ══
+  // ══ UMWEG — der alte Zeilenweg ist für das Telefon zu (403), ein kaputtes Foto kommt nicht in die Ablage; das Gültige daneben kommt an ══
   {
-    const now = jetzt();
-    const R_BAD = crypto.randomUUID(), I_LINK = crypto.randomUUID(), R_OK = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const R_BAD = crypto.randomUUID(), I_LINK = crypto.randomUUID();
     const kaputt = 'data:image/jpeg;base64,' + Buffer.from('das ist kein JPEG — PP12 Umweg').toString('base64');
-    const rep = (id, imgs) => ({ id, branch_id: HANDY.branch, repair_number: 'REP-MOB-' + id.slice(0, 8), customer_id: KH, issue_description: 'PP12 Umweg ' + id.slice(0, 4), repair_type: 'internal', status: 'received', received_at: now, images: JSON.stringify(imgs), created_at: now, updated_at: now, created_by: HANDY.user });
-    const q0 = zahl("SELECT COUNT(*) AS n FROM sync_change_quarantine WHERE reason_code = 'SYNC_RECORD_IMAGE_REJECTED'");
+    const alt = (id, imgs) => ({ id, branch_id: HANDY.branch, repair_number: 'REP-MOB-' + id.slice(0, 8), customer_id: KH, issue_description: 'PP12 Umweg ' + id.slice(0, 4), repair_type: 'internal', status: 'received', received_at: now, images: JSON.stringify(imgs), created_at: now, updated_at: now });
     const p = await handyPush([
-      { table_name: 'repairs', record_id: R_BAD, action: 'insert', data: JSON.stringify(rep(R_BAD, [kaputt])) },
+      { table_name: 'repairs', record_id: R_BAD, action: 'insert', data: JSON.stringify(alt(R_BAD, [kaputt])) },
       { table_name: 'purchase_inbox', record_id: I_LINK, action: 'insert', data: JSON.stringify({ id: I_LINK, branch_id: HANDY.branch, images: JSON.stringify(['https://example.invalid/foto.jpg']), status: 'pending', created_at: now, created_by: HANDY.user }) },
-      { table_name: 'repairs', record_id: R_OK, action: 'insert', data: JSON.stringify(rep(R_OK, [PH[2]])) },
     ]);
-    const da = await bis(() => zahl('SELECT COUNT(*) AS n FROM repairs WHERE id = ?', [R_OK]) === 1);
-    const q1 = zahl("SELECT COUNT(*) AS n FROM sync_change_quarantine WHERE reason_code = 'SYNC_RECORD_IMAGE_REJECTED'");
+    const ablage = await api('/api/staging/media', { mime: 'image/jpeg', dataBase64: kaputt.slice(kaputt.indexOf(',') + 1) }, HANDY.token);
+    const sOk = await ablegenH(PH[2]);
+    const rOk = await befehl('repairs.create', { customerId: KH, issueDescription: 'PP12 Umweg gültig', photos: [{ stagingId: sOk }] }, HANDY.token);
+    const R_OK = String(rOk.j?.value?.repairId || '');
+    const da = await bis(() => !!R_OK && liste('repairs', R_OK).length === 1);
     const gut = liste('repairs', R_OK).map(jpegInfo);
-    MT.bypass = p.status === 200 && da && zahl('SELECT COUNT(*) AS n FROM repairs WHERE id = ?', [R_BAD]) === 0
-      && zahl('SELECT COUNT(*) AS n FROM purchase_inbox WHERE id = ?', [I_LINK]) === 0 && q1 - q0 === 2 && gut.length === 1 && passt(gut[0]);
-    ok(MT.bypass, `UMWEG kaputtes Foto und Verweis → nicht übernommen, 2 Quarantänefälle SYNC_RECORD_IMAGE_REJECTED (${q0} → ${q1}); die gültige Reparatur daneben ${gut.map(kurz)} (${p.status})`);
+    MT.bypass = p.status === 403 && ablage.status >= 400 && !ablage.j?.stagingId && da
+      && zahl('SELECT COUNT(*) AS n FROM repairs WHERE id = ?', [R_BAD]) === 0 && zahl('SELECT COUNT(*) AS n FROM purchase_inbox WHERE id = ?', [I_LINK]) === 0
+      && gut.length === 1 && passt(gut[0]);
+    ok(MT.bypass, `UMWEG alter Zeilenweg mit kaputtem Foto und Verweis → abgewiesen (${p.status} ${p.j?.error || p.j?.code || ''}), nichts übernommen; kaputtes Foto an der Ablage abgewiesen (${ablage.status} ${ablage.j?.code || ablage.j?.error || ''}); die gültige Reparatur daneben ${gut.map(kurz)} (${rOk.status})`);
   }
 
-  // ══ ERGÄNZEN — das gespeicherte Foto bleibt Byte für Byte, nur das neue wird gerechnet ═════
+  // ══ ERGÄNZEN — das gespeicherte Foto bleibt Byte für Byte (behalten über seine Medienkennung), nur das neue wird gerechnet ═════
   {
-    const gespeichert = liste('repairs', REP_H)[0];
-    const now = jetzt();
-    const p = await handyPush([{ table_name: 'repairs', record_id: REP_H, action: 'update', data: JSON.stringify({ id: REP_H, images: JSON.stringify([gespeichert, PH[3]]), updated_at: now }) }]);
+    const vorher = belegFotos('repairs', REP_H);
+    const gespeichert = vorher[0]?.url;
+    const rev = Number(dbQ(BIZ_DB, 'SELECT revision FROM repairs WHERE id = ?', [REP_H])[0]?.revision ?? 0);
+    const sNeu = await ablegenH(PH[3]);
+    const p = await befehl('repairs.update', { id: REP_H, expectedRevision: rev, photos: [{ keep: vorher[0]?.mid }, { stagingId: sNeu }] }, HANDY.token);
     const da = await bis(() => liste('repairs', REP_H).length === 2);
     const n = liste('repairs', REP_H);
     const neu = jpegInfo(n[1]);
-    MT.keep = p.status === 200 && da && n[0] === gespeichert && passt(neu) && neu.sha !== jpegInfo(PH[3]).sha;
-    ok(MT.keep, `ERGÄNZEN das gespeicherte Foto Byte für Byte (${n[0] === gespeichert}), das neue ${kurz(jpegInfo(PH[3]))} → ${kurz(neu)} (${p.status})`);
+    MT.keep = p.status === 200 && da && !!gespeichert && n[0] === gespeichert && passt(neu) && neu.sha !== jpegInfo(PH[3]).sha;
+    ok(MT.keep, `ERGÄNZEN das gespeicherte Foto Byte für Byte (${n[0] === gespeichert}), das neue ${kurz(jpegInfo(PH[3]))} → ${kurz(neu)} (${p.status} ${p.j?.error || ''})`);
   }
 
   // ══ ÜBERNAHME — Inbox → Einkauf „New Item" (wie PC2: Foto abgelegt, dann der Befehl) ═════

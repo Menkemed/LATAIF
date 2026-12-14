@@ -19,6 +19,7 @@
 // installierte Produktions-App wird nie beendet, nie benutzt; E:\LATAIF\Data und die Ports 3001/3443 bleiben tabu.
 // ════════════════════════════════════════════════════════════════════════════
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
+import { ohneZuschnitt } from './_e2e-crop.mjs';
 import { killStarted, killTestImage, spawnTracked, waitTestImageGone, foreignProcesses, pathOfPid, startedPids, waitPidGone } from './_e2e-process.mjs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -1101,10 +1102,22 @@ try {
     await c.send('DOM.setFileInputFiles', { files: [file], nodeId: nodeIds[nodeIds.length - 1] });
     return 'OK';
   }
-  const JPEGS = "[...document.querySelectorAll('img')].filter(i=>/^data:image\\/jpeg/.test(i.src)).length";
-  const BELEGBILDER = (n) => `[...document.images].filter(i => i.complete && i.naturalWidth > 0 && /^data:image\\/jpeg/.test(i.src)).length >= ${n}`;
+  // Seit MEDIA-REPAIR (58527d1f, 20.09.2026) zeigen Maske und Detailseite die Fotos aus dem Medienkern (keine data:-URLs mehr):
+  // gezählt werden die geladenen Vorschaubilder der Maske bzw. die Miniaturen der Detailseite.
+  const JPEGS = "[...document.querySelectorAll('img[alt=\"\"]')].filter(i => !i.closest('[data-crop-dialog]') && i.complete && i.naturalWidth > 0).length";
+  const BELEGBILDER = (n) => `[...document.querySelectorAll('[data-repair-photo-thumb] img')].filter(i => i.complete && i.naturalWidth > 0).length >= ${n}`;
   const EIN_BILD = '[...document.images].some(i => i.complete && i.naturalWidth >= 200)';
-  const bilder = (id) => { try { return JSON.parse(String(dbQ(BIZ_DB, 'SELECT images FROM repairs WHERE id = ?', [id])[0]?.images || '[]')); } catch { return []; } };
+  // Die Fotos eines Belegs im Medienkern (media_links → Hauptdatei), in ihrer Reihenfolge — als data:-URL derselben Bytes,
+  // damit jede Prüfung (≤ 100 000 B, JPEG, ≤ 1600 px, ohne EXIF, Byte für Byte) unverändert bleibt.
+  const medien = (typ, id, rolle) => dbQ(BIZ_DB, `SELECT l.media_id AS mid, g.storage_key AS k FROM media_links l
+      JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id
+      JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id
+      JOIN media_blob_generations g ON g.tenant_id = b.tenant_id AND g.blob_id = b.blob_id AND g.generation_no = b.current_generation_no
+     WHERE l.entity_type = ? AND l.entity_id = ? AND l.media_role = ? AND l.deleted_at IS NULL ORDER BY l.sort_order, l.created_at`, [typ, id, rolle])
+    .map((r) => { let b = Buffer.alloc(0); try { b = readFileSync(join(APP_DATA_DIR, 'media', String(r.k))); } catch { /* fehlt */ }
+      return { mid: String(r.mid), url: 'data:image/jpeg;base64,' + b.toString('base64') }; });
+  const bilder = (id) => medien('repair', id, 'gallery').map((m) => m.url);
+  const zeilenSchluessel = (trade) => String(dbQ(BIZ_DB, 'SELECT line_key FROM scrap_trade_lines WHERE scrap_trade_id = ? ORDER BY position', [trade])[0]?.line_key || '');
 
   const login = await api('/api/auth/login', { email: OWNER_EMAIL, password: OWNER_PW });
   const TOKEN = login.j?.token;
@@ -1171,6 +1184,7 @@ try {
     if (r[0] === 'OK') r.push(await clickText(primary, 'Edit'));
     r.push((await warteBis(primary, "document.querySelector('[data-repair-save]')", 15000)) ? 'OK' : 'KEINE-MASKE');
     r.push(await fotoWaehlen(primary, F4));
+    r.push(await ohneZuschnitt(primary, 1));
     r.push((await warteBis(primary, `${JPEGS} >= 3`, 20000)) ? 'OK' : 'KEIN-VORSCHAUBILD');
     if (alleOk(r) === 'OK') {
       await click(primary, '[data-repair-save]');
@@ -1188,9 +1202,10 @@ try {
   // ══════════════════════════════════════════════════════════════════════
   {
     const rev = Number(dbQ(BIZ_DB, 'SELECT revision FROM repairs WHERE id = ?', [REP])[0]?.revision ?? 0);
-    const vorher = bilder(REP).map(jpegInfo);
+    const vorherM = medien('repair', REP, 'gallery');
+    const vorher = vorherM.map((m) => jpegInfo(m.url));
     const s5 = await ablegen(n[4]);
-    const ru = await befehl('repairs.update', { id: REP, expectedRevision: rev, photos: [{ keep: 0 }, { stagingId: s5 }] }, TOKEN);
+    const ru = await befehl('repairs.update', { id: REP, expectedRevision: rev, photos: [{ keep: vorherM[0]?.mid }, { stagingId: s5 }] }, TOKEN);
     await spuelen(primary);
     const b3 = bilder(REP).map(jpegInfo);
     PP.replace = ru.status === 200 && b3.length === 2 && b3[0].sha === vorher[0]?.sha && passt(b3[1]) && !vorher.some((x) => x.sha === b3[1].sha);
@@ -1206,32 +1221,31 @@ try {
     const r = await befehl('suppliers.create', { name: 'PP12 Lieferant Ausweis', cprImageStagingId: s }, TOKEN);
     LIEF_NEU = String(r.j?.value?.supplierId || '');
     await spuelen(primary);
-    const x = jpegInfo(dbQ(BIZ_DB, 'SELECT cpr_image FROM suppliers WHERE id = ?', [LIEF_NEU])[0]?.cpr_image || '');
+    const x = jpegInfo(medien('supplier', LIEF_NEU, 'identity_document')[0]?.url || '');
     PP.supplier = r.status === 200 && passt(x) && x.sha === bytesSha(n[2]);
     ok(PP.supplier, `FERN Ausweisfoto eines neuen Lieferanten: gespeichert ≤ 100 000 B (${r.status} ${r.j?.error || ''}; ${kurz(x)})`);
   }
   let TRADE = '';
   {
-    const felder = (purchase, sale) => ({
+    const felder = (purchase, sale, lineKey = '') => ({
       sellerName: 'PP12 Verkaeufer', buyerName: 'PP12 Kaeufer', tradeDate: '2026-09-15',
-      lines: [{ weightGrams: 5, karat: '21K', purchasePrice: 100, salePrice: 120, ...(purchase.length ? { purchaseStagingIds: purchase } : {}), ...(sale.length ? { saleStagingIds: sale } : {}) }],
+      lines: [{ ...(lineKey ? { lineKey } : {}), weightGrams: 5, karat: '21K', purchasePrice: 100, salePrice: 120, purchasePhotos: purchase, salePhotos: sale }],
       paymentsOut: [{ method: 'cash', amount: 100 }], paymentsIn: [{ method: 'cash', amount: 120 }],
     });
-    const rc = await befehl('scrap_trades.create', felder([await ablegen(n[1])], []), TOKEN);
+    const rc = await befehl('scrap_trades.create', felder([{ stagingId: await ablegen(n[1]) }], []), TOKEN);
     await spuelen(primary);
     const tr = dbQ(BIZ_DB, "SELECT id, version FROM scrap_trades WHERE seller_name = 'PP12 Verkaeufer' ORDER BY created_at DESC LIMIT 1")[0] || {};
     TRADE = String(tr.id || '');
-    const zeile = () => dbQ(BIZ_DB, 'SELECT images_purchase, images_sale FROM scrap_trade_lines WHERE scrap_trade_id = ? ORDER BY position', [TRADE])[0] || {};
-    const vorher = JSON.parse(String(zeile().images_purchase || '[]'));
-    const v1 = vorher.map(jpegInfo);
-    // PC2 legt beim Ändern auch das schon gespeicherte Foto neu ab — genau dessen Bytes.
-    const sAlt = await ablegen(String(vorher[0] || '').split(',')[1] || '');
+    const LK = zeilenSchluessel(TRADE);
+    const vorherM = medien('scrap_trade_line', LK, 'purchase_photo');
+    const v1 = vorherM.map((m) => jpegInfo(m.url));
+    // PC2 behält das schon gespeicherte Foto (seit MEDIA-SCRAP über seine Medienkennung) und legt ein neues ab.
     const sNeu = await ablegen(n[4]);
-    const ru = await befehl('scrap_trades.update', { tradeId: TRADE, expectedVersion: Number(tr.version), ...felder([sAlt], [sNeu]) }, TOKEN);
+    const ru = await befehl('scrap_trades.update', { tradeId: TRADE, expectedVersion: Number(tr.version), ...felder([{ keep: vorherM[0]?.mid }], [{ stagingId: sNeu }], LK) }, TOKEN);
     await spuelen(primary);
-    const nach = zeile();
-    const p2 = JSON.parse(String(nach.images_purchase || '[]')).map(jpegInfo);
-    const s2 = JSON.parse(String(nach.images_sale || '[]')).map(jpegInfo);
+    const LK2 = zeilenSchluessel(TRADE);
+    const p2 = medien('scrap_trade_line', LK2, 'purchase_photo').map((m) => jpegInfo(m.url));
+    const s2 = medien('scrap_trade_line', LK2, 'sale_photo').map((m) => jpegInfo(m.url));
     PP.scrapKeep = rc.status === 200 && ru.status === 200 && v1.length === 1 && passt(v1[0]) && p2.length === 1 && p2[0].sha === v1[0].sha && s2.length === 1 && passt(s2[0]);
     ok(PP.scrapKeep, `FERN Altgold: angelegt ≤ 100 000 B; beim Ändern bleibt das neu abgelegte, schon gespeicherte Foto Byte für Byte, das neue ≤ 100 000 B (${rc.status}/${ru.status} ${ru.j?.error || ''}; ${v1.map(kurz)} → ${p2.map(kurz)} + ${s2.map(kurz)})`);
   }
@@ -1344,8 +1358,8 @@ try {
   {
     const stand = () => S([
       bilder(REP).map((u) => jpegInfo(u).sha),
-      dbQ(BIZ_DB, 'SELECT cpr_image FROM suppliers WHERE id = ?', [LIEF_NEU]).map((r) => jpegInfo(r.cpr_image).sha),
-      dbQ(BIZ_DB, 'SELECT images_purchase, images_sale FROM scrap_trade_lines WHERE scrap_trade_id = ?', [TRADE]),
+      medien('supplier', LIEF_NEU, 'identity_document').map((m) => jpegInfo(m.url).sha),
+      ['purchase_photo', 'sale_photo'].map((rolle) => medien('scrap_trade_line', zeilenSchluessel(TRADE), rolle).map((m) => jpegInfo(m.url).sha)),
       [dbQ(BIZ_DB, MEDIA_MAIN, [P_EINKAUF]), dbQ(BIZ_DB, MEDIA_THUMB, [P_EINKAUF])].map((rows) => rows.map((x) => [x.bytes, datei(x.key)])),
       [dbQ(BIZ_DB, MEDIA_MAIN, [P_MEDIA]), dbQ(BIZ_DB, MEDIA_THUMB, [P_MEDIA])].map((rows) => rows.map((x) => [x.bytes, datei(x.key)])),
     ]);
