@@ -11,6 +11,9 @@ const GRACE: u64 = 3600;
 
 fn tmp() -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("a14-gc-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
+    // PID + Zähler wiederholen sich über Läufe hinweg (Windows vergibt PIDs neu, alte Ordner bleiben liegen):
+    // ein Rest eines früheren Laufs würde sonst als Ausgangslage übernommen (z. B. „backup out_dir already exists“).
+    let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
