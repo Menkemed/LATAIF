@@ -286,8 +286,11 @@ try {
     ok(/Only the model assignment is saved/.test(vorschau), 'B2 die Vorschau sagt, dass nur die Zuordnung gespeichert wird');
     ok(new Set(modelle().map((m) => m.model_key)).size === 1, 'B3 ein Modell');
     ok(S(produkte()) === vorher, 'B4 keine Artikelzeile geändert (Preis, SKU, Bild, Status, Steuerart)');
-    ok(zahl("SELECT COUNT(*) AS n FROM sync_changelog WHERE table_name = 'products'") === changelogVorher && zahl("SELECT COUNT(*) AS n FROM sync_changelog WHERE table_name = 'product_models'") === 0,
-      'B5 kein Changelog-Eintrag (weder Artikel noch Zuordnung)');
+    // Seit v0.8.134 (Recovery §15.7, primary-mirror.ts) spiegelt der Primary product_models ins Server-Log: genau eine
+    // Zeile je zugeordnetem Artikel, kein Artikel-Eintrag.
+    const spiegel = dbQ("SELECT record_id FROM sync_changelog WHERE table_name = 'product_models' ORDER BY record_id").map((x) => x.record_id);
+    ok(zahl("SELECT COUNT(*) AS n FROM sync_changelog WHERE table_name = 'products'") === changelogVorher && S(spiegel) === S([p1, p2, p3].sort()),
+      `B5 kein Artikel-Changelog; Zuordnung nur als Recovery-Spiegel je Artikel (${S(spiegel)})`);
     ok(zahl("SELECT COUNT(*) AS n FROM audit_log WHERE entity_type = 'product_models' AND action_type = 'CREATE'") === 3, 'B6 Audit je Artikel');
   }
   const KEY = modelle()[0]?.model_key;

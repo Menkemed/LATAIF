@@ -670,31 +670,28 @@ try {
     r.push(await mausKlick(primary, '[data-invoice-save]'));
     if (!(await warteBis(primary, "!document.querySelector('[data-invoice-save]')", 45000))) r.push('NICHT-GESPEICHERT:' + (await maskenFehler(primary)));
     await spuelen(primary);
-    const verlust = dbQ(BIZ_DB, "SELECT id, ROUND(amount,3) AS a, ROUND(paid_amount,3) AS p, status, revision FROM expenses WHERE category = 'ConsignorLoss' AND related_entity_id = ? AND status != 'CANCELLED'", [K6])[0] || {};
-    ok(alleOk(r) === 'OK' && kon(K6).status === 'sold' && Number(verlust.a) === 100 && Number(verlust.p) === 0,
-      `D2 Primary: K6 für 900 (Boden 1.000) hinzugefügt, Verlust-Ausgabe 100 unbezahlt (${alleOk(r)} ${S(verlust)})`);
-    const pay = await sende(client, 'expenses.record_payment', { expenseId: verlust.id, expectedRevision: Number(verlust.revision ?? 0), amount: 100, method: 'cash' });
-    await spuelen(primary);
-    ok(pay.body?.ok === true && Number(zeile('expenses', verlust.id).paid_amount) === 100, `D2 der Verlust ist an den Einlieferer ausgezahlt (100) (${S(pay.body?.error || 'ok')})`);
+    // v0.8.125 Lösung A (Owner 04.12.2026): unter dem Boden verkauft ⇒ KEINE ConsignorLoss-Ausgabe mehr; der Auto-Einkauf trägt
+    // immer die volle vereinbarte Auszahlung (1.000), der Verlust ist negativer Rohertrag. Die alte Pflichtwahl
+    // (bezahlter Alt-Verlust → Guthaben/Rückforderung) gibt es nur noch für Alt-Fälle — geprüft in test/p4/mixed-invoice-correction.
+    const verluste = () => dbQ(BIZ_DB, "SELECT id FROM expenses WHERE category = 'ConsignorLoss' AND related_entity_id = ? AND status != 'CANCELLED'", [K6]);
+    const ek = einkaufVon(K6);
+    ok(alleOk(r) === 'OK' && kon(K6).status === 'sold' && verluste().length === 0 && Number(ek.total_amount) === 1000,
+      `D2 Primary: K6 für 900 (Boden 1.000) hinzugefügt — keine Verlust-Ausgabe, Einkauf trägt die volle Auszahlung 1.000 (${alleOk(r)} ${verluste().length} ${ek.total_amount})`);
+    const kredVor = zahl('SELECT COUNT(*) AS n FROM supplier_credits');
     await gehFrisch(primary, `/invoices/${INV}/edit`);
     const r2 = [];
     if (!(await warteBis(primary, "document.querySelectorAll('[data-mixed-con-kept=\"1\"]').length === 3", 45000))) r2.push('KEINE-KOMMISSIONSZEILEN');
     r2.push(await tippe(primary, `[data-mixed-con-price=${S(K6)}]`, '1000')); await sleep(400);
-    const frage = await warteBis(primary, `/100\\.000/.test(document.querySelector('[data-mixed-loss-overpay=${S(K6)}]')?.innerText || '')`, 5000);
-    ok(frage, 'D2 Primary: der bezahlte Verlust (100) übersteigt den neuen (0) — die Maske fragt: Guthaben oder Rückforderung');
-    await foto(primary, 'p4-d2-primary-verlust-pflichtwahl', `[data-mixed-loss-overpay=${S(K6)}]`);
+    ok(!(await primary.ev(`return !!document.querySelector('[data-mixed-loss-overpay=${S(K6)}]');`)), 'D2 Primary: Preis auf den Boden angehoben — keine Verlust-Pflichtwahl (kein Alt-Verlust)');
     r2.push(await tippe(primary, GRUND, 'Gondolo doch zum vereinbarten Preis'));
-    r2.push(await mausKlick(primary, '[data-invoice-save]')); await sleep(800);
-    const nein = await maskenFehler(primary);
-    ok(/loss was already paid — choose consignor credit or reclaim/.test(nein) && Number(zeile('expenses', verlust.id).amount) === 100, `D2 ohne Wahl: Nein in der Maske, nichts gebucht (${nein.slice(0, 140)})`);
-    r2.push(await mausKlick(primary, `[data-mixed-loss-overpay-choice="${K6}:credit"]`)); await sleep(200);
     r2.push(await mausKlick(primary, '[data-invoice-save]'));
     if (!(await warteBis(primary, "!document.querySelector('[data-invoice-save]')", 45000))) r2.push('NICHT-GESPEICHERT:' + (await maskenFehler(primary)));
     await spuelen(primary);
-    const kredit = dbQ(BIZ_DB, "SELECT ROUND(amount,3) AS a, status FROM supplier_credits WHERE source_purchase_id IS NULL AND source_return_id IS NULL ORDER BY created_at DESC LIMIT 1")[0] || {};
-    const zahlung = dbQ(BIZ_DB, 'SELECT ROUND(SUM(amount),3) AS a FROM expense_payments WHERE expense_id = ?', [verlust.id])[0]?.a;
-    ok(alleOk(r2) === 'OK' && zeile('expenses', verlust.id).status === 'CANCELLED' && Number(kredit.a) === 100 && kredit.status === 'OPEN' && Number(zahlung) === 100,
-      `D2 gespeichert: Verlust storniert, Auszahlung 100 bleibt, 100 als verrechenbares Lieferanten-Guthaben (${alleOk(r2)} ${S(kredit)})`);
+    const ek2 = einkaufVon(K6);
+    const zeileK6 = zeilenDB(INV).find((z) => z.product_id === kon(K6).product_id) || {};
+    ok(alleOk(r2) === 'OK' && verluste().length === 0 && Number(ek2.total_amount) === 1000 && Number(zeileK6.c) === 1000
+      && zahl('SELECT COUNT(*) AS n FROM supplier_credits') === kredVor,
+      `D2 gespeichert: Einkauf bleibt 1.000, Wareneinsatz 1.000, keine Verlust-Ausgabe, kein neues Lieferanten-Guthaben (${alleOk(r2)} ${ek2.total_amount} ${S(zeileK6)})`);
   }
 
   // ── E Hauptbuch: jede Buchung ausgeglichen, Lager = Lose, AP = offene Einkäufe, Lieferanten-Guthaben = offene ─────

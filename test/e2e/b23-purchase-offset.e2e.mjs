@@ -904,9 +904,16 @@ try {
       `L Rückgabe CANCELLED (REVERSED), Beträge bleiben, Rückzahlung 1050 mit Beleg vermerkt (${S(rk)})`);
     ok(r3(soll('INVENTORY') - inv0) === 1100 && r3(lose() - lager0) === 1100 && r3(los0 - soll('INVENTORY_LOSS')) === 50 && r3(bank0 - soll('BANK')) === 1050,
       `L Hauptbuch: Lager +1100 (= Lose), Verlust −50, Bank −1050 (${r3(soll('INVENTORY') - inv0)}/${r3(lose() - lager0)}/${r3(los0 - soll('INVENTORY_LOSS'))}/${r3(bank0 - soll('BANK'))})`);
+    // v0.8.124 (Owner): der echte Bankeingang der Erstattung bleibt stehen (keine Gegenbuchung auf BANK); die Rückzahlung ist eine
+    // EIGENE Buchung PURCHASE_RETURN_REPAYMENT (Soll A/P, Haben Bank) mit Beleg und Kennung refund_repaid_id.
     const bm = gegenMeta(retK.id, 'BANK');
-    ok(bm.length === 2 && bm.every((m) => m.purchaseReturnCancel === 'REVERSED' && m.money === 'repaid-to-supplier' && m.repaymentReference === 'TRX-20261111'),
-      `L Hauptbuch kennzeichnet die Bankzeilen als echte Rückzahlung mit Beleg (${S(bm[0] || {})})`);
+    const rid = String(dbQ(BIZ_DB, 'SELECT refund_repaid_id AS r FROM purchase_returns WHERE id = ?', [retK.id])[0]?.r || '');
+    const rz = dbQ(BIZ_DB, "SELECT account, direction, amount, metadata_json FROM ledger_entries WHERE source_module = 'PURCHASE_RETURN_REPAYMENT' AND source_id = ? AND reverses_entry_id IS NULL ORDER BY account", [rid])
+      .map((x) => ({ a: x.account, d: x.direction, b: Number(x.amount), m: JSON.parse(String(x.metadata_json || '{}')) }));
+    ok(bm.length === 0 && rid !== '' && rz.length === 2
+      && rz.some((x) => x.a === 'BANK' && x.d === 'CREDIT' && x.b === 1050) && rz.some((x) => x.a === 'ACCOUNTS_PAYABLE' && x.d === 'DEBIT' && x.b === 1050)
+      && rz.every((x) => x.m.side === 'repayment' && x.m.reference === 'TRX-20261111' && x.m.method === 'bank' && x.m.returnId === retK.id),
+      `L Hauptbuch: Bankeingang bleibt, Rückzahlung 1050 als eigene Buchung mit Beleg (${bm.length} Gegenzeilen; ${S(rz.map((x) => [x.a, x.d, x.b, x.m.reference]))})`);
     const pk = dbQ(BIZ_DB, 'SELECT status, total_amount, paid_amount, remaining_amount FROM purchases WHERE id = ?', [PUR_K])[0] || {};
     ok(pk.status === 'PAID' && Number(pk.total_amount) === 1000 && Number(pk.paid_amount) === 1000 && Number(pk.remaining_amount) === 0,
       `L Einkauf wie vor der Rückgabe: 1000 bezahlt (${S(pk)})`);

@@ -307,8 +307,9 @@ try {
   const sidA = await stage(makePng(24, 210, 40, 40));
   ok(sidA.length === 64, `A the client can shelve bytes and gets a content hash (${sidA.slice(0, 12)}…)`);
   const created = await sendJson('products.create', {
-    categoryId: catId, brand: 'Cinq', name: 'C5M With Image', condition: 'Pre-Owned',
-    purchasePrice: 50, stagingIds: [sidA],
+    // Pflichtfelder der Kategorie (Feldvertrag): eine Uhr braucht Zifferblatt und Material — sonst PRODUCT_FIELDS_REQUIRED.
+    categoryId: 'cat-watch', brand: 'Cinq', name: 'C5M With Image', condition: 'Pre-Owned',
+    attributes: { dial: 'Black', material: 'Steel' }, purchasePrice: 50, stagingIds: [sidA],
   });
   ok(created.ok === true, `A …and creates a product with it (${S(created.error || 'ok')})`);
   const productId = String(created.value?.productId || '');

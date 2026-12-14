@@ -302,7 +302,9 @@ function seed() {
     insert(db, 'customers', { id: 'eps-kunde', branch_id, first_name: 'Eva', last_name: 'Repair', phone: '+973 3300 0471', created_at: now, updated_at: now });
     insert(db, 'repairs', { id: REP, branch_id, repair_number: 'REP-2026-000971', customer_id: 'eps-kunde', product_id: 'eps-prod', lot_id: 'eps-lot', status: 'in_progress',
       repair_scope: 'OWN', repair_type: 'hybrid', workshop_supplier_id: SUP, issue_description: 'Service + polish', received_at: '2026-11-05T09:00:00.000Z',
-      created_at: now, updated_at: now });
+      // E1 (Owner 11.12.): nur eine VOR dem Stichtag angelegte eigene Reparatur bucht in der alten Form (Inventory, Eigenleistung
+      // aktiviert) — genau die prüft diese Suite; angelegt am Annahmetag 05.11.
+      created_at: '2026-11-05T09:00:00.000Z', updated_at: now });
     ausgabe(EXP_R, NUM_R, 'Inventory', 150, '2026-11-05', { related_module: 'repair', related_entity_id: REP, description: 'Workshop' });
     insert(db, 'repair_lines', { id: 'eps-rl', branch_id, repair_id: REP, position: 1, supplier_id: SUP, work_type: 'service', description: 'Service',
       cost_amount: 150, expense_id: EXP_R, status: 'OPEN', created_at: now, updated_at: now });

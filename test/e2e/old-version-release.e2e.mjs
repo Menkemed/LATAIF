@@ -156,10 +156,10 @@ function fachTabellen() {
   const db = new DatabaseSync(BIZ_DB, { readOnly: true });
   try {
     const out = {};
-    for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
+    for (const { name, sql } of db.prepare(`SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
         AND name NOT IN ('media_objects','media_variants','media_blobs','media_blob_generations') ORDER BY name`).all()) {
       if (FLUECHTIG.has(name)) continue;
-      const h = createHash('sha256'); for (const r of db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).iterate()) h.update(JSON.stringify(Object.values(r), (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString('hex') : typeof v === 'bigint' ? String(v) : v)));
+      const h = createHash('sha256'); for (const r of db.prepare(`SELECT * FROM "${name}" ORDER BY ${/WITHOUT\s+ROWID/i.test(sql || '') ? 1 : 'rowid'}`).iterate()) h.update(JSON.stringify(Object.values(r), (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString('hex') : typeof v === 'bigint' ? String(v) : v)));
       out[name] = h.digest('hex').slice(0, 16);
     }
     return out;

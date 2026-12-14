@@ -65,8 +65,9 @@ function treeHash(root) {
       const key = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(p, key);
       // A running app keeps `-wal`/`-shm` locked; they are transient by definition, so they are not
-      // part of "the data" for comparison purposes.
-      else if (e.isFile() && !/-wal$|-shm$/.test(e.name)) {
+      // part of "the data" for comparison purposes. P1 (01.12.): LATAIF-AKTIV.lock ist der exklusive Griff der laufenden
+      // App, ohne Inhalt; der Umzug kopiert ihn bewusst nie mit (data_root_move.rs, excluded).
+      else if (e.isFile() && !/-wal$|-shm$/.test(e.name) && e.name !== 'LATAIF-AKTIV.lock') {
         try { out[key] = sha(p); } catch { /* momentarily locked — not a data file we compare */ }
       }
     }

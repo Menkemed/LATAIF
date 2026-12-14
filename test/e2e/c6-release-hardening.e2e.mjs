@@ -307,10 +307,20 @@ try {
   // ── §3/§4 — PC2 startet ohne Datenbank und ohne alten Abgleich ──────────
   client = await attach(CLIENT_CDP, CLIENT_APP, clientEnv());
   await waitInvoke(client);
-  await client.ev(`localStorage.setItem('lataif_runtime_mode','client'); localStorage.setItem('lataif_client_server_url', ${S(BASE)}); return 1;`);
+  // Ein frisches PC2-Profil startet am Erststart-Tor (seit FIRST-RUN-GATE): dort „Connect to the main PC“ — derselbe Weg wie am
+  // echten PC2 (item-costs, inventory-movements-pc2). Die Modusschlüssel setzt die App selbst.
+  await client.ev('localStorage.clear(); return 1;');
   await client.ev('location.reload(); return 1;');
-  await sleep(3000);
+  await sleep(3500);
   client.close();
+  client = await attachOnly(CLIENT_CDP);
+  await waitFor(client, '[data-first-run-gate]', 90000);
+  await click(client, '[data-first-run-connect]');
+  await waitFor(client, '[data-first-run-server]', 20000);
+  await setVal(client, '[data-first-run-server]', `127.0.0.1:${PORT}`);
+  await click(client, '[data-first-run-connect-go]');
+  await sleep(3500);
+  try { client.close(); } catch { /* neu geladen */ }
   client = await attachOnly(CLIENT_CDP);
   await waitFor(client, 'input[type="password"], [data-client-mode]', 60000);
   if (await exists(client, 'input[type="password"]')) {

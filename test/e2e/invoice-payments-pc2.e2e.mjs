@@ -301,13 +301,20 @@ try {
 
   // ── 3 Berichtigung am PC2: die Liste zeigt sofort den neuen Stand ────────
   {
-    const r = await client.ev(`const m=[...document.querySelectorAll('[role="dialog"], .fixed')].find((d)=>/Payments —/.test(d.textContent||'')); if(!m) return 'KEIN-DIALOG';
-      const s=[...m.querySelectorAll('select')][1]; if(!s) return 'KEINE-AUSWAHL';
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'benefit'); s.dispatchEvent(new Event('change',{bubbles:true})); return 'OK';`);
+    // v0.8.123 (Owner): die Zahlungsart wird nicht mehr per Auswahl in der Zeile geändert, sondern mit „Change method"
+    // (Grund Pflicht, Berichtigung am Originaltag, payments.change_method über den Primary).
+    const klick = (sel) => client.ev(`const e=document.querySelector(${S(sel)}); if(!e) return 'NO:'+${S(sel)}; if(e.disabled) return 'DISABLED'; e.click(); return 'OK';`);
+    const schritte = [await klick('[data-change-method="ip-pay-2"]')];
+    schritte.push((await warteBis(client, "document.querySelector('[data-change-method-form=\"ip-pay-2\"]')", 10000)) ? 'OK' : 'KEIN-FORMULAR');
+    schritte.push(await setVal(client, '[data-change-method-form="ip-pay-2"] [data-change-method-select]', 'benefit'));
+    schritte.push(await setVal(client, '[data-change-method-form="ip-pay-2"] [data-change-method-reason]', 'E2E: wrong method entered'));
+    await sleep(300);
+    schritte.push(await klick('[data-change-method-form="ip-pay-2"] [data-change-method-save]'));
+    const r = schritte.every((x) => x === 'OK') ? 'OK' : schritte.join(',');
     await spuelen(primary).catch(() => null);
     ok(r === 'OK' && await warteAuf(() => dbQ(BIZ_DB, "SELECT method FROM payments WHERE id = 'ip-pay-2'")[0]?.method === 'benefit'),
       `PC2 berichtigt die Zahlungsart über den Primary (${r})`);
-    const ok2 = await warteBis(client, `(() => { const m=[...document.querySelectorAll('[role="dialog"], .fixed')].find((d)=>/Payments —/.test(d.textContent||'')); const s=m && [...m.querySelectorAll('select')][1]; return s && s.value === 'benefit'; })()`, 20000);
+    const ok2 = await warteBis(client, `(() => { const z=document.querySelector('[data-manage-payment-method="ip-pay-2"]'); return !!z && /Benefit/.test(z.textContent||''); })()`, 20000);
     await client.ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return 1;");
     await sleep(500);
     const nachher = JSON.parse(await client.ev(LISTE));

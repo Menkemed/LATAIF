@@ -53,7 +53,9 @@ const num = (file, sql, p = []) => Number(Object.values(dbQ(file, sql, p)[0] ?? 
 const tabellen = (file) => dbQ(file, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((r) => r.name);
 /** Inhalts-Fingerabdruck einer Tabelle: alle Zeilen, alle Spalten, sortiert nach rowid (stabil). */
 function fp(file, t) {
-  const rows = dbQ(file, `SELECT * FROM "${t}" ORDER BY rowid`);
+  // WITHOUT-ROWID-Tabellen (z. B. product_models) haben keine rowid: dort nach der ersten Spalte (Primärschlüssel).
+  const ohneRowid = /WITHOUT\s+ROWID/i.test(String(dbQ(file, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [t])[0]?.sql || ''));
+  const rows = dbQ(file, `SELECT * FROM "${t}" ORDER BY ${ohneRowid ? 1 : 'rowid'}`);
   const h = createHash('sha256');
   for (const r of rows) h.update(S(r, (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString('base64') : (typeof v === 'bigint' ? String(v) : v))) + '\n');
   return `${rows.length}:${h.digest('hex').slice(0, 16)}`;

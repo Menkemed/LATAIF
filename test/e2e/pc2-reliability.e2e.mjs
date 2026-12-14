@@ -79,7 +79,8 @@ const S = (v) => JSON.stringify(v);
 const T0 = Date.now();
 const HEUTE = new Date().toISOString().slice(0, 10);
 // Korrekturen vor dem Eröffnungsstichtag sperrt P1b — die Rechnungen dieses Laufs liegen danach (Stichtag aus dem Code).
-const STICHTAG = /OPENING_CUTOFF_DATE = '(\d{4}-\d{2}-\d{2})'/.exec(readFileSync(join(process.cwd(), 'src/core/parties/opening-balances.ts'), 'utf8'))[1];
+// Seit e31afd70 (18.11.) gilt der Stichtag je Datenbank; ohne Eintrag (frisches Testprofil) die Vorgabe DEFAULT_ACCOUNTING_OPENING_DATE.
+const STICHTAG = /DEFAULT_ACCOUNTING_OPENING_DATE = '(\d{4}-\d{2}-\d{2})'/.exec(readFileSync(join(process.cwd(), 'src/core/accounting/opening-date.ts'), 'utf8'))[1];
 const RECHNUNGSTAG = new Date(Date.parse(STICHTAG + 'T00:00:00.000Z') + 5 * 86400000).toISOString().slice(0, 10);
 
 const aufraeumen = () => { killStarted(); killTestImage('lataif.exe'); killTestImage('lataif-e2e-client.exe'); };

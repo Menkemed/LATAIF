@@ -20,7 +20,7 @@ import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_CATEGORIES } from '../../src/core/models/default-categories.ts';
 import {
-  visibleAttributes, requiredAttributeKeys, stripStaleAttributes, isBrandRequired,
+  visibleAttributes, editableAttributes, requiredAttributeKeys, stripStaleAttributes, isBrandRequired,
 } from '../../src/core/products/field-contract.ts';
 
 const REPO = process.cwd();
@@ -191,7 +191,8 @@ const setAttr = (c, key, value, type) => c.ev(`
   }
   const b=[...wrap.querySelectorAll('button')].find(x=>x.textContent.trim()===${S(String(value))}); if(!b) return 'NOOPT'; b.click(); return 'OK';`);
 /** Which attribute fields does the create dialog currently RENDER? (SSOT keys only.) */
-const renderedAttrKeys = (c, keys) => c.ev(`return ${S(keys)}.filter(k => !!document.querySelector('#new-field-attr_' + k));`);
+// STONES (v0.8.68): die Steinliste ist EIN eigener Abschnitt ([data-stones-editor]), kein Einzelfeld.
+const renderedAttrKeys = (c, keys) => c.ev(`return ${S(keys)}.filter(k => !!document.querySelector(k === 'stones' ? '[data-stones-editor]' : '#new-field-attr_' + k));`);
 /** The real submit button of the WatchList create dialog ("Add to Collection" / "Retry images"). */
 const submitCreate = (c) => c.ev(`const b=[...document.querySelectorAll('button')].find(x=>/add to collection|retry images/i.test(x.textContent)); if(!b) return 'NO'; if(b.disabled) return 'BUSY'; b.click(); return 'OK';`);
 const createErrors = (c) => c.ev(`return [...document.querySelectorAll('[id^="new-field-"]')].filter(e=>/rgb\\(220, 38, 38\\)|#DC2626/i.test(e.getAttribute('style')||'')).map(e=>e.id);`);
@@ -242,8 +243,9 @@ async function main() {
     ok((await pickCategory(app, cat.name)) === 'OK', `${cat.id}: category selectable in the create dialog`);
     await sleep(500);
     const allKeys = cat.attributes.map((a) => a.key);
-    // with no values yet, the contract's visible set is what must be rendered
-    let expected = visibleAttributes(cat, {}).map((a) => a.key);
+    // with no values yet, the contract's EDITABLE set is what must be rendered (= visible set; bei Schmuck mit Steinliste
+    // ist Diamond Weight die Summe der Diamant-Zeilen und kein Eingabefeld — editableAttributes, dieselbe Funktion wie die Maske)
+    let expected = editableAttributes(cat, {}).map((a) => a.key);
     let rendered = await renderedAttrKeys(app, allKeys);
     const missing = expected.filter((k) => !rendered.includes(k));
     const extra = rendered.filter((k) => !expected.includes(k));

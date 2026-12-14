@@ -227,7 +227,14 @@ async function fotoWaehlen(c, file) {
   const { nodeIds } = await c.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'input[type="file"][accept="image/*"][multiple]' });
   if (!nodeIds || nodeIds.length === 0) return 'KEIN-FELD';
   await c.send('DOM.setFileInputFiles', { files: [file], nodeId: nodeIds[nodeIds.length - 1] });
-  return 'OK';
+  // v0.8.129 (Owner): jedes neue Reparaturfoto geht durch den Zuschnitt-Dialog — hier „Without cropping" (Original).
+  const ende = Date.now() + 15000;
+  while (Date.now() < ende && !(await c.ev("return !!document.querySelector('[data-crop-dialog]');"))) await sleep(250);
+  if (!(await c.ev("return !!document.querySelector('[data-crop-dialog]');"))) return 'KEIN-ZUSCHNITT-DIALOG';
+  await c.ev("document.querySelector('[data-crop-original]').click(); return 1;");
+  const weg = Date.now() + 15000;
+  while (Date.now() < weg && (await c.ev("return !!document.querySelector('[data-crop-dialog]');"))) await sleep(250);
+  return (await c.ev("return !document.querySelector('[data-crop-dialog]');")) ? 'OK' : 'ZUSCHNITT-OFFEN';
 }
 const SHELL = 'a[href="/settings"]';
 const JPEGS = "[...document.querySelectorAll('img')].filter(i=>/^data:image\\/jpeg/.test(i.src)).length";
@@ -486,16 +493,17 @@ async function umschaltMaske(c, productId, issue) {
   const schlecht = r.filter((x) => x !== 'OK');
   return schlecht.length ? 'FELD:' + schlecht.join(',') : 'OK';
 }
-/** R5C FINAL — an einer bestehenden Reparatur nur den Zahlweg des Kunden wechseln und speichern. */
-async function zahlweg(c, weg) {
-  if (!(await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Edit')", 30000))) return 'KEIN-EDIT';
-  if (await clickText(c, 'Edit') !== 'OK') return 'KEIN-EDIT';
-  if (!(await warteBis(c, "document.querySelector('[data-repair-save]')", 15000))) return 'KEINE-MASKE';
-  const g = await inGruppe(c, 'CUSTOMER PAID WITH', weg);
-  if (g !== 'OK') return g;
+/** v0.8.123 (Owner) — der Weg einer GEBUCHTEN Kundenzahlung ändert sich nur über „Change method" (Grund Pflicht,
+ *  Originaltag); in der „Edit"-Maske ist er gesperrt. Die Kartenart bleibt, wie das Formular sie ZEIGT. 'OK' oder der Grund. */
+async function wegAendern(c, weg) {
+  if (!(await warteBis(c, "document.querySelector('[data-change-method]')", 30000))) return 'KEIN-CHANGE-METHOD';
+  await click(c, '[data-change-method]');
+  if (!(await warteBis(c, "document.querySelector('[data-change-method-form]')", 15000))) return 'KEIN-FORMULAR';
+  if (await setVal(c, '[data-change-method-form] [data-change-method-select]', weg) !== 'OK') return 'KEINE-AUSWAHL';
+  if (await setVal(c, '[data-change-method-form] [data-change-method-reason]', 'E2E: falscher Zahlweg') !== 'OK') return 'KEIN-GRUND';
   await sleep(300);
-  await click(c, '[data-repair-save]');
-  return (await warteBis(c, "!document.querySelector('[data-repair-save]')", 45000)) ? 'OK' : 'NICHT-GESPEICHERT:' + (await fehlerAnzeige(c));
+  await click(c, '[data-change-method-form] [data-change-method-save]');
+  return (await warteBis(c, "!document.querySelector('[data-change-method-form]')", 45000)) ? 'OK' : 'NICHT-GESPEICHERT:' + (await fehlerAnzeige(c));
 }
 /** Das Rechnungskürzel der Liste — seit v0.8.94 mit dem Fenster „Create Invoice" (Steuerart, Vorgabe der
  *  Reparatur): Kürzel, dann bestätigen. 'OK' oder der Grund. */
@@ -828,8 +836,10 @@ try {
 
     // R5C FINAL — ausgeblendetes Feld beim Ändern: Karte (Amex) → Bar → Karte. Die Kartenart geht nur
     // durch die sichtbare Handlung (Bar), und die alte kommt beim Zurückwechseln nicht wieder.
+    // v0.8.123: die Kundenzahlung ist gebucht → in der „Edit"-Maske gesperrt, der Weg geht über „Change method".
     for (const [c, wer] of [[client, 'PC2'], [primary, 'Primary']]) {
-      const g = await zahlweg(c, 'Cash');
+      ok(await c.ev("return !!document.querySelector('[data-repair-paid-from-locked]') || !document.querySelector('[data-repair-save]');"), `HIDDEN-EDIT (${wer}) gebuchte Zahlung: Weg nicht in der Maske änderbar`);
+      const g = await wegAendern(c, 'cash');
       ok(g === 'OK', `HIDDEN-EDIT (${wer}) Karte → Bar gespeichert (${g})`);
     }
     await warteAuf(() => dbQ(BIZ_DB, 'SELECT customer_paid_from FROM repairs WHERE id = ?', [pKunde?.id])[0]?.customer_paid_from === 'cash');
@@ -837,15 +847,16 @@ try {
     ok(b1.customer_paid_from === 'cash' && b1.customer_card_brand === null && b1.customer_payment_method === 'cash',
       `HIDDEN-EDIT Bar: keine Kartenart mehr, die Zahlung ist bar umgebucht (${S(b1)})`);
     for (const [c, wer] of [[client, 'PC2'], [primary, 'Primary']]) {
-      const g = await zahlweg(c, 'Card');
+      const g = await wegAendern(c, 'card');
       ok(g === 'OK', `HIDDEN-EDIT (${wer}) Bar → Karte gespeichert (${g})`);
     }
     await warteAuf(() => dbQ(BIZ_DB, 'SELECT customer_paid_from FROM repairs WHERE id = ?', [pKunde?.id])[0]?.customer_paid_from === 'card');
     const b2 = dbQ(BIZ_DB, 'SELECT customer_paid_from, customer_card_brand FROM repairs WHERE id = ?', [pc2Kunde?.id])[0] || {};
     ok(b2.customer_paid_from === 'card' && b2.customer_card_brand === 'normal',
       `HIDDEN-EDIT zurueck auf Karte: es gilt die angezeigte Kartenart (Normal), nicht die alte (Amex) (${S(b2)})`);
-    const letzte = (await buchungen(client)).filter((x) => x.op === 'repairs.update').pop()?.payload || {};
-    ok(letzte.customerPaidFrom === 'card' && letzte.customerCardBrand === 'normal', `HIDDEN-EDIT …und genau das reist mit (${S(letzte)})`);
+    const letzte = (await buchungen(client)).filter((x) => x.op === 'payments.change_method').pop()?.payload || {};
+    ok(letzte.kind === 'repair' && letzte.newMethod === 'card' && letzte.cardBrand === 'normal' && String(letzte.reason || '').length > 0,
+      `HIDDEN-EDIT …und genau das reist mit (payments.change_method) (${S(letzte)})`);
     const zc = dbQ(BIZ_DB, 'SELECT * FROM repairs WHERE id = ?', [pc2Kunde?.id])[0] || {};
     const zq = dbQ(BIZ_DB, 'SELECT * FROM repairs WHERE id = ?', [pKunde?.id])[0] || {};
     ok(repNorm(zq) === repNorm(zc), `HIDDEN-EDIT Primary-Maske == PC2 (Zeile)${repNorm(zq) !== repNorm(zc) ? ` (${repNorm(zq)} / ${repNorm(zc)})` : ''}`);
