@@ -184,7 +184,8 @@ function seed() {
   try {
     const branch_id = (db.prepare('SELECT id FROM branches LIMIT 1').get() || {}).id || 'branch-main';
     const now = new Date().toISOString();
-    const tag = (d) => new Date(Date.parse('2026-09-20T10:00:00.000Z') + d * 86400000).toISOString();
+    // Nach dem Buchungsstichtag (Standard 2026-10-15, seit v0.8.109): davor wird nichts mehr nachträglich berichtigt.
+    const tag = (d) => new Date(Date.parse('2026-11-20T10:00:00.000Z') + d * 86400000).toISOString();
     if (!db.prepare("SELECT id FROM categories WHERE id = 'cat-watch'").get()) {
       insert(db, 'categories', { id: 'cat-watch', branch_id, name: 'Watch', icon: 'Watch', color: '#000', attributes: '[]', scope_options: '[]', condition_options: '[]', active: 1, sort_order: 0, created_at: now, updated_at: now });
     }
@@ -208,6 +209,17 @@ function seed() {
     insert(db, 'payments', { id: 'ip-pay-1', branch_id, invoice_id: INV, amount: 300, method: 'cash', received_at: tag(1), notes: 'Anzahlung bar', created_at: tag(1) });
     insert(db, 'payments', { id: 'ip-pay-2', branch_id, invoice_id: INV, amount: 200, method: 'card', received_at: tag(3), created_at: tag(3) });
     insert(db, 'payments', { id: 'ip-pay-x', branch_id, invoice_id: ANDERE, amount: 1500, method: 'bank_transfer', received_at: tag(2), created_at: tag(2) });
+    // Die Buchung jeder Zahlung, wie `postInvoicePayment` sie schreibt (Soll Zahlungskonto / Haben Forderung). Ohne sie lehnt
+    // „Change method" (v0.8.123) zu Recht ab: „This payment has no live accounting entry" — dieselbe Saat wie invoice-list-order-pc2.
+    const konto = { cash: 'CASH', card: 'CARD_CLEARING', bank_transfer: 'BANK' };
+    for (const [payId, rechnungId, betrag, art, am] of [['ip-pay-1', INV, 300, 'cash', tag(1)], ['ip-pay-2', INV, 200, 'card', tag(3)], ['ip-pay-x', ANDERE, 1500, 'bank_transfer', tag(2)]]) {
+      for (const [k, richtung] of [[konto[art], 'DEBIT'], ['ACCOUNTS_RECEIVABLE', 'CREDIT']]) {
+        const nr = Number(db.prepare('SELECT COALESCE(MAX(entry_no), 0) AS n FROM ledger_entries').get().n) + 1;
+        insert(db, 'ledger_entries', { id: `${payId}-${richtung}`, branch_id, entry_no: nr, transaction_id: payId + '-tx', occurred_at: am, recorded_at: am,
+          account: k, direction: richtung, amount: betrag, currency: 'BHD', counterparty_type: 'CUSTOMER', counterparty_id: 'ip-kunde',
+          source_module: 'PAYMENT', source_id: payId, metadata_json: JSON.stringify({ invoiceId: rechnungId, method: art }), created_by: 'e2e-seed', created_at: am });
+      }
+    }
   } finally { try { db.close(); } catch { /* zu */ } }
 }
 
@@ -312,8 +324,9 @@ try {
     schritte.push(await klick('[data-change-method-form="ip-pay-2"] [data-change-method-save]'));
     const r = schritte.every((x) => x === 'OK') ? 'OK' : schritte.join(',');
     await spuelen(primary).catch(() => null);
-    ok(r === 'OK' && await warteAuf(() => dbQ(BIZ_DB, "SELECT method FROM payments WHERE id = 'ip-pay-2'")[0]?.method === 'benefit'),
-      `PC2 berichtigt die Zahlungsart über den Primary (${r})`);
+    const umgestellt = r === 'OK' && await warteAuf(() => dbQ(BIZ_DB, "SELECT method FROM payments WHERE id = 'ip-pay-2'")[0]?.method === 'benefit');
+    const formText = umgestellt ? '' : String(await client.ev(`return (document.querySelector('[data-change-method-form="ip-pay-2"]')?.innerText || 'Formular zu').replace(/\\s+/g, ' ').slice(0, 300);`));
+    ok(umgestellt, `PC2 berichtigt die Zahlungsart über den Primary (${r}${formText ? ' — ' + formText : ''})`);
     const ok2 = await warteBis(client, `(() => { const z=document.querySelector('[data-manage-payment-method="ip-pay-2"]'); return !!z && /Benefit/.test(z.textContent||''); })()`, 20000);
     await client.ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return 1;");
     await sleep(500);
