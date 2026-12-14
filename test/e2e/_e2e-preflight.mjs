@@ -108,7 +108,9 @@ export function assertIsolatedLocator(appDataDir) {
   try { dataRoot = String(JSON.parse(readFileSync(locator, 'utf8')).dataRoot ?? ''); } catch {
     throw new E2eIdentityError(`the data locator in ${appDataDir} is unreadable — isolation cannot be proven`);
   }
-  const norm = (p) => resolvePath(String(p)).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  // Rust schreibt den Datenort kanonisch mit Langpfad-Präfix (\\?\C:\…) — derselbe Ort wie C:\…; nur dieser Präfix vor einem
+  // Laufwerksbuchstaben wird entfernt (UNC-Formen bleiben fremd).
+  const norm = (p) => resolvePath(String(p).replace(/^\\\\\?\\(?=[A-Za-z]:)/, '')).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
   const innen = (p, basis) => { const a = norm(p), b = norm(basis); return a === b || a.startsWith(b + '\\'); };
   if (!dataRoot || !(innen(dataRoot, appDataDir) || innen(dataRoot, os.tmpdir()))) {
     throw new E2eIdentityError(

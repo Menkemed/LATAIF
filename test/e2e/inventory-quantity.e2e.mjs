@@ -20,6 +20,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { e2ePreflight } from './_e2e-preflight.mjs';
 import { killTestImage } from './_e2e-process.mjs';
 import { join } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -187,6 +188,8 @@ async function gotoCollection(c) {
 console.log('INVENTORY quantity — a row with five pieces is five pieces\n');
 try {
   killAllApp(); await waitProcessGone(); await waitPortFree(PORT);
+  // Frisches isoliertes Profil: sonst zählt der Bestand die Artikel der vorigen Suite mit (Ergebnis hing von der Reihenfolge ab).
+  if (/com\.lataif\.app\.e2e$/.test(APP_DATA_DIR) && existsSync(APP_DATA_DIR)) rmSync(APP_DATA_DIR, { recursive: true, force: true });
   let c = await startApp();
   await waitInvoke(c);
   await ensureSignedIn(c);
