@@ -703,6 +703,9 @@ marker('CENTRAL_UI_R6E_PAID_REFUND_CANCEL_CONTRACT_PINNED');
     // Gutschrift (ohne CANCELLED); seit dem Review an EINER Stelle.
     'src/core/invoices/sold-line-cost-correction.ts': 'Sperre der Einstandsberichtigung bei wirksamer Gutschrift ohne CANCELLED',
     'src/core/invoices/invoice-cancel-house.ts': 'Storno-Sperre bei wirksamer Gutschrift ohne CANCELLED',
+    // v0.8.132 — Correct VAT sperrt wie Datumsverschiebung und Einstandsberichtigung nur bei lebender Retoure (ohne
+    // REJECTED) oder wirksamer Gutschrift (ohne CANCELLED); nach „Cancel Return" ist die Korrektur wieder möglich.
+    'src/core/invoices/vat-correction.ts': 'Sperre von Correct VAT bei wirksamer Gutschrift ohne CANCELLED',
     // v0.8.121/122 — Agentenverkauf: Rechnungszahlen des Anteils und Sperre der Datumsverschiebung, je ohne CANCELLED.
     'src/core/agents/agent-share.ts': 'Rechnungszahlen des Agentenanteils: Gutschriften ohne CANCELLED',
     'src/core/invoices/invoice-date-move.ts': 'Sperre der Datumsverschiebung (Correct sale date) bei wirksamer Gutschrift ohne CANCELLED',
@@ -751,6 +754,11 @@ marker('CENTRAL_UI_R6E_PAID_REFUND_CANCEL_CONTRACT_PINNED');
   }
   ok(/status != 'REJECTED'/.test(codeOf(src('src/stores/bankingStore.ts'))) && /r\.status IN \('APPROVED', 'REFUNDED'\)/.test(codeOf(src('src/stores/payablesStore.ts'))),
     'LESER Bank und Verbindlichkeiten nehmen nur lebende Retouren — eine stornierte Retoure (REJECTED) samt Gutschrift wirkt dort nicht');
+  for (const f of ['src/core/invoices/vat-correction.ts', 'src/core/invoices/invoice-date-move.ts', 'src/core/invoices/sold-line-cost-correction.ts']) {
+    const c = codeOf(src(f));
+    ok(/sales_returns WHERE invoice_id = \? AND status != 'REJECTED'/.test(c) && /credit_notes WHERE invoice_id = \? AND status != 'CANCELLED'/.test(c),
+      `LESER ${f}: Sperre zählt nur lebende Retouren und wirksame Gutschriften — eine stornierte sperrt nicht mehr`);
+  }
 
   // Wirksam wie bisher, storniert ohne Wirkung, aber sichtbar.
   const w = welt('unbezahlt-bar');
