@@ -13,6 +13,7 @@
 import { e2ePreflight } from './_e2e-preflight.mjs';
 import { closeTestWindow, killStarted, killTestImage, spawnTracked, startedPids, waitTestImageGone } from './_e2e-process.mjs';
 import { maus, mausText, tippe } from './_e2e-mouse.mjs';
+import { ohneZuschnitt } from './_e2e-crop.mjs';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -78,7 +79,7 @@ async function anlegen(c, issue, marke, modell, mitFoto) {
   if (modell) r.push(await tippe(c, 'input[placeholder="e.g. Submariner"]', modell));
   r.push(await maus(c, '[data-repair-create-inhouse]')); await sleep(200);
   r.push(await tippe(c, '[data-repair-create-charge]', '50'));
-  if (mitFoto) { r.push(await bildLegen(c)); await warte(c, `document.querySelectorAll('img').length >= 1`, 15000); await sleep(500); }
+  if (mitFoto) { r.push(await bildLegen(c)); r.push(await ohneZuschnitt(c, 1)); await warte(c, `document.querySelectorAll('img').length >= 1`, 15000); await sleep(500); }
   const vor = await c.ev('return location.pathname;');
   r.push(await maus(c, '[data-create-repair]'));
   await warte(c, `/\\/repairs\\/.+/.test(location.pathname) && location.pathname !== ${S(vor)}`, 40000);

@@ -12,6 +12,7 @@
 import { e2ePreflight } from './_e2e-preflight.mjs';
 import { closeTestWindow, killStarted, killTestImage, spawnTracked, startedPids, waitTestImageGone } from './_e2e-process.mjs';
 import { maus, mausText, tippe, sichtbar } from './_e2e-mouse.mjs';
+import { ohneZuschnitt } from './_e2e-crop.mjs';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -114,6 +115,8 @@ try {
   const v1 = await anlegen(c, 'VAT Vorgabe', null);
   ok(v1[0] === 'rgb(113, 93, 227)' && v1[1] !== 'rgb(113, 93, 227)', `VAT 0 % ist beim Öffnen gewählt, 10 % nicht (${S(v1)})`);
   ok(await bilderLegen(c) === 'OK', 'FOTO zwei Bilder in die Maske gelegt');
+  // v0.8.129: je Foto der Zuschnitt-Dialog — hier „Without cropping" (Original), der Zuschnitt selbst: repair-photo-crop.
+  ok(await ohneZuschnitt(c, 2) === 'OK', 'FOTO beide ohne Zuschnitt übernommen');
   await warte(c, `document.querySelectorAll('[data-create-repair]').length && document.querySelectorAll('img').length >= 2`, 15000);
   const id1 = await speichern(c);
   const r1 = dbQ('SELECT tax_scheme t, voucher_code v FROM repairs WHERE id = ?', [id1])[0] || {};
