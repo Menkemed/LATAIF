@@ -80,8 +80,11 @@ for (const t of TESTS) {
       '--report-on-fatalerror', '--report-on-signal', '--report-uncaught-exception', `--report-directory=${reportDir}`, t,
     ], { stdio: ['ignore', fd, fd], windowsHide: true });
     // Zeitgrenze: den EIGENEN Kindprozess beenden und warten, bis er weg ist — nie den nächsten Lauf daneben starten.
-    const zeit = setTimeout(() => { try { c.kill(); } catch { /* weg */ } c.once('exit', () => res({ code: 'TIMEOUT', signal: null, pid: c.pid })); }, ZEITGRENZE_MIN * 60 * 1000);
-    c.on('exit', (code, signal) => { clearTimeout(zeit); res({ code, signal, pid: c.pid }); });
+    // Das reguläre 'exit' (signal SIGTERM) kommt VOR einem nachträglich angehängten Hörer — die Zeitgrenze wird deshalb als
+    // Merker festgehalten, sonst bliebe sie unerkannt und die Test-Apps des Laufs blieben stehen (sperrten den nächsten Build).
+    let abgelaufen = false;
+    const zeit = setTimeout(() => { abgelaufen = true; try { c.kill(); } catch { /* weg */ } }, ZEITGRENZE_MIN * 60 * 1000);
+    c.on('exit', (code, signal) => { clearTimeout(zeit); res({ code: abgelaufen ? 'TIMEOUT' : code, signal, pid: c.pid }); });
     c.on('error', (e) => { clearTimeout(zeit); res({ code: 'SPAWN_ERROR ' + e.message, signal: null, pid: c.pid }); });
   });
   closeSync(fd);
