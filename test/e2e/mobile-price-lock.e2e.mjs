@@ -96,7 +96,17 @@ const setValApp = (c, sel, v) => c.ev(`const e=document.querySelector(${S(sel)})
 const existsApp = (c, sel) => c.ev(`return !!document.querySelector(${S(sel)});`);
 async function waitApp(c, sel, t = 45000) { const end = Date.now() + t; while (Date.now() < end) { if (await existsApp(c, sel)) return true; await sleep(300); } throw new Error('waitApp ' + sel); }
 async function frontendLogin(c) {
-  await waitApp(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]', 60000);
+  // Die Anmeldemaske kann beim Neustart kurz aufblitzen, bevor die gespeicherte Sitzung greift: dann ist die App
+  // angemeldet und die Maske kommt nicht wieder. Beide Zustände gelten (dieselbe Regel wie storage-maintenance).
+  {
+    const ende = Date.now() + 60000;
+    while (Date.now() < ende) {
+      if (await existsApp(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]')) break;
+      if (await existsApp(c, 'nav a, a[href="/settings"], [data-testid]')) return;
+      await sleep(300);
+    }
+  }
+  await waitApp(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]', 1000);
   const click = (label) => c.ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${S(label)})?.click(); return 1;`);
   if (await existsApp(c, 'input[placeholder="e.g. Al-Khalifa Luxury"]')) {
     await setValApp(c, 'input[placeholder="e.g. Al-Khalifa Luxury"]', 'E2E Co');

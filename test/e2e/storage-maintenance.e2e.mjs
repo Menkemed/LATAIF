@@ -103,7 +103,7 @@ const exists = (c, sel) => c.ev(`return !!document.querySelector(${S(sel)});`);
 const setVal = (c, sel, v) => c.ev(`const e=document.querySelector(${S(sel)}); if(!e) return 'NO'; const p=e.tagName==='SELECT'?HTMLSelectElement.prototype:(e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype); Object.getOwnPropertyDescriptor(p,'value').set.call(e, ${S(v)}); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); return 'OK';`);
 const click = (c, sel) => c.ev(`const e=document.querySelector(${S(sel)}); if(!e) return 'NO'; if(e.disabled) return 'DISABLED'; e.click(); return 'OK';`);
 const text = (c, sel) => c.ev(`const e=document.querySelector(${S(sel)}); return e ? e.innerText : '';`);
-async function waitFor(c, sel, t = 45000) { const end = Date.now() + t; while (Date.now() < end) { if (await exists(c, sel)) return true; await sleep(300); } throw new Error('waitFor ' + sel); }
+async function waitFor(c, sel, t = 45000) { const end = Date.now() + t; while (Date.now() < end) { if (await exists(c, sel)) return true; await sleep(300); } const bild = await c.ev('return (document.body?.innerText || "").replace(/\\s+/g, " ").slice(0, 300);').catch((e) => 'EV:' + String(e)); throw new Error('waitFor ' + sel + ' — Bildschirm: ' + bild); }
 async function invoke(c, cmd, args) { return c.ev(`try{ const v=await window.__TAURI_INTERNALS__.invoke(${S(cmd)}, ${S(args)}); return {ok:true,value:v===undefined?null:v}; }catch(e){ return {ok:false,error:String((e&&e.message)||e)}; }`); }
 async function waitInvoke(c) { const end = Date.now() + 90000; while (Date.now() < end) { if (await c.ev(`return !!(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);`)) return; await sleep(400); } throw new Error('no invoke'); }
 
@@ -111,15 +111,31 @@ async function frontendLogin(c) {
   // WebView2 keeps its profile across restarts, so a relaunched app often comes back already
   // authenticated. Waiting for a login form that will never render would fail the harness, not the
   // product — so settle on whichever of the two states the app actually reached.
+  const beginn = Date.now(); let naechsteMeldung = beginn + 15000;
   const end = Date.now() + 90000;
   while (Date.now() < end) {
     if (await exists(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]')) break;
     // The SAME shell selector the post-login wait uses — an already-authenticated app must be
     // recognised by exactly what "logged in" means everywhere else in this suite.
     if (await exists(c, 'nav a, a[href="/settings"], [data-testid]')) return;
+    if (Date.now() > naechsteMeldung) {
+      naechsteMeldung = Date.now() + 15000;
+      const bild = await c.ev('return (document.body?.innerText || "").replace(/\\s+/g, " ").slice(0, 160);').catch((e) => 'EV:' + e);
+      console.log(`      [warte auf Anmeldung ${Math.round((Date.now() - beginn) / 1000)} s] ${bild}`);
+    }
     await sleep(300);
   }
-  await waitFor(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]', 20000);
+  // Die Anmeldemaske kann beim Neustart kurz aufblitzen, bevor die gespeicherte Sitzung greift: dann ist die App
+  // angemeldet und die Maske kommt nicht wieder. Beide Zustände gelten — wie in der Schleife oben.
+  {
+    const ende = Date.now() + 20000;
+    while (Date.now() < ende) {
+      if (await exists(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]')) break;
+      if (await exists(c, 'nav a, a[href="/settings"], [data-testid]')) return;
+      await sleep(300);
+    }
+  }
+  await waitFor(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]', 1000);
   if (await exists(c, 'input[placeholder="e.g. Al-Khalifa Luxury"]')) {
     await setVal(c, 'input[placeholder="e.g. Al-Khalifa Luxury"]', 'E2E Co'); await setVal(c, 'input[placeholder="e.g. Main Store"]', 'E2E Branch');
     await c.ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Next')?.click(); return 1;`); await waitFor(c, 'input[placeholder="Full name"]');

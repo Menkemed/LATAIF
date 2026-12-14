@@ -108,7 +108,17 @@ async function frontendLogin(c) {
     if (await exists(c, 'nav a, a[href="/settings"], [data-testid]')) return;
     await sleep(300);
   }
-  await waitFor(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]', 20000);
+  // Die Anmeldemaske kann beim Neustart kurz aufblitzen, bevor die gespeicherte Sitzung greift: dann ist die App
+  // angemeldet und die Maske kommt nicht wieder. Beide Zustände gelten (dieselbe Regel wie storage-maintenance).
+  {
+    const ende = Date.now() + 20000;
+    while (Date.now() < ende) {
+      if (await exists(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]')) break;
+      if (await exists(c, 'nav a, a[href="/settings"], [data-testid]')) return;
+      await sleep(300);
+    }
+  }
+  await waitFor(c, 'input[type="email"], input[placeholder="e.g. Al-Khalifa Luxury"]', 1000);
   if (await exists(c, 'input[placeholder="e.g. Al-Khalifa Luxury"]')) {
     await setVal(c, 'input[placeholder="e.g. Al-Khalifa Luxury"]', 'E2E Co'); await setVal(c, 'input[placeholder="e.g. Main Store"]', 'E2E Branch');
     await c.ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Next')?.click(); return 1;`); await waitFor(c, 'input[placeholder="Full name"]');
