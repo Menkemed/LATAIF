@@ -291,6 +291,10 @@ function seedBusiness() {
     const now = new Date().toISOString();
     db.prepare("DELETE FROM settings WHERE key = 'finance.fiscal_year_start_month'").run();
     insert(db, 'settings', { branch_id, key: 'finance.fiscal_year_start_month', value: '4', category: 'finance', updated_at: now });
+    // Buchungsstichtag je Datenbank (seit v0.8.109, Standard 2026-10-15): die Rechnungen dieses Tests liegen in Q2/Q3 2026 —
+    // der Stichtag dieser Testdatenbank liegt davor, wie bei einer Installation, die das ganze Jahr bucht.
+    db.prepare("DELETE FROM settings WHERE key = 'accounting.opening_date'").run();
+    insert(db, 'settings', { branch_id, key: 'accounting.opening_date', value: '2026-01-01', category: 'accounting', updated_at: now });
     insert(db, 'customers', { id: 'e2e-k', branch_id, first_name: 'Samir', last_name: 'Kunde', country: 'BH', language: 'en', vip_level: 'NONE', preferences: '[]', customer_type: 'PRIVATE', sales_stage: 'active', created_at: now, updated_at: now });
     for (const id of ['vo-j', 'vo-f', 'vo-p']) {
       insert(db, 'products', { id, branch_id, category_id: 'cat-watch', brand: 'Omega', name: 'Overview ' + id, sku: id.toUpperCase(), condition: 'Pre-Owned', scope_of_delivery: '[]', purchase_price: 400, purchase_currency: 'BHD', planned_sale_price: 1000, stock_status: 'in_stock', tax_scheme: 'VAT_10', days_in_stock: 0, quantity: 1, images: '[]', attributes: '{"dial":"Black","material":"Steel"}', source_type: 'OWN', created_at: now, updated_at: now });
@@ -353,12 +357,13 @@ try {
     const r = [await setVal(c, 'input[type=date]', '2026-06-20'), await grund(c, 'E2E Rechnungsdatum Juni')];
     r.push(await klick(c, '[data-invoice-save]')); await sleep(1800);
     await warteAuf(() => String(inv(ids.j).issued_at).startsWith('2026-06-20'));
+    const jDiag = String(inv(ids.j).issued_at).startsWith('2026-06-20') ? '' : String(await c.ev("const t=document.body.innerText.replace(/\\s+/g,' '); const m=t.match(/[^.]{0,120}(nothing was changed|rejected|cannot|not saved|before the opening|failed)[^.]{0,120}/i); return (location.pathname + ' ' + (m ? m[0] : '-')).slice(0, 260);").catch(() => '-'));
     r.push(await listeZahlen(c, ids.j));
     await warteAuf(() => inv(ids.j).status === 'FINAL');
     r.push(await listeZahlen(c, ids.p, 300));
     await warteAuf(() => Number(inv(ids.p).paid_amount) > 0);
     ok(String(inv(ids.j).issued_at).startsWith('2026-06-20') && inv(ids.j).status === 'FINAL' && inv(ids.p).status === 'PARTIAL' && Number(inv(ids.p).paid_amount) === 300,
-      `SETUP J ausgestellt 20.06., heute voll bezahlt; P teilbezahlt 300 (${alleOk(r)})`);
+      `SETUP J ausgestellt 20.06., heute voll bezahlt; P teilbezahlt 300 (${alleOk(r)}; J ${inv(ids.j).issued_at} ${inv(ids.j).status}, P ${inv(ids.p).status} ${inv(ids.p).paid_amount}; ${jDiag} ${String(await c.ev("return document.querySelector('[data-save-error]')?.textContent || '';")).slice(0, 200)})`);
   }
 
   UI.push('VAT /analytics FINANCE — Quartalszeilen, Teilbezahlt-Zeile');

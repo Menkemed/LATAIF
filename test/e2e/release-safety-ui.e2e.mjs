@@ -291,6 +291,10 @@ function seedBusiness() {
     // Geschäftsjahr ab April — die VAT-Quartale müssen trotzdem Kalenderquartale bleiben.
     db.prepare("DELETE FROM settings WHERE key = 'finance.fiscal_year_start_month'").run();
     insert(db, 'settings', { branch_id, key: 'finance.fiscal_year_start_month', value: '4', category: 'finance', updated_at: now });
+    // Buchungsstichtag je Datenbank (seit v0.8.109, Standard 2026-10-15): die Rechnungen dieses Tests liegen in Q2/Q3 2026 —
+    // der Stichtag dieser Testdatenbank liegt davor, wie bei einer Installation, die das ganze Jahr bucht.
+    db.prepare("DELETE FROM settings WHERE key = 'accounting.opening_date'").run();
+    insert(db, 'settings', { branch_id, key: 'accounting.opening_date', value: '2026-01-01', category: 'accounting', updated_at: now });
     insert(db, 'customers', { id: 'e2e-k', branch_id, first_name: 'Layla', last_name: 'Kunde', country: 'BH', language: 'en', vip_level: 'NONE', preferences: '[]', customer_type: 'PRIVATE', sales_stage: 'active', created_at: now, updated_at: now });
     for (const id of ['rs-a', 'rs-b']) {
       insert(db, 'products', { id, branch_id, category_id: 'cat-watch', brand: 'Omega', name: 'Safety ' + id, sku: id.toUpperCase(), condition: 'Pre-Owned', scope_of_delivery: '[]', purchase_price: 400, purchase_currency: 'BHD', planned_sale_price: 1000, stock_status: 'in_stock', tax_scheme: 'VAT_10', days_in_stock: 0, quantity: 1, images: '[]', attributes: '{"dial":"Black","material":"Steel"}', source_type: 'OWN', created_at: now, updated_at: now });
@@ -338,8 +342,10 @@ try {
   seedBusiness();
 
   c = await startApp(); await waitInvoke(c); await ensureSignedIn(c); await sleep(1500);
-  ok(await c.ev('return String(window.confirm).includes("plugin:dialog|confirm");'),
-    'SETUP die App nutzt die async Rückfrage des Tauri-Dialog-Plugins (die Stelle, an der ohne await immer „ja" herauskam)');
+  // Seit 493cd7b (28.09.2026) ersetzt installNativeConfirm window.confirm durch eine async Rückfrage im Dialog der App
+  // (ConfirmHost); das Dialog-Plugin ist nur noch der Weg vor dem ersten Render. Geprüft wird, was zählt: die Rückfrage ist async.
+  ok(await c.ev('return window.confirm.constructor.name === "AsyncFunction";'),
+    'SETUP die App nutzt eine async Rückfrage (installNativeConfirm → ConfirmHost; die Stelle, an der ohne await immer „ja" herauskam)');
   await antwort(c, true);
   ok(one("SELECT value FROM settings WHERE key = 'finance.fiscal_year_start_month'").value === '4', 'SETUP Geschäftsjahresbeginn April eingestellt');
 
@@ -404,7 +410,8 @@ try {
     r.push(await c.ev(`const e=[...document.querySelectorAll('input[type=date]')].pop(); if(!e) return 'NO-DATUM'; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'2026-05-12'); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); e.dispatchEvent(new FocusEvent('focusout',{bubbles:true})); return 'OK';`));
     const zahlDatum = () => String(dbQ('SELECT received_at FROM payments WHERE invoice_id = ?', [id])[0]?.received_at);
     await warteAuf(() => zahlDatum().startsWith('2026-05-12'));
-    ok(String(inv(id).issued_at).startsWith('2026-05-10') && zahlDatum().startsWith('2026-05-12'), `SETUP V in den Mai gelegt (${alleOk(r)})`);
+    const vDiag = String(inv(id).issued_at).startsWith('2026-05-10') ? '' : String(await c.ev("const t=document.body.innerText.replace(/\\s+/g,' '); const m=t.match(/[^.]{0,120}(nothing was changed|rejected|cannot|not saved|before the opening|failed)[^.]{0,120}/i); return (location.pathname + ' ' + (m ? m[0] : '-')).slice(0, 260);").catch(() => '-'));
+    ok(String(inv(id).issued_at).startsWith('2026-05-10') && zahlDatum().startsWith('2026-05-12'), `SETUP V in den Mai gelegt (${alleOk(r)}; Rechnung ${inv(id).issued_at}, Zahlung ${zahlDatum()}; Seite ${vDiag})`);
 
     await gehFrisch(c, '/analytics');
     await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='FINANCE')", 20000);

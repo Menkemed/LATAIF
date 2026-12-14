@@ -342,8 +342,11 @@ try {
   await sleep(1500);
 
   // ══ 0 — Startmigration auf der Altrechnung ═══════════════════════════════
-  ok(one("SELECT legacy_stock FROM invoice_lines WHERE id = 'leg-line'").legacy_stock === 'pending',
-    `0 Start ordnet die Altzeile ein: legacy_stock = pending (${S(one("SELECT legacy_stock FROM invoice_lines WHERE id = 'leg-line'").legacy_stock)})`);
+  // Die Einordnung läuft bei jedem Start im Speicher (idempotent); die Datei schreibt der Start nur bei Schemaänderung
+  // (database.ts initDatabase) — auf der Platte steht sie nach dem ersten fachlichen Speichern. Geprüft wird deshalb
+  // nach den Schreibvorgängen von 1–4, vor dem ersten Zugriff auf die Altrechnung (4h).
+  const pruefeAltzeile = () => ok(one("SELECT legacy_stock FROM invoice_lines WHERE id = 'leg-line'").legacy_stock === 'pending',
+    `0 Start ordnet die Altzeile ein: legacy_stock = pending (${S(one("SELECT legacy_stock FROM invoice_lines WHERE id = 'leg-line'").legacy_stock)}; Zeile ${S(dbQ("SELECT stock_taken, lot_id, legacy_stock, product_id FROM invoice_lines WHERE id = 'leg-line'"))}, Lose ${S(dbQ("SELECT id, status, qty_remaining FROM stock_lots WHERE product_id = 'lg-a'"))}, Rechnung ${S(dbQ("SELECT status FROM invoices WHERE id = 'leg-inv'"))})`);
 
   // ══ 1 — Artikel ohne Los: Verkauf, Zahlung, Storno ═══════════════════════
   UI.push('1 Rechnung anlegen/bezahlen/stornieren über /invoices/new, Liste, Detail');
@@ -433,14 +436,22 @@ try {
 
     await liste();
     r = [await inZeile('undo')];
-    ok(await warteAuf(() => !tr().invoice_id), `2f „Undo" der Umwandlung (${alleOk(r)}; ${await fehlerText(c)})`);
+    // Seit 493cd7b fragt „Undo convert?“ im Dialog der App (ConfirmHost), nicht mehr nativ — ein Mensch bestätigt mit „OK“.
+    if (await warteBis(c, q('[data-app-confirm-ok]'), 10000)) { MSG.push('2f confirm: ' + await c.ev("return document.querySelector('[data-app-confirm-text]')?.textContent || '';")); r.push(await klick(c, '[data-app-confirm-ok]')); } else r.push('KEINE-RUECKFRAGE');
+    ok(await warteAuf(() => !tr().invoice_id), `2f „Undo" der Umwandlung (${alleOk(r)}; ${await fehlerText(c)}; ${S(tr())})`);
     ok(qty('ag-a') === 0 && Number(tr().stock_taken) === 1, `2f …Verkauf hält das Stück weiter: Bestand 0, stock_taken 1 (${qty('ag-a')}/${tr().stock_taken})`);
 
     await liste();
     r = [await inZeile('edit')];
-    await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Delete')", 10000);
-    r.push(await clickText(c, 'Delete'));
-    ok(await warteAuf(() => !one('SELECT id FROM agent_transfers WHERE id = ?', [t.id]).id), `2g Transfer löschen (Bestätigung) (${alleOk(r)}; Dialoge: ${MSG.filter((x) => /confirm|alert/.test(x)).slice(-2).join(' / ')})`);
+    // Seit eac78164 (Owner 14.11.2026) entfernt „Remove this transfer…" mit Grund den Transfer (vorher ein Knopf „Delete" mit Rückfrage).
+    // Nach dem „Undo" ist der Verkauf wieder gebucht (2f): die Regel storniert ihn („Cancel sale and transfer"), der Transfer bleibt
+    // als „cancelled" stehen, das Stück kommt zurück — gelöscht wird nur ein Transfer ohne Buchung.
+    await warteBis(c, "!!document.querySelector('[data-transfer-remove-open]')", 10000);
+    r.push(await klick(c, '[data-transfer-remove-open]'));
+    await warteBis(c, "!!document.querySelector('[data-transfer-remove-reason]')", 10000);
+    r.push(await setVal(c, '[data-transfer-remove-reason]', 'E2E falscher Artikel'));
+    r.push(await c.ev("const b=document.querySelector('[data-transfer-remove-confirm]'); if(!b) return 'NO:remove-confirm'; if(b.disabled) return 'DISABLED'; if(!/Cancel sale and transfer/.test(b.textContent)) return 'PLAN:'+b.textContent.trim(); b.click(); return 'OK';"));
+    ok(await warteAuf(() => String(one('SELECT status FROM agent_transfers WHERE id = ?', [t.id]).status) === 'cancelled'), `2g verkaufter Transfer storniert, bleibt als „cancelled" (${S(dbQ('SELECT status FROM agent_transfers WHERE id = ?', [t.id]))}) (${alleOk(r)}; Dialoge: ${MSG.filter((x) => /confirm|alert/.test(x)).slice(-2).join(' / ')})`);
     ok(qty('ag-a') === 1 && st('ag-a') === 'in_stock', `2g …genau 1 zurück 0→1, in_stock (${qty('ag-a')}/${st('ag-a')})`);
   }
 
@@ -579,6 +590,7 @@ try {
     ok(await warteAuf(() => one('SELECT status FROM sales_returns WHERE invoice_id = ?', [invR]).status === 'REJECTED'), `4g jetzt Retoure stornierbar (${m}; ${await fehlerText(c)})`);
     ok(qty('rt-a') === 0, `4g …Stück wieder beim Käufer: Bestand 1→0 (${qty('rt-a')})`);
 
+    pruefeAltzeile();
     // Altrechnung ändern → LEGACY_STOCK_LINES; Vollzahlung → genau ein alter Abzug.
     const vorL = S(dbQ("SELECT * FROM invoice_lines WHERE invoice_id = 'leg-inv'"));
     m = await aendernMaske(c, 'leg-inv');
