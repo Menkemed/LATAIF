@@ -21,6 +21,7 @@
 // Testkopie und Testsicherungen werden am Ende gelöscht.
 // ════════════════════════════════════════════════════════════════════════════
 import { e2ePreflight, testSourceFromEnv } from './_e2e-preflight.mjs';
+import { STEUERDATEIEN } from '../../scripts/maint/datenordner-sperre.mjs';
 import { killStarted, killTestImage, spawnTracked, waitTestImageGone, closeTestWindow, startedPids } from './_e2e-process.mjs';
 import { maus, tippe } from './_e2e-mouse.mjs';
 import { execFileSync } from 'node:child_process';
@@ -77,9 +78,23 @@ function sicherungsSkript(...a) {
   try { return { code: 0, out: JSON.parse(execFileSync(process.execPath, [SICHERUNG, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }; }
   catch (e) { let out = null; try { out = JSON.parse(String(e.stdout || e.stderr)); } catch { out = { raw: String(e.stdout || e.stderr).slice(0, 300) }; } return { code: e.status ?? 1, out }; }
 }
+/** Datei → Hash (für die Diagnose, wenn zwei Bäume abweichen). */
+function baumListe(dir) {
+  const m = {};
+  const rec = (d, rel) => { for (const n of readdirSync(d, { withFileTypes: true })) {
+    if (rel === '' && STEUERDATEIEN.has(n.name)) continue;   // Sperrdateien sind kein Datenstand (zurueckspielen lässt sie liegen)
+    const p = join(d, n.name); if (n.isDirectory()) rec(p, rel + '/' + n.name); else m[rel + '/' + n.name] = createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 12); } };
+  rec(dir, '');
+  return m;
+}
+function baumUnterschied(a, b) {
+  const k = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((x) => a[x] !== b[x]).sort();
+  return k.slice(0, 12).map((x) => `${x} ${a[x] || '—'}→${b[x] || '—'}`).join('; ') + (k.length > 12 ? ` (+${k.length - 12})` : '');
+}
 function baum(dir) {
   const hh = createHash('sha256');
   const rec = (d, rel) => { for (const n of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (rel === '' && STEUERDATEIEN.has(n.name)) continue;
     const p = join(d, n.name); if (n.isDirectory()) rec(p, rel + '/' + n.name); else { hh.update(rel + '/' + n.name); hh.update(readFileSync(p)); } } };
   rec(dir, '');
   return hh.digest('hex').slice(0, 16);
@@ -229,6 +244,7 @@ try {
   ok(pe.ok && pf.ok && pe.dateien === pf.dateien, `P2 beide Sicherungen geprüft, fehlerfrei (${pe.dateien} Dateien)`);
   ok(sicherungsSkript('sichern', '--quelle', APP_DATA_DIR, '--ziel', join(RUN, 'E'), '--name', BNAME, '--ruhe-sekunden', '1', '--nur-pfad', APP).code !== 0, 'P2 zweiter Lauf mit gleichem Namen: verweigert (nichts überschrieben)');
   const sicherungBaum = baum(join(RUN, 'F', BNAME, 'Data'));
+  const sicherungListe = baumListe(join(RUN, 'F', BNAME, 'Data'));
 
   // ── P3 KEIN OWNER ───────────────────────────────────────────────────────────
   primary = await starten(SALES_EMAIL);
@@ -310,7 +326,8 @@ try {
   // ── P7 RÜCKWEG über die geprüfte Sicherung ──────────────────────────────────
   const rw = sicherungsSkript('zurueckspielen', '--sicherung', join(RUN, 'F', BNAME), '--ziel', APP_DATA_DIR, '--beiseite', join(RUN, 'beiseite'), '--bestaetigen', BNAME, '--nur-pfad', APP);
   ok(rw.code === 0 && rw.out.ok, `P7 Zurückspielen aus der Sicherung (${S(rw.out).slice(0, 160)})`);
-  ok(baum(APP_DATA_DIR) === sicherungBaum, 'P7 Datenordner exakt der Stand der Sicherung');
+  { const gleich = baum(APP_DATA_DIR) === sicherungBaum;
+    ok(gleich, 'P7 Datenordner exakt der Stand der Sicherung' + (gleich ? '' : ' — ' + baumUnterschied(sicherungListe, baumListe(APP_DATA_DIR)))); }
   ok(jobs().every((j) => j.state === 'accepted'), 'P7 beide Jobs wieder accepted');
   primary = await starten(OWNER_EMAIL);
   await zuDataRepairs(primary);
