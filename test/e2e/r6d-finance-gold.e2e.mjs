@@ -1556,6 +1556,9 @@ try {
     await klick(client, `[data-debt-row="${DEBT.C}"]`);
     await warteBis(client, q('[data-debt-pay-save]'), 10000);
     const n0 = debtZahlungen(DEBT.C).length;
+    // Kopf des Server-Logs VOR der Zahlung: der Hintergrund-Abgleich des Primary kann die Zahlung schon während der Wartezeit
+    // unten hochschieben — ein danach gelesener Kopf läge dann bereits hinter ihr (Lauf 14.12.: 322 → 322 bei grüner Zahlung).
+    const kopfVor = Number(dbQ(SERVER_DB, 'SELECT COALESCE(MAX(id), 0) AS m FROM sync_changelog')[0]?.m || 0);
     const r1 = [await setVal(client, '[data-debt-pay-amount]', '1'), await klick(client, '[data-debt-pay-source="cash"]')];
     await sleep(200);
     r1.push(await klick(client, '[data-debt-pay-save]'));
@@ -1566,7 +1569,6 @@ try {
     const stand = () => S(TAB.map((t) => dbQ(BIZ_DB, `SELECT id, revision FROM ${t} ORDER BY id`)));
     const vorher = stand();
     // Ein voller Lauf: der Primary schiebt die Zahlung hoch UND spielt sie als Echo wieder ein.
-    const kopfVor = Number(dbQ(SERVER_DB, 'SELECT COALESCE(MAX(id), 0) AS m FROM sync_changelog')[0]?.m || 0);
     ok(await syncRuhe(), 'ECHO der Primary hat geschoben und sein Echo eingespielt');
     const kopfNach = Number(dbQ(SERVER_DB, 'SELECT COALESCE(MAX(id), 0) AS m FROM sync_changelog')[0]?.m || 0);
     ok(kopfNach > kopfVor, `ECHO der Lauf hat die Zahlung wirklich über den Server geführt (Kopf ${kopfVor} → ${kopfNach})`);
