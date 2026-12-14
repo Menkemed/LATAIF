@@ -150,7 +150,7 @@ function ConsignmentDetailPage() {
   // Position); sonst frisch zur Liste wie bisher.
   const returnToList = useReturnToList('/consignments');
   const {
-    consignments, loadConsignments, updateConsignment, updateConsignmentPayoutModel,
+    consignments, loading: kommissionenLaden, loadConsignments, updateConsignment, updateConsignmentPayoutModel,
     markReturned,
   } = useConsignmentStore();
   const { customers, loadCustomers } = useCustomerStore();
@@ -267,7 +267,7 @@ function ConsignmentDetailPage() {
   if (!consignment) {
     return (
       <div className="flex-1 flex items-center justify-center" style={{ height: '100vh', background: '#FFFFFF' }}>
-        <p style={{ color: '#6B7280' }}>Consignment not found</p>
+        <p style={{ color: '#6B7280' }} data-consignment-state={kommissionenLaden ? 'loading' : 'missing'}>{kommissionenLaden ? 'Loading…' : 'Consignment not found'}</p>
       </div>
     );
   }

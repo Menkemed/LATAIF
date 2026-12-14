@@ -261,10 +261,11 @@ export function rowToConsignment(row: Record<string, unknown>): Consignment {
 
 export const useConsignmentStore = create<ConsignmentStore>((set, get) => ({
   consignments: [],
-  loading: false,
+  // Teststandard Regel 2: true bis zur ersten Ladung — die Detailseite zeigt „Loading…" statt kurz „not found".
+  loading: true,
 
   loadConsignments: () => {
-    if (hydrateFromPrimary('store.consignments.get', (d) => set(d as never))) return;
+    if (hydrateFromPrimary('store.consignments.get', (d) => set({ ...(d as object), loading: false } as never))) return;
     try {
       set({ ...loadConsignmentsFor(localReadContext()), loading: false });
     } catch { set({ consignments: [], loading: false }); }
