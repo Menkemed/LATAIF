@@ -505,7 +505,10 @@ try {
       await c.ev(KARTEN + ` const b = window.__ccVisible()[1]; b.click(); return 1;`); await sleep(2000);
       await c.ev('history.back(); return 1;');
       const ist = await warteAuf(async () => (await kartenBildSha(c, x.name)) === soll, 15000);
-      ok(ist && alt !== soll && soll !== hauptNeu, `${rolle} ÄNDERUNG die Karte zeigt nach Rückkehr die VORSCHAU des neuen Hauptbilds (vorher ${String(alt).slice(0, 8)}, jetzt ${String(await kartenBildSha(c, x.name)).slice(0, 8)}, Datei ${soll.slice(0, 8)})`);
+      // Am Primary läuft products.update über die Brücke im EIGENEN Store (bridge-listener → executeCommand): die Karte darf das
+      // neue Vorschaubild schon VOR der Navigation zeigen (je nach Ladezeit des Bildes). PC2 erfährt es erst über den Abgleich
+      // und muss vorher das alte Bild zeigen. Pflicht für beide: nach Rückkehr genau die Vorschau, nicht das Hauptbild.
+      ok(ist && (rolle === 'PRIMARY' || alt !== soll) && soll !== hauptNeu, `${rolle} ÄNDERUNG die Karte zeigt nach Rückkehr die VORSCHAU des neuen Hauptbilds (vorher ${String(alt).slice(0, 8)}, jetzt ${String(await kartenBildSha(c, x.name)).slice(0, 8)}, Datei ${soll.slice(0, 8)})`);
     }
   }
 
