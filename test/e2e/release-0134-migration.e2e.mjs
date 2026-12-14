@@ -11,7 +11,7 @@
 //   D  Zweiter Start: nichts doppelt eingereiht/zugestellt, Daten unverändert.
 // Produktion (E:\LATAIF\Data, com.lataif.app, 3001/3443) wird nie berührt; die Sicherung wird nur GELESEN.
 import { spawn, execFileSync } from 'node:child_process';
-import { e2ePreflight } from './_e2e-preflight.mjs';
+import { e2ePreflight, testSourceFromEnv } from './_e2e-preflight.mjs';
 import { killTestImage } from './_e2e-process.mjs';
 import { mkdirSync, rmSync, existsSync, copyFileSync, cpSync, readdirSync, statSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -25,7 +25,7 @@ const IDENT = 'com.lataif.app.e2e';
 const APP_CDP = 9223, PORT = 3011;
 const OWNER_EMAIL = 'admin@lataif.com';
 const ONBOARD_PW = 'e2epass123';
-const SNAP = process.env.MIG_SNAP || 'E:/LATAIF/Manual-Backups/2026-12-10_nach-v0.8.133/Data';
+const SNAP = testSourceFromEnv('MIG_SNAP', ['lataif.db', 'lataif_sync_server.db', 'media']);   // nur eine angegebene Sicherungskopie, kein Standardpfad
 
 const RUN = join(os.tmpdir(), 'lataif-mig-0134', 'run-' + Date.now());
 const REAL_APPDATA = process.env.APPDATA || join(os.homedir(), 'AppData', 'Roaming');
@@ -35,7 +35,6 @@ const WV2_DIR = join(REAL_LOCALAPPDATA, IDENT);
 const BIZ_DB = join(APP_DATA_DIR, 'lataif.db');
 const SRV_DB = join(APP_DATA_DIR, 'lataif_sync_server.db');
 const MEDIA = join(APP_DATA_DIR, 'media');
-const PROD_DB = 'E:/LATAIF/Data/lataif.db';
 
 let PASS = 0, FAIL = 0; const fails = [];
 const ok = (c, m) => { if (c) { PASS++; console.log('  ✓ ' + m); } else { FAIL++; fails.push(m); console.log('  x ' + m); } };
@@ -180,7 +179,7 @@ const KEY = { product_models: 'product_id', agent_transfer_collection: 'transfer
 
 // ════════════════════════════════════════════════════════════════════════════
 console.log('v0.8.134 Migrationsprobe auf einer Kopie der Produktionssicherung: ' + SNAP);
-const PROD_VOR = mtime(PROD_DB);
+const QUELLE_VOR = mtime(join(SNAP, 'lataif.db'));   // die Sicherungskopie wird nur gelesen
 killAllApp(); await waitProcessGone(); await waitPortFree(PORT);
 rmSync(APP_DATA_DIR, { recursive: true, force: true });
 rmSync(WV2_DIR, { recursive: true, force: true });
@@ -289,6 +288,6 @@ try {
   rmSync(MEDIA, { recursive: true, force: true });
   for (const f of ['lataif.db', 'lataif.db-wal', 'lataif.db-shm', 'lataif_sync_server.db', 'lataif_sync_server.db-wal', 'lataif_sync_server.db-shm', 'sync_jwt_secret.key', 'sync_install_id.key']) rmSync(join(APP_DATA_DIR, f), { force: true });
 }
-ok(mtime(PROD_DB) === PROD_VOR, 'ISOLATION Produktionsdatenbank unberührt (Änderungszeit)');
+ok(mtime(join(SNAP, 'lataif.db')) === QUELLE_VOR, 'ISOLATION Quelle (Sicherungskopie) unberührt (Änderungszeit); Produktion: production-isolation-control.mjs');
 console.log(`\n${FAIL === 0 ? 'PASS' : 'FAIL'} — v0.8.134 Migrationsprobe: ${PASS} passed, ${FAIL} failed`);
 if (FAIL) { for (const f of fails) console.log('   - ' + f); process.exit(1); }

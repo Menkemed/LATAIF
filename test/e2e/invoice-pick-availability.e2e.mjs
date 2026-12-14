@@ -14,7 +14,7 @@
 //
 // PROZESS-ISOLATION (Gerüst invoice-line-description): beendet nur, was dieser Lauf gestartet hat oder was am EXAKTEN
 // Test-Pfad läuft. Ports 3011/9223/9224, Datenordner com.lataif.app.e2e(.client). Produktion, E:\LATAIF\Data und
-// die Ports 3001/3443 werden nie berührt.
+// die Produktionsports werden nie berührt.
 // ════════════════════════════════════════════════════════════════════════════
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
 import { maus } from './_e2e-mouse.mjs';

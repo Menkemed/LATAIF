@@ -6,7 +6,7 @@
 // Run: node test/e2e/filialansicht-schema.e2e.mjs
 import { spawn, execFileSync } from 'node:child_process';
 import { e2ePreflight, PROD_IDENT } from './_e2e-preflight.mjs';
-import { killTestImage } from './_e2e-process.mjs';
+import { killTestImage, killTestPid } from './_e2e-process.mjs';
 import { mkdirSync, rmSync, existsSync, readdirSync, statSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, argon2Sync, createDecipheriv, createCipheriv, randomBytes } from 'node:crypto';
@@ -228,7 +228,7 @@ try {
       ok(!(await exists(v, '[data-filialansicht-leiste]')) && !(await v.ev(`return document.body.innerText.includes('YateemKundeOmar');`)), `${f.name}: nichts geladen, keine Daten sichtbar`);
     }
     try { v.close(); } catch {} v = null;
-    fensterSchliessen(kind.pid); if (!(await waitFor(() => viewerPids().length === 0, 20000))) { try { process.kill(kind.pid); } catch {} await waitFor(() => viewerPids().length === 0, 20000); }
+    fensterSchliessen(kind.pid); if (!(await waitFor(() => viewerPids().length === 0, 20000))) { killTestPid(kind.pid, APP); await waitFor(() => viewerPids().length === 0, 20000); }
   }
   ok(sig(BIZ_DB) === goldVor, 'eigene Filiale Gold City: Datenbank byte-gleich');
 } catch (e) {

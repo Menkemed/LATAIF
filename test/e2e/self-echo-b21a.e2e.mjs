@@ -285,7 +285,8 @@ const ALT_BUILD = process.env.B21A_ALT === '1';   // Negativkontrolle: Primary V
 // Rückfrage den veralteten Klick-Stand.
 const ALT13 = false;
 const NEG = ALT_BUILD || ALT13;
-const PROD_DB_FILE = 'E:/LATAIF/Data/lataif.db', PROD_SRV_FILE = 'E:/LATAIF/Data/lataif_sync_server.db';
+// Produktion wird hier weder geöffnet noch gelesen (Gate process-isolation): ob sie unberührt bleibt, prüft
+// test/e2e/production-isolation-control.mjs; diese Suite beweist ihre Isolation über Identität, Datenpfad, Port und Laufmarke.
 const MARKE = 'B21A-E2E-' + Date.now().toString(36);   // eindeutige Spur dieses Laufs (für den Isolationsbeweis)
 
 /** Primary: Seite frisch öffnen, Edit mit der echten Maus. */
@@ -323,7 +324,6 @@ const orderBody = () => { const z = zeile('orders', IDS.auftrag); return { id: I
 try {
   assertE2eClientBinary(CLIENT_APP);
   const fremdVorher = foreignProcesses('lataif.exe').map((p) => p.pid).sort();
-  const prodVorher = { p: dbQ(PROD_DB_FILE, 'SELECT MAX(id) m FROM sync_changelog')[0]?.m, s: dbQ(PROD_SRV_FILE, 'SELECT MAX(id) m FROM sync_changelog')[0]?.m };
   aufraeumen(); await waitTestImageGone('lataif.exe'); await waitTestImageGone('lataif-e2e-client.exe');
   for (const d of [RUN, CLIENT_APPDATA, join(CLIENT_HOME, 'Local'), join(CLIENT_HOME, 'tmp'), join(RUN, 'tmp')]) mkdirSync(d, { recursive: true });
   if (existsSync(APP_DATA_DIR)) rmSync(APP_DATA_DIR, { recursive: true, force: true });
@@ -459,15 +459,12 @@ try {
   // ISOLATION: Pfade, Ports, Spuren
   const pfad = dbQ(BIZ_DB, 'SELECT 1')[0] ? BIZ_DB : '';
   ok(/com\.lataif\.app\.e2e/.test(pfad) && !/E:[\\/]LATAIF/i.test(pfad), `ISOLATION Test-Datenbank ${pfad}`);
-  const prodNachher = { p: dbQ(PROD_DB_FILE, 'SELECT MAX(id) m FROM sync_changelog')[0]?.m, s: dbQ(PROD_SRV_FILE, 'SELECT MAX(id) m FROM sync_changelog')[0]?.m };
-  const spurP = Number(dbQ(PROD_DB_FILE, "SELECT COUNT(*) n FROM sync_changelog WHERE data LIKE ?", ['%' + MARKE + '%'])[0]?.n ?? -1);
-  const spurS = Number(dbQ(PROD_SRV_FILE, "SELECT COUNT(*) n FROM sync_changelog WHERE data LIKE ?", ['%' + MARKE + '%'])[0]?.n ?? -1);
   const spurT = zahl("SELECT COUNT(*) AS n FROM sync_changelog WHERE data LIKE ?", ['%' + MARKE + '%']);
-  ok(spurP === 0 && spurS === 0 && spurT > 0, `ISOLATION Laufmarke ${MARKE}: Test-Changelog ${spurT} Zeilen, Produktion Primary ${spurP} / Server ${spurS}`);
-  ok(dbQ(PROD_DB_FILE, 'SELECT COUNT(*) n FROM customers WHERE id IN (?, ?)', [IDS.kunde, IDS.kunde2])[0]?.n === 0, 'ISOLATION keine Testdatensätze in der Produktion');
+  ok(spurT > 0, `ISOLATION Laufmarke ${MARKE}: Test-Changelog ${spurT} Zeilen (im Test-Primary, Port 3011)`);
+  ok(zahl('SELECT COUNT(*) AS n FROM customers WHERE id IN (?, ?)', [IDS.kunde, IDS.kunde2]) === 2, 'ISOLATION die Testdatensätze liegen in der Test-Datenbank');
   const clientZiel = await client.ev(`return JSON.stringify(Object.keys(localStorage).filter(k=>/server|host|url/i.test(k)).map(k=>localStorage.getItem(k)).join(' '));`).catch(() => '');
-  ok(/127\.0\.0\.1:3011/.test(String(clientZiel)) && !/:(3001|3443)\b/.test(String(clientZiel)), `ISOLATION Sync-Ziel des Test-Clients ${String(clientZiel).slice(0, 120)}`);
-  console.log(`      (Produktion während des Laufs: Changelog Primary ${prodVorher.p}→${prodNachher.p}, Server ${prodVorher.s}→${prodNachher.s} — Owner-Betrieb)`);
+  const zielAdressen = String(clientZiel).match(/(?:\d{1,3}\.){3}\d{1,3}:\d+|localhost:\d+/g) ?? [];   // jede Adresse muss der Test-Primary sein
+  ok(zielAdressen.length > 0 && zielAdressen.every((z) => z === '127.0.0.1:3011'), `ISOLATION Sync-Ziel des Test-Clients ${String(clientZiel).slice(0, 120)}`);
   const fremdNachher = foreignProcesses('lataif.exe').map((p) => p.pid).sort();
   ok(S(fremdVorher) === S(fremdNachher), 'ISOLATION fremde LATAIF-Prozesse (die Produktions-App) unberührt');
 } catch (e) {
