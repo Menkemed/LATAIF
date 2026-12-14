@@ -304,6 +304,8 @@ try {
       'REGISTRY …and leaves no line in the ledger');
   }
 
+// Angemeldete App-Oberfläche: `[data-client-mode]` gibt es seit 71d1fc45 (toter Client-Altbereich entfernt) nicht mehr — wie
+// item-costs/inventory-movements-pc2 die Navigation (a[href="/settings"]). PC2 bleibt Client: Datenbank-/Zeiger-Prüfungen unten.
   // ── §3/§4 — PC2 startet ohne Datenbank und ohne alten Abgleich ──────────
   client = await attach(CLIENT_CDP, CLIENT_APP, clientEnv());
   await waitInvoke(client);
@@ -322,13 +324,13 @@ try {
   await sleep(3500);
   try { client.close(); } catch { /* neu geladen */ }
   client = await attachOnly(CLIENT_CDP);
-  await waitFor(client, 'input[type="password"], [data-client-mode]', 60000);
+  await waitFor(client, 'input[type="password"], a[href="/settings"]', 60000);
   if (await exists(client, 'input[type="password"]')) {
     await setVal(client, 'input[type="email"]', OWNER_EMAIL);
     await setVal(client, 'input[type="password"]', OWNER_PW);
     await click(client, '[data-client-signin]');
   }
-  await waitFor(client, '[data-client-mode]', 45000);
+  await waitFor(client, 'a[href="/settings"]', 45000);
   ok(true, 'CLIENT PC2 signs in against the primary');
   {
     const listing = existsSync(CLIENT_DATA_DIR) ? readdirSync(CLIENT_DATA_DIR) : [];
@@ -476,13 +478,13 @@ try {
     killImage('lataif-e2e-client.exe'); await waitGone('lataif-e2e-client.exe');
     client = await attach(CLIENT_CDP, CLIENT_APP, clientEnv());
     await waitInvoke(client);
-    await waitFor(client, '[data-client-mode], input[type="password"]', 60000);
+    await waitFor(client, 'a[href="/settings"], input[type="password"]', 60000);
     if (await exists(client, 'input[type="password"]')) {
       await setVal(client, 'input[type="email"]', OWNER_EMAIL);
       await setVal(client, 'input[type="password"]', OWNER_PW);
       await click(client, '[data-client-signin]');
     }
-    await waitFor(client, '[data-client-mode]', 45000);
+    await waitFor(client, 'a[href="/settings"]', 45000);
     ok(true, 'RELAUNCH PC2 comes back as a client, not as a second primary');
     const listing = existsSync(CLIENT_DATA_DIR) ? readdirSync(CLIENT_DATA_DIR) : [];
     ok(!listing.some((f) => /^lataif\.db|^lataif_sync_server\.db|outbox/i.test(f)),
