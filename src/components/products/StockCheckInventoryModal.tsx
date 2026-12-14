@@ -254,10 +254,13 @@ export function StockCheckInventoryModal({ open, onClose, products, categories }
     }
     setSaving(true);
     setMsg(null);
+    const sichtbar = new Set(products.map(p => p.id));
     const ask = {
       sessionId,
       expectedRevision: revision,
-      items: draftItems.map(d => ({ productId: d.productId, status: d.status as StockCheckStatus, notes: d.notes })),
+      // Nur was die Maske zeigt: eine ausgeblendete, schon entschiedene Karte bleibt im Haus unberührt (persistSessionItems
+      // ändert nur sichtbare Zeilen) — mitgeschickt würde sie als „nicht in dieser Inventur“ abgewiesen (§G3.14).
+      items: draftItems.filter(d => sichtbar.has(d.productId)).map(d => ({ productId: d.productId, status: d.status as StockCheckStatus, notes: d.notes })),
       visibleProductIds: products.map(p => p.id),
     };
     const rid = (productId: string): string => {
