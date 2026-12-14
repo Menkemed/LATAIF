@@ -51,7 +51,8 @@ const S = (v) => JSON.stringify(v);
 const gleich = (a, b) => { const s = (o) => S(Object.fromEntries(Object.entries(o || {}).sort(([x], [y]) => x.localeCompare(y)))); return s(a) === s(b); };
 // P1b: vor dem Eröffnungsstichtag bucht keine Korrektur mehr (CORRECTION_BEFORE_OPENING_CUTOFF). Die Rechnungen dieses
 // Laufs liegen deshalb danach; der Stichtag kommt aus dem Code, nicht aus einer Abschrift.
-const STICHTAG = /OPENING_CUTOFF_DATE = '(\d{4}-\d{2}-\d{2})'/.exec(readFileSync(join(process.cwd(), 'src/core/parties/opening-balances.ts'), 'utf8'))[1];
+// Seit e31afd70 (18.11.) gilt der Stichtag je Datenbank; ohne Eintrag (frisches Testprofil) die Vorgabe DEFAULT_ACCOUNTING_OPENING_DATE.
+const STICHTAG = /DEFAULT_ACCOUNTING_OPENING_DATE = '(\d{4}-\d{2}-\d{2})'/.exec(readFileSync(join(process.cwd(), 'src/core/accounting/opening-date.ts'), 'utf8'))[1];
 const tagNachStichtag = (n) => new Date(Date.parse(STICHTAG + 'T00:00:00.000Z') + n * 86400000).toISOString().slice(0, 10);
 const RECHNUNGSTAG = tagNachStichtag(5), GEAENDERTER_TAG = tagNachStichtag(1);
 const WACHHUND = setTimeout(() => {
@@ -297,7 +298,8 @@ function seed() {
     // Rechnung ändern, Zahlungen aus der Liste, Sonderkreis, Löschknopf — offen, unbezahlt.
     for (const t of ['EP', 'EC', 'LP', 'LC', 'NP', 'NC', 'SC', 'DC']) {
       verkauft(`r6b-p${t}`, 'reserved');
-      rechnungAnlegen(`r6b-inv-${t}`, 'PARTIAL', 220, 0, `r6b-p${t}`);
+      // v0.8.124 (Owner): gelöscht werden nur Entwürfe — die Rechnung für den Löschknopf (DC) ist deshalb ein Entwurf.
+      rechnungAnlegen(`r6b-inv-${t}`, t === 'DC' ? 'DRAFT' : 'PARTIAL', 220, 0, `r6b-p${t}`);
     }
     // Abholen: bezahlte Rechnung, eine fertige und eine Reparatur in Arbeit.
     for (const t of ['RP', 'RC']) {

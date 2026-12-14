@@ -236,7 +236,7 @@ async function fillForm(c, { brand, name, serial }) {
     "  const star = lab.querySelector('span'); if (!star || star.textContent.trim() !== '*') continue;" +
     "  const box = lab.parentElement; if (!box) continue;" +
     "  const btns = [...box.querySelectorAll('button')]; if (btns.length === 0) continue;" +
-    "  const chosen = btns.find(b => b.style.background && b.style.background !== 'transparent');" +
+    "  const chosen = btns.find(b => { const c = getComputedStyle(b).backgroundColor; return c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)'; });" +
     "  if (!chosen) { btns[0].click(); n++; }" +
     "} return n;");
   await sleep(400);

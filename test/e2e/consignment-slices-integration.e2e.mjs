@@ -164,7 +164,7 @@ function seedFixtures() {
          purchase_price, purchase_currency, stock_status, tax_scheme, days_in_stock, quantity,
          images, attributes, source_type, created_at, updated_at)
        VALUES (?,?, 'cat-watch', 'Intbrand', 'Joint Model', 'INT-WCH-001', 'Pre-Owned','[]',100,'BHD','in_stock','MARGIN',0,1,'[]',?, 'OWN',?,?)`
-    ).run('int-existing', branchId, JSON.stringify({ reference_number: 'JOINT-1', dial: 'Blue' }), now, now);
+    ).run('int-existing', branchId, JSON.stringify({ reference_number: 'JOINT-1', serial_number: 'JOINT-SN', dial: 'Blue' }), now, now);
   } finally { try { db.close(); } catch {} }
 }
 
@@ -175,7 +175,11 @@ async function openNewConsignment(c) {
   await waitFor(c, '[data-cn-cat="cat-watch"]', 15000);
 }
 /** Den Dialog ausfuellen wie ein Mensch: Consignor, Kategorie, dann tippen. */
-async function fillForm(c, { brand, name }) {
+// v0.8.113 — die Duplikatsabfrage beim Speichern kommt bei gleicher Marke + Seriennummer (Marke + Name allein: nur ein Hinweis).
+async function setSerial(c, v) {
+  return c.ev(`const l=[...document.querySelectorAll('label')].find(x=>/^serial number/i.test(x.textContent.trim())); const i=l&&l.parentElement.querySelector('input'); if(!i) return 'NO'; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i, ${S(v)}); i.dispatchEvent(new Event('input',{bubbles:true})); i.dispatchEvent(new Event('change',{bubbles:true})); return 'OK';`);
+}
+async function fillForm(c, { brand, name, serial }) {
   await clickSel(c, '[data-ss-trigger="Search clients..."]');
   await sleep(400);
   await waitFor(c, '[data-ss-option="int-cust"]', 10000);
@@ -186,6 +190,7 @@ async function fillForm(c, { brand, name }) {
   await setVal(c, 'input[placeholder="e.g. Rolex, Hermes, Cartier"]', brand);
   await setVal(c, 'input[placeholder="e.g. Submariner, Birkin 30"]', name);
   await setVal(c, 'input[placeholder="Optional — set at sale"]', '1000');
+  if (serial) await setSerial(c, serial);
   await c.ev("const set=(el,v)=>{const p=el.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};" +
     "let n=0; for (const el of document.querySelectorAll('input, select')) {" +
     "  if (el.value) continue;" +
@@ -200,7 +205,7 @@ async function fillForm(c, { brand, name }) {
     "  const star = lab.querySelector('span'); if (!star || star.textContent.trim() !== '*') continue;" +
     "  const box = lab.parentElement; if (!box) continue;" +
     "  const btns = [...box.querySelectorAll('button')]; if (btns.length === 0) continue;" +
-    "  const chosen = btns.find(b => b.style.background && b.style.background !== 'transparent');" +
+    "  const chosen = btns.find(b => { const c = getComputedStyle(b).backgroundColor; return c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)'; });" +
     "  if (!chosen) { btns[0].click(); n++; }" +
     "} return n;");
   await sleep(400);
@@ -248,7 +253,7 @@ await ensureSignedIn(c);
 
 // ── 1) Anlegen ueber den Duplikats-Weg: ein Wille, ein Artikel ───────────────
 await openNewConsignment(c);
-await fillForm(c, { brand: 'Intbrand', name: 'Joint Model' });
+await fillForm(c, { brand: 'Intbrand', name: 'Joint Model', serial: 'JOINT-SN' });
 await captureAlerts(c);
 await clickSel(c, '[data-cn-create]');
 await sleep(600); { const al = await takenAlerts(c); if (al) console.log('   alert:', al); }

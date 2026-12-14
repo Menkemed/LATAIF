@@ -583,43 +583,6 @@ try {
   const LEDGER_BASIS = ledgerMax();
 
   // ══════════════════════════════════════════════════════════════════════
-  // TAX — „Mark paid" im Quartal → tax.record_payment (verlorene Antwort auf PC2)
-  // ══════════════════════════════════════════════════════════════════════
-  await paar({
-    name: 'TAX', op: 'tax.record_payment', lost: '[data-save-error]',
-    route: () => '/analytics',
-    bereit: () => "[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'STOCK')",
-    vorher: () => ({ ids: idSet('tax_payments') }),
-    fuellen: async (c) => {
-      // Der Reiter FINANCE der Auswertung — nicht die gleichnamige Gruppe der Seitenleiste.
-      const r = [await c.ev("const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='FINANCE' && [...(x.parentElement?.querySelectorAll('button')||[])].some(y=>y.textContent.trim()==='STOCK')); if(!b) return 'NO-REITER'; b.click(); return 'OK';")];
-      if (!(await warteBis(c, q(`[data-tax-pay-open="${QKEY}"]`), 30000))) return 'KEIN-QUARTAL:' + QKEY;
-      r.push(await klick(c, `[data-tax-pay-open="${QKEY}"]`));
-      if (!(await warteBis(c, q('[data-tax-pay-save]'), 10000))) return 'KEINE-MASKE';
-      await sleep(400);
-      r.push(await setVal(c, '[data-tax-pay-amount]', '30'));
-      r.push(await setVal(c, '[data-tax-pay-date]', HEUTE));
-      r.push(await klick(c, '[data-tax-pay-source="cash"]'));
-      r.push(await setVal(c, '[data-tax-pay-note]', ' NBR-R6D '));
-      await sleep(250);
-      return alleOk(r);
-    },
-    speichern: (c) => klick(c, '[data-tax-pay-save]'),
-    fertig: (x, v) => neueZeilen('tax_payments', v.ids).length === 1,
-    zu: () => `!${q('[data-tax-pay-save]')}`,
-    keys: ['amount', 'note', 'paidAt', 'quarter', 'source', 'year'],
-    rumpf: (p) => p.amount === 30 && p.note === 'NBR-R6D' && p.source === 'cash' && p.year === JAHR && p.quarter === QUARTAL && p.paidAt === HEUTE,
-    zustand: (x, v) => neueZeilen('tax_payments', v.ids),
-    buchungsZeilen: 2,
-  });
-  {
-    const z = dbQ(BIZ_DB, 'SELECT year, quarter, amount, source, note FROM tax_payments ORDER BY created_at');
-    ok(z.length === 2 && z.every((r) => Number(r.amount) === 30 && r.source === 'cash' && r.note === 'NBR-R6D' && Number(r.quarter) === QUARTAL),
-      `TAX genau zwei Steuerzahlungen im Haus (eine je Rechner, die verlorene Antwort nicht doppelt) (${S(z)})`);
-  }
-  console.log('CENTRAL_UI_R6D_TAX_RUNTIME_PROVED_CANDIDATE');
-
-  // ══════════════════════════════════════════════════════════════════════
   // MONEY — Umbuchung, Gesellschafter, Darlehen anlegen/zurückzahlen/berichtigen
   // ══════════════════════════════════════════════════════════════════════
   await paar({
@@ -1239,8 +1202,9 @@ try {
     speichern: (c) => klick(c, '[data-material-save]'),
     fertig: (x, v) => { const l = neueZeilen('repair_lines', v.ids, 'repair_id = ?', [REP(x)]); return l.length === 1 && !!l[0].expense_id; },
     zu: () => `!${q('[data-material-save]')}`,
-    keys: ['expectedRevision', 'repairId', 'rows'],
-    rumpf: (p, x, v) => p.repairId === REP('C') && p.expectedRevision === v.rev && Array.isArray(p.rows) && p.rows.length === 1
+    // costDate: das Kostendatum der Zeile (f2af6579, Owner 12.11.) — gehört zur Absicht.
+    keys: ['costDate', 'expectedRevision', 'repairId', 'rows'],
+    rumpf: (p, x, v) => p.repairId === REP('C') && p.expectedRevision === v.rev && /^\d{4}-\d{2}-\d{2}$/.test(String(p.costDate)) && Array.isArray(p.rows) && p.rows.length === 1
       && S(Object.keys(p.rows[0]).sort()) === S(ROW_DIAMANT) && p.rows[0].materialKind === 'diamond' && p.rows[0].quantity === 2
       && p.rows[0].caratPerPiece === 0.5 && p.rows[0].totalCost === 120 && p.rows[0].supplierId === LIEF('C'),
     zustand: (x, v) => ({ l: neueZeilen('repair_lines', v.ids), e: neueZeilen('expenses', v.eids) }),
@@ -1522,6 +1486,45 @@ try {
     ok(offen(TRADE.C) === 0 && offen(TRADE.P) === 0, 'SCRAP-CANCEL keine offene Buchung mehr — jede Transaktion des Geschäfts ist umgekehrt');
   }
   console.log('CENTRAL_UI_R6D_METALS_RUNTIME_PROVED_CANDIDATE');
+
+  // Die Umsatzsteuer des Quartals wird ZULETZT bezahlt: seit f2af6579 (Owner 12.11.) nimmt ein bezahltes Quartal keine
+  // Kosten mit einem Kostendatum darin mehr an (z. B. Reparatur-Material). Der Lauf bucht vorher alles in DIESEM Quartal.
+  // ══════════════════════════════════════════════════════════════════════
+  // TAX — „Mark paid" im Quartal → tax.record_payment (verlorene Antwort auf PC2)
+  // ══════════════════════════════════════════════════════════════════════
+  await paar({
+    name: 'TAX', op: 'tax.record_payment', lost: '[data-save-error]',
+    route: () => '/analytics',
+    bereit: () => "[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'STOCK')",
+    vorher: () => ({ ids: idSet('tax_payments') }),
+    fuellen: async (c) => {
+      // Der Reiter FINANCE der Auswertung — nicht die gleichnamige Gruppe der Seitenleiste.
+      const r = [await c.ev("const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='FINANCE' && [...(x.parentElement?.querySelectorAll('button')||[])].some(y=>y.textContent.trim()==='STOCK')); if(!b) return 'NO-REITER'; b.click(); return 'OK';")];
+      if (!(await warteBis(c, q(`[data-tax-pay-open="${QKEY}"]`), 30000))) return 'KEIN-QUARTAL:' + QKEY;
+      r.push(await klick(c, `[data-tax-pay-open="${QKEY}"]`));
+      if (!(await warteBis(c, q('[data-tax-pay-save]'), 10000))) return 'KEINE-MASKE';
+      await sleep(400);
+      r.push(await setVal(c, '[data-tax-pay-amount]', '30'));
+      r.push(await setVal(c, '[data-tax-pay-date]', HEUTE));
+      r.push(await klick(c, '[data-tax-pay-source="cash"]'));
+      r.push(await setVal(c, '[data-tax-pay-note]', ' NBR-R6D '));
+      await sleep(250);
+      return alleOk(r);
+    },
+    speichern: (c) => klick(c, '[data-tax-pay-save]'),
+    fertig: (x, v) => neueZeilen('tax_payments', v.ids).length === 1,
+    zu: () => `!${q('[data-tax-pay-save]')}`,
+    keys: ['amount', 'note', 'paidAt', 'quarter', 'source', 'year'],
+    rumpf: (p) => p.amount === 30 && p.note === 'NBR-R6D' && p.source === 'cash' && p.year === JAHR && p.quarter === QUARTAL && p.paidAt === HEUTE,
+    zustand: (x, v) => neueZeilen('tax_payments', v.ids),
+    buchungsZeilen: 2,
+  });
+  {
+    const z = dbQ(BIZ_DB, 'SELECT year, quarter, amount, source, note FROM tax_payments ORDER BY created_at');
+    ok(z.length === 2 && z.every((r) => Number(r.amount) === 30 && r.source === 'cash' && r.note === 'NBR-R6D' && Number(r.quarter) === QUARTAL),
+      `TAX genau zwei Steuerzahlungen im Haus (eine je Rechner, die verlorene Antwort nicht doppelt) (${S(z)})`);
+  }
+  console.log('CENTRAL_UI_R6D_TAX_RUNTIME_PROVED_CANDIDATE');
 
   // ══════════════════════════════════════════════════════════════════════
   // LEDGER — jede Buchungstransaktion dieses Laufs ist ausgeglichen

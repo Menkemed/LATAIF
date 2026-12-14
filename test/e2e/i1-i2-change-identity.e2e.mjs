@@ -585,10 +585,19 @@ try {
     const log = await primary.ev('return JSON.stringify(window.__i2PushLog || []);');
     ok(/409/.test(String(log)), `S4 der Server antwortet 409 (${String(log).slice(0, 160)})`);
     await pushModus(null);
+    // §15.5 Kaskade (7b8e7105, v0.8.134): eine SPÄTERE Änderung an DEMSELBEN Datensatz hängt vom festgehaltenen Konflikt ab —
+    // sie bleibt ebenfalls sichtbar zurückgehalten (synced 2), statt auf einem ungeklärten Stand aufzusetzen.
     const W2 = MARKE + ' S4b';
     await sende(client, 'customers.update', { id: K2, notes: W2 });
-    ok(await syncRuhe(), 'S4 spätere Änderungen gehen weiter');
-    ok(srvZ(W2).length === 1 && Number(lokalZ(W2)[0]?.synced) === 1 && String(zeile('customers', K2).notes) === W2, 'S4 …einmal auf dem Server, bestätigt, Stand S4b');
+    ok(await syncRuhe(), 'S4 der Abgleich kommt danach zur Ruhe');
+    schutz(srvZ(W2).length === 0 && lokalZ(W2).length === 1 && Number(lokalZ(W2)[0]?.synced) === 2 && String(zeile('customers', K2).notes) === W2,
+      `S4 eine spätere Änderung an DEMSELBEN Kunden bleibt mit dem Konflikt zurückgehalten (Kaskade), lokal gespeichert (Server ${srvZ(W2).length}, lokal ${S(lokalZ(W2))})`);
+    // …andere Datensätze gehen weiter.
+    const W3 = MARKE + ' S4c';
+    await sende(client, 'customers.update', { id: K, notes: W3 });
+    ok(await syncRuhe(), 'S4 spätere Änderungen an anderen Datensätzen gehen weiter');
+    ok(srvZ(W3).length === 1 && Number(lokalZ(W3)[0]?.synced) === 1 && String(zeile('customers', K).notes) === W3,
+      `S4 …einmal auf dem Server, bestätigt, Stand S4c (Server ${srvZ(W3).length}, lokal ${S(lokalZ(W3))})`);
   }
 
   // ── S6 Wiederherstellung einer älteren Sicherung ──────────────────────────────────────────────────────────
@@ -623,7 +632,7 @@ try {
     ok(doppelt === 0, 'GESAMT keine Kennung doppelt auf dem Server');
     const mehrfach = Number(dbQ(SERVER_DB, `SELECT COUNT(*) AS n FROM (SELECT data FROM sync_changelog WHERE data LIKE ? GROUP BY record_id, action, data HAVING COUNT(*) > 1)`, ['%' + MARKE + '%'])[0]?.n ?? -1);
     schutz(mehrfach === 0, `GESAMT kein Inhalt dieses Laufs doppelt auf dem Server (${mehrfach})`);
-    ok(zahl('SELECT COUNT(*) AS n FROM sync_changelog WHERE synced = 0') === 0 && zahl('SELECT COUNT(*) AS n FROM sync_changelog WHERE synced = 2') === 1, 'GESAMT nichts ungesendet, genau der eine Konflikteintrag zurückgehalten');
+    ok(zahl('SELECT COUNT(*) AS n FROM sync_changelog WHERE synced = 0') === 0 && zahl('SELECT COUNT(*) AS n FROM sync_changelog WHERE synced = 2') === 2, `GESAMT nichts ungesendet, genau der Konflikteintrag und seine Folgeänderung (Kaskade) zurückgehalten (${S(dbQ(BIZ_DB, 'SELECT id, table_name, record_id, action, synced FROM sync_changelog WHERE synced != 1 ORDER BY id'))})`);
   }
 
   // ISOLATION: Pfade, Ports, Spuren

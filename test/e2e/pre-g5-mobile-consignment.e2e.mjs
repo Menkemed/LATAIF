@@ -314,7 +314,9 @@ try {
   ok(angemeldet, 'SETUP das Telefon ist angemeldet (echte Seite, echter Zugang)');
 
   /** Die Kommissionsmaske mit den Pflichtangaben fuellen (Kategorie „Watch"). */
-  async function wareFuellen(marke, modell) {
+  // v0.8.113 — der Primary fragt nur bei einem sicheren Signal nach (SKU, Seriennummer, Marke + Referenz);
+  // dieselbe Ware trägt deshalb dieselbe Seriennummer.
+  async function wareFuellen(marke, modell, serie) {
     await phone.ev(`
       const cat = document.getElementById('cnCategory');
       cat.value = 'cat-watch';
@@ -330,6 +332,7 @@ try {
       if (mat) { mat.value = 'Steel'; mat.dispatchEvent(new Event('change')); }
       await new Promise((r) => setTimeout(r, 120));
       return 1;`);
+    if (serie) await setVal(phone, '#cna_serial_number', serie);
   }
 
   // ══ K1 — Erfassen: Einlieferer + Artikel + Kommission mit zwei Fotos ══════════════════════════
@@ -357,7 +360,7 @@ try {
     await fotoLegen(phone, 2); await sleep(500);
     const fotos = await fotoZahl(phone);
 
-    await wareFuellen(MARKE, MODELL);
+    await wareFuellen(MARKE, MODELL, 'SN-' + STEMPEL);
     await setVal(phone, '#cnAgreedPrice', '500');
     await setVal(phone, '#cnPayoutModel', 'percent');
     await setVal(phone, '#cnCommissionRate', '20');
@@ -409,7 +412,7 @@ try {
     await warteBis(phone, `document.querySelectorAll('#cnConsignorResults button').length > 0`, 60000);
     await phone.ev("document.querySelector('#cnConsignorResults button').click(); return 1;");
     await fotoLegen(phone, 3); await sleep(500);
-    await wareFuellen(MARKE, MODELL);
+    await wareFuellen(MARKE, MODELL, 'SN-' + STEMPEL);
     await setVal(phone, '#cnAgreedPrice', '480');
     await setVal(phone, '#cnCommissionRate', '20');
     await klick(phone, '#cnSaveBtn');
