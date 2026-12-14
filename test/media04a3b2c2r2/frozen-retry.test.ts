@@ -12,6 +12,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import initSqlJs from 'sql.js';
+import { track } from '../sync/_group-closer.ts'; // B2-G1: Gruppenabschluss wie sync-service, auf der Testdatenbank
 import { createHash } from 'node:crypto';
 import { applyMediaSchema, MEDIA_ENTITY_SCOPE } from '../../src/core/db/media-schema.ts';
 import {
@@ -71,12 +72,12 @@ function seed(db: any): void {
   for (const t of Object.values(MEDIA_ENTITY_SCOPE)) db.run(`CREATE TABLE IF NOT EXISTS ${t.table} (id TEXT PRIMARY KEY, branch_id TEXT, tenant_id TEXT${t.idCol === 'id' ? '' : `, ${t.idCol} TEXT`})`);
   db.run(`ALTER TABLE products ADD COLUMN images TEXT DEFAULT '[]'`); db.run(`ALTER TABLE products ADD COLUMN name TEXT`);
   db.run(`ALTER TABLE products ADD COLUMN image_hash TEXT`); db.run(`ALTER TABLE products ADD COLUMN image_description TEXT`); db.run(`ALTER TABLE products ADD COLUMN image_embedding TEXT`); db.run(`ALTER TABLE products ADD COLUMN updated_at TEXT`);
-  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT)`);
+  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT, echo_pending INTEGER NOT NULL DEFAULT 0, change_id TEXT, group_id TEXT, group_seq INTEGER, group_size INTEGER, group_checksum TEXT)`); // Spalten wie nach den Migrationen von database.ts (B2-I1/I2)
   db.run(`CREATE TABLE audit_log (id TEXT PRIMARY KEY, branch_id TEXT, module TEXT, entity_type TEXT, entity_id TEXT, action_type TEXT, field_name TEXT, old_value TEXT, new_value TEXT, changed_by TEXT, changed_at TEXT)`);
   db.run(`INSERT INTO tenants (id) VALUES ('t1')`); db.run(`INSERT INTO branches (id, tenant_id) VALUES ('b1','t1')`);
   db.run(`INSERT INTO products (id, branch_id, images, name) VALUES ('p1','b1','[]','Old')`);
 }
-function reopen(SQL: any, disk: Disk) { if (!disk.image) throw new Error('nothing persisted'); return new SQL.Database(disk.image); }
+function reopen(SQL: any, disk: Disk) { if (!disk.image) throw new Error('nothing persisted'); return track(new SQL.Database(disk.image)); }
 const ROLE = 'stock_image';
 const scope: EditScope = { tenantId: 't1', scopeKind: 'branch', branchId: 'b1', entityType: 'product', entityId: 'p1', role: ROLE };
 function orchFor(db: any, gw: FakeGateway, disk: Disk) { return new StockMediaOrchestrator({ gateway: gw, leaseFactory: () => leaseFor(db, disk) }); }
@@ -109,7 +110,7 @@ async function main(): Promise<void> {
 
   // ── §1 incomplete edit → UI retry with the SAME frozen batch → no dup ──
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 1);
     const A = newImg('A');
@@ -132,7 +133,7 @@ async function main(): Promise<void> {
 
   // ── §2 changed draft under the SAME batch id → typed conflict ──────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 2);
     const A = newImg('A'); const B = newImg('B');
@@ -144,7 +145,7 @@ async function main(): Promise<void> {
 
   // ── §3 a deliberately NEW batch id applies the changed draft ───────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 2);
     const A = newImg('A');

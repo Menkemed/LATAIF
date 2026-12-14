@@ -11,6 +11,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import initSqlJs from 'sql.js';
+import { track } from '../sync/_group-closer.ts'; // B2-G1: Gruppenabschluss wie sync-service, auf der Testdatenbank
 import { createHash } from 'node:crypto';
 import { applyMediaSchema, MEDIA_ENTITY_SCOPE } from '../../src/core/db/media-schema.ts';
 import {
@@ -76,13 +77,13 @@ function seed(db: any): void {
   db.run(`ALTER TABLE products ADD COLUMN name TEXT`); db.run(`ALTER TABLE products ADD COLUMN notes TEXT`);
   db.run(`ALTER TABLE products ADD COLUMN image_hash TEXT`); db.run(`ALTER TABLE products ADD COLUMN image_description TEXT`); db.run(`ALTER TABLE products ADD COLUMN image_embedding TEXT`);
   db.run(`ALTER TABLE products ADD COLUMN updated_at TEXT`);
-  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT)`);
+  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT, echo_pending INTEGER NOT NULL DEFAULT 0, change_id TEXT, group_id TEXT, group_seq INTEGER, group_size INTEGER, group_checksum TEXT)`); // Spalten wie nach den Migrationen von database.ts (B2-I1/I2)
   db.run(`CREATE TABLE audit_log (id TEXT PRIMARY KEY, branch_id TEXT, module TEXT, entity_type TEXT, entity_id TEXT, action_type TEXT, field_name TEXT, old_value TEXT, new_value TEXT, changed_by TEXT, changed_at TEXT)`);
   db.run(`INSERT INTO tenants (id) VALUES ('t1'),('t2')`);
   db.run(`INSERT INTO branches (id, tenant_id) VALUES ('b1','t1'),('b2','t2')`);
   db.run(`INSERT INTO products (id, branch_id, images, name, notes, image_embedding) VALUES ('p1','b1','[]','Old Name','n1','[0.1]'),('p2','b2','[]','P2',NULL,NULL)`);
 }
-function reopen(SQL: any, disk: Disk) { if (!disk.image) throw new Error('nothing persisted'); return new SQL.Database(disk.image); }
+function reopen(SQL: any, disk: Disk) { if (!disk.image) throw new Error('nothing persisted'); return track(new SQL.Database(disk.image)); }
 const ROLE = 'stock_image';
 function scopeFor(pid: string, t = 't1', b = 'b1'): EditScope { return { tenantId: t, scopeKind: 'branch', branchId: b, entityType: 'product', entityId: pid, role: ROLE }; }
 function orchFor(db: any, gw: FakeGateway, disk: Disk) { return new StockMediaOrchestrator({ gateway: gw, leaseFactory: () => leaseFor(db, disk) }); }
@@ -119,7 +120,7 @@ async function main(): Promise<void> {
 
   // ── §1 text-only edit → durable UPDATE + exactly one changelog + audit ──
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2);
     const env = await planEdit(orch, scopeFor('p1'), 'te1', [], (b) => b.map((x: any) => keep(x.mediaId)), prodEdit([['name', 'New Name']], ['Old Name'], false));
@@ -132,7 +133,7 @@ async function main(): Promise<void> {
 
   // ── §2 append only → gallery+1, derived invalidated, one changelog/audit ─
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1);
     const A = newImg('p1', 'A');
@@ -149,7 +150,7 @@ async function main(): Promise<void> {
     const abgeleitet = (db: any) => [col(db, 'p1', 'image_hash'), col(db, 'p1', 'image_description'), col(db, 'p1', 'image_embedding')];
     // (a) zweites Foto entfernen, Hauptfoto bleibt → KI-Daten bleiben
     {
-      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
       const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
       await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 3); setze(db);
       await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-rm', [], (b) => [keep(b[0].mediaId), keep(b[2].mediaId)], prodEdit([], [], true)));
@@ -157,7 +158,7 @@ async function main(): Promise<void> {
     }
     // (b) hintere Fotos umsortiert → bleiben
     {
-      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
       const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
       await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 3); setze(db);
       await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-so', [], (b) => [keep(b[0].mediaId), keep(b[2].mediaId), keep(b[1].mediaId)], prodEdit([], [], true)));
@@ -165,7 +166,7 @@ async function main(): Promise<void> {
     }
     // (c) anderes Hauptfoto (Reihenfolge) → verworfen
     {
-      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
       const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
       await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2); setze(db);
       await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-sw', [], (b) => [keep(b[1].mediaId), keep(b[0].mediaId)], prodEdit([], [], true)));
@@ -173,7 +174,7 @@ async function main(): Promise<void> {
     }
     // (d) neues Foto VORN → verworfen
     {
-      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
       const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
       await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1); setze(db);
       const N = newImg('p1', 'N');
@@ -182,7 +183,7 @@ async function main(): Promise<void> {
     }
     // (e) reine Galerie-Änderung OHNE Feldänderung (Handy-Weg) mit neuem Hauptfoto → verworfen, ohne Changelog
     {
-      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
       const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
       await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2); setze(db);
       const vorCl = cnt(db, `SELECT COUNT(*) FROM sync_changelog WHERE record_id='p1'`);
@@ -192,7 +193,7 @@ async function main(): Promise<void> {
     }
     // (f) reine Galerie-Änderung, Hauptfoto bleibt → bleibt
     {
-      const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+      const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
       const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
       await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2); setze(db);
       await orch.applyEditDurably(await planEdit(orch, scopeFor('p1'), 'ai-mob2', [], (b) => [keep(b[0].mediaId)]));
@@ -202,7 +203,7 @@ async function main(): Promise<void> {
 
   // ── §3 delete only ─────────────────────────────────────────────────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 3);
     const env = await planEdit(orch, scopeFor('p1'), 'de1', [], (b) => [keep(b[0].mediaId), keep(b[1].mediaId)], prodEdit([], [], true));
@@ -213,7 +214,7 @@ async function main(): Promise<void> {
 
   // ── §4 text + append + delete in ONE atomic edit ───────────────────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 2);
     const A = newImg('p1', 'A');
@@ -227,7 +228,7 @@ async function main(): Promise<void> {
 
   // ── §5 crash before tx → old text + old gallery, no changelog ──────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1);
     const A = newImg('p1', 'A');
@@ -241,7 +242,7 @@ async function main(): Promise<void> {
 
   // ── §6/§7 save-fail after tx → recovery applies once; retry no dup ─────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1);
     const A = newImg('p1', 'A');
@@ -262,7 +263,7 @@ async function main(): Promise<void> {
 
   // ── §8 product baseline changed under us → conflict ────────────────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1);
     const env = await planEdit(orch, scopeFor('p1'), 'cf1', [], (b) => [keep(b[0].mediaId)], prodEdit([['name', 'Target']], ['Old Name'], false));
@@ -274,7 +275,7 @@ async function main(): Promise<void> {
 
   // ── §9 tenant/branch isolation ─────────────────────────────────────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1);
     await seedGallery(db, gw, disk, 't2', 'b2', 'p2', 1);
@@ -286,7 +287,7 @@ async function main(): Promise<void> {
 
   // ── §10 no base64 ever in products.images ──────────────────────────────
   {
-    const db = new SQL.Database(); seed(db); applyMediaSchema(db);
+    const db = track(new SQL.Database()); seed(db); applyMediaSchema(db);
     const gw = new FakeGateway(); const disk = new Disk(); const orch = orchFor(db, gw, disk);
     await seedGallery(db, gw, disk, 't1', 'b1', 'p1', 1);
     const A = newImg('p1', 'A');

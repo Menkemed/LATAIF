@@ -17,6 +17,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import initSqlJs from 'sql.js';
+import { track } from '../sync/_group-closer.ts'; // B2-G1: Gruppenabschluss wie sync-service, auf der Testdatenbank
 import { createHash } from 'node:crypto';
 import { applyMediaSchema, MEDIA_ENTITY_SCOPE } from '../../src/core/db/media-schema.ts';
 import {
@@ -87,7 +88,7 @@ function seed(db: any): void {
   db.run(`ALTER TABLE products ADD COLUMN image_description TEXT`);
   db.run(`ALTER TABLE products ADD COLUMN image_embedding TEXT`);
   db.run(`ALTER TABLE products ADD COLUMN updated_at TEXT`);
-  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT)`);
+  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT, echo_pending INTEGER NOT NULL DEFAULT 0, change_id TEXT, group_id TEXT, group_seq INTEGER, group_size INTEGER, group_checksum TEXT)`); // Spalten wie nach den Migrationen von database.ts (B2-I1/I2)
   db.run(`CREATE TABLE audit_log (id TEXT PRIMARY KEY, branch_id TEXT, module TEXT, entity_type TEXT, entity_id TEXT, action_type TEXT, field_name TEXT, old_value TEXT, new_value TEXT, changed_by TEXT, changed_at TEXT)`);
   db.run(`INSERT INTO tenants (id) VALUES ('t1')`);
   db.run(`INSERT INTO branches (id, tenant_id) VALUES ('b1','t1')`);
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
 
   // ── §1 the core fix: a text-only edit preserves the whole gallery ─────────
   {
-    const db = new SQL.Database(); applyMediaSchema(db); seed(db);
+    const db = track(new SQL.Database()); applyMediaSchema(db); seed(db);
     const gw = new FakeGateway(); const disk = new Disk();
     await seedGallery(db, gw, disk, 'p1', 1);
     const before = galAll(db, 'p1');
@@ -151,7 +152,7 @@ async function main(): Promise<void> {
 
   // ── §2 idempotent replay (same batchId) — no double audit, gallery intact ──
   {
-    const db = new SQL.Database(); applyMediaSchema(db); seed(db);
+    const db = track(new SQL.Database()); applyMediaSchema(db); seed(db);
     const gw = new FakeGateway(); const disk = new Disk();
     await seedGallery(db, gw, disk, 'p1', 1);
     const orch = orchFor(db, gw, disk);
@@ -166,7 +167,7 @@ async function main(): Promise<void> {
 
   // ── §3 baseline conflict — product moved under us → refuse, touch nothing ──
   {
-    const db = new SQL.Database(); applyMediaSchema(db); seed(db);
+    const db = track(new SQL.Database()); applyMediaSchema(db); seed(db);
     const gw = new FakeGateway(); const disk = new Disk();
     await seedGallery(db, gw, disk, 'p1', 1);
     const before = galAll(db, 'p1');
@@ -185,7 +186,7 @@ async function main(): Promise<void> {
 
   // ── §4 converged replay (already at target) is a clean no-op, not a conflict ─
   {
-    const db = new SQL.Database(); applyMediaSchema(db); seed(db);
+    const db = track(new SQL.Database()); applyMediaSchema(db); seed(db);
     const gw = new FakeGateway(); const disk = new Disk();
     await seedGallery(db, gw, disk, 'p1', 1);
     db.run(`UPDATE products SET name='NewName' WHERE id='p1'`); // already at target
@@ -197,13 +198,13 @@ async function main(): Promise<void> {
 
   // ── §5 durability: the change + the gallery both survive a reopen ─────────
   {
-    const db = new SQL.Database(); applyMediaSchema(db); seed(db);
+    const db = track(new SQL.Database()); applyMediaSchema(db); seed(db);
     const gw = new FakeGateway(); const disk = new Disk();
     await seedGallery(db, gw, disk, 'p1', 1);
     const orch = orchFor(db, gw, disk);
     await orch.applyProductTextEditDurably({ tenantId: 't1', branchId: 'b1', entityId: 'p1', batchId: 'txt-5', productEdit: editName('Durable', 'OldName') });
     ok(disk.image != null, 'a durable checkpoint was written');
-    const re = new SQL.Database(disk.image!);
+    const re = track(new SQL.Database(disk.image!));
     ok(scalar(re, `SELECT name FROM products WHERE id='p1'`) === 'Durable', 'name persisted to disk');
     const reRes = await resolverFor(re, gw).resolveProductMedia('p1');
     ok(reRes.kind === 'media' && reRes.items.length === 1, 'gallery persisted to disk — photo survives reopen');

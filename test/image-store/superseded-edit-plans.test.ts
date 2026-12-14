@@ -9,6 +9,7 @@
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import initSqlJs from 'sql.js';
+import { track } from '../sync/_group-closer.ts'; // B2-G1: Gruppenabschluss wie sync-service, auf der Testdatenbank
 import { applyMediaSchema, MEDIA_ENTITY_SCOPE } from '../../src/core/db/media-schema.ts';
 import { MediaDbCoordinator, editRequestId, type FinalizeInput, type ProductEditIntent } from '../../src/core/media/coordinator.ts';
 import { buildEditPlanEnvelope } from '../../src/core/media/product-media-edit.ts';
@@ -81,7 +82,7 @@ const T = 't1', B = 'b1', ROLE = 'stock_image';
 const OWNER = { userId: 'user-owner', role: 'owner' };
 
 async function world(SQL: any) {
-  const db = new SQL.Database();
+  const db = track(new SQL.Database());
   db.run(`CREATE TABLE tenants (id TEXT PRIMARY KEY)`);
   db.run(`CREATE TABLE branches (id TEXT PRIMARY KEY, tenant_id TEXT)`);
   db.run(`CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT)`);
@@ -92,7 +93,7 @@ async function world(SQL: any) {
     'updated_at TEXT', 'purchase_price REAL NOT NULL DEFAULT 0', 'planned_sale_price REAL', 'min_sale_price REAL', 'notes TEXT']) {
     db.run(`ALTER TABLE products ADD COLUMN ${col}`);
   }
-  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT)`);
+  db.run(`CREATE TABLE sync_changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT, record_id TEXT, branch_id TEXT, action TEXT, data TEXT, synced INTEGER, created_at TEXT, echo_pending INTEGER NOT NULL DEFAULT 0, change_id TEXT, group_id TEXT, group_seq INTEGER, group_size INTEGER, group_checksum TEXT)`); // Spalten wie nach den Migrationen von database.ts (B2-I1/I2)
   db.run(`CREATE TABLE audit_log (id TEXT PRIMARY KEY, branch_id TEXT, module TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
     action_type TEXT NOT NULL, field_name TEXT, old_value TEXT, new_value TEXT, changed_by TEXT, changed_at TEXT NOT NULL)`);
   db.run(`INSERT INTO tenants VALUES ('t1')`);
