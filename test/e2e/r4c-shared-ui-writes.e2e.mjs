@@ -411,6 +411,10 @@ try {
     ok(c.zahlung === true, '7 „Zahlung erfassen" ist auf dem zweiten Rechner sichtbar');
     ok(c.aendern === true, '7 …und „Rechnung aendern" ebenso');
 
+    // Die Seitenleiste klappt ihre Gruppen seit dem Navigations-Umbau ein („Expand all“) — der Link ist dann nicht im DOM.
+    // Wie ein Mensch: Gruppe aufklappen, falls nötig, dann „Invoices“.
+    await primary.ev("let a=document.querySelector('a[href=\"/invoices\"]'); if(!a){ const x=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Expand all'); if(x) x.click(); } return 1;");
+    await sleep(500);
     await primary.ev("const a=document.querySelector('a[href=\"/invoices\"]'); if(a) a.click(); return 1;");
     await sleep(1500);
     await primary.ev("const r=[...document.querySelectorAll('*')].find(e=>e.textContent && e.textContent.trim()==='R4CINV-01'); if(r) r.click(); return 1;");
