@@ -68,7 +68,7 @@ export function useRecordDraft<R extends object, F extends object>(
   const confirmSave = async (form: F): Promise<boolean> => {
     const seen = record;   // der Stand, den dieser Klick gesehen hat
     setNotice('');
-    const r = await confirmDraftSave(conflicts(form), (q) => window.confirm(q), () => geaendertSeit(seen));
+    const r = await confirmDraftSave(conflicts(form), async (q) => await window.confirm(q), () => geaendertSeit(seen));
     if (r === 'stale') setNotice(DRAFT_STALE_NOTICE);
     return r === 'ok';
   };

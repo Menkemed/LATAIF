@@ -448,7 +448,7 @@ pub async fn filialabzug_jetzt(app: tauri::AppHandle, dienst: tauri::State<'_, A
 
 // ── Befehle: Owner (externe Filialen) ────────────────────────────────────────
 
-/// App-Version im Manifest. Nur im E2E-Build per `LATAIF_E2E_ABZUG_APPVERSION` vorgebbar (Nachweis: andere
+/// App-Version im Manifest. Nur im E2E-Build (Testmerkmal, Umgebungsvariable direkt darunter) vorgebbar (Nachweis: andere
 /// Versionsnummern erzwingen kein Update der lesenden Filiale).
 fn abzug_app_version(app: &tauri::AppHandle) -> String {
     #[cfg(feature = "e2e")]
