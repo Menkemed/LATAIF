@@ -18,7 +18,7 @@ Das heißt für jede Umsetzung nach einem freigegebenen Preview:
 
 Diese E2E-Läufe sind rot, ohne dass ein Produktfehler nachgewiesen ist. Sie zählen nicht als Nachweis und nicht als Blocker, solange ihre Abdeckung anderswo steht.
 
-- `c6-release-hardening`: wartet auf `[data-client-mode]`, das es nicht mehr gibt (nicht Teil der Client-Läufe unten, unverändert).
+- Keine. `c6-release-hardening` wurde am 14.12.2026 auf `a[href="/settings"]` umgestellt (`fabda7e2`); Stand der Grundlinie: `docs/ai/test-baseline-2026-12-15.md`.
 
 Entfernt (v0.8.97), jede Prüfung zugeordnet bzw. ersetzt in `docs/ai/client-e2e-coverage.md`:
 - `c5-operational-acceptance`, `client-commercial`, `client-financial`, `client-invoice-lifecycle`, `client-invoice-ui`, `client-masterdata-ui`, `client-transfer-lifecycle`. Sie nutzten die tote Navigation `data-client-area` (seit `71d1fc4`). Ihre noch nicht anderswo laufenden Prüfungen (Ausfall, Neustart, verlorene Antworten, alte Stände, Rennen) stehen jetzt in `pc2-reliability` und `financial-actions` §7/§7b.
