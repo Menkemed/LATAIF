@@ -119,3 +119,18 @@ Filialeinrichtung. Quelle byte-gleich.
 | image-store-migration | 25-min-Limit des Laufs überschritten, ohne Fehler | Laufzeitgrenze, Wiederholung mit 50 min |
 | old-version-release | braucht Quelle mit alten Bildfassungen (IM_SNAP = `snap-2026-11-17T16-04-58`) | Testdaten |
 | 34 Suiten | im gestoppten Volllauf nicht mehr gelaufen | Nachtlauf |
+
+## Produktionsabschluss v0.8.136 (14.12.2026) — V0136_CANONICALLY_CLOSED
+
+- Veröffentlichung: origin/main Fast-Forward 2ba1ee48 → 99be4fb6; annotierter Tag v0.8.136 → d4e928e4; GitHub Public Latest.
+  Öffentlicher Download (Setup, .sig, latest.json) und Updater-Endpunkt byte-gleich mit dem Staging (Setup dfc79c9e…, ohne BOM, Signatur = .sig).
+- Sicherung 2026-12-14_vor-v0.8.136 auf E: und F: (2722 Dateien, geprüft, Manifest gleich, beide Datenbanken ok).
+- Installation des öffentlichen Setups (/S /UPDATE): ExitCode 0, Version 0.8.136, Daten = Sicherung. Installierte exe = Build bis auf
+  die Bundle-Markierung (3 Byte).
+- Erststart durch den Owner; Datumsfilter, Business Reports, Inventory Movements und Mobile bestätigt. Keine künstlichen Vorgänge.
+- Nachprüfung 29/0: Datenbanken heil, kein neues Schema, nur days_in_stock (430) und categories.updated_at (1) durch den Start;
+  Hauptbuch, Lager, Margin-Zeilen, Medien, Additional Costs unverändert; Ausgangskorb leer, Cursor 8490 = Server-Ende; C1 0;
+  keine Filialeinrichtung.
+- Abschlusssicherung 2026-12-14_nach-v0.8.136 auf E: und F: (2722 Dateien, geprüft, Manifest gleich).
+- PC2 bleibt aus und muss vor Gebrauch auf 0.8.136. Filialkonfiguration unverändert.
+- Offene Testbefunde siehe „Offene Testbefunde" oben; Bereinigung und Volllauf separat, isoliert.
