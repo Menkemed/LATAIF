@@ -313,7 +313,18 @@ group('§6 AI-Leitplanken');
   const rust = src('src-tauri/src/bridge.rs');
   const liste = rust.slice(rust.indexOf('pub const REMOTE_OPS'), rust.indexOf('];', rust.indexOf('pub const REMOTE_OPS')));
   // PRE-G5 — genau EINE neue Auskunft: die Duplikatsfrage samt 'Copy details' aus der Autoritaet.
-  ok((liste.match(/OP_[A-Z_]+/g) ?? []).length === 227, '§7 die Registry zaehlt 214 Namen (175 + products.duplicates.get + PARTNER-ITEMS + BULK METAL V1 + STOCK CORRECTION)');
+  // Seit Correct VAT (v0.8.132, 227 Namen) kamen genau drei Namen hinzu, alle am Ende der Liste: item_costs.change +
+  // item_costs.product.get (Additional Costs, b73b60b0) und stock_adjustments.period.get (UX-0136, 091fd1e1).
+  const namen = liste.match(/OP_[A-Z0-9_]+/g) ?? [];
+  ok(namen.length === 230 && J(namen.slice(-4, -1)) === J(['OP_ITEM_COSTS_CHANGE', 'OP_ITEM_COSTS_PRODUCT_GET', 'OP_PRODUCTS_BY_PHOTO_GET'])
+    && namen[namen.length - 1] === 'OP_STOCK_ADJUSTMENTS_PERIOD_GET' && new Set(namen).size === namen.length,
+    `§7 die Registry zaehlt 230 Namen ohne Doppelte (227 bis Correct VAT + ITEM COSTS 2 + STOCK ADJUSTMENTS PERIOD 1; jetzt ${namen.length})`);
+  const perms = src('src/core/bridge/command-permissions.ts');
+  for (const op of ['consignments.create', 'consignments.update', 'consignments.record_sale', 'consignments.record_payout', 'consignments.mark_returned']) {
+    const konst = 'OP_' + op.toUpperCase().replace(/\./g, '_');
+    ok(namen.includes(konst) && new RegExp(`'${op.replace('.', '\\.')}': admin\\('ConsignmentDetail: perm\\.canManageConsignments'\\)`).test(perms),
+      `§7 ${op}: in REMOTE_OPS und weiter nur mit canManageConsignments erlaubt`);
+  }
   ok(/OP_PRODUCTS_DUPLICATES_GET: &str = "products.duplicates.get"/.test(rust), '§7 …und Rust kennt sie namentlich');
   ok(ui.includes("'products.duplicates.get'"), '§7 die Maske fragt sie, statt Duplikate selbst zu suchen');
   const registry = src('src/core/bridge/command-registry.ts');
