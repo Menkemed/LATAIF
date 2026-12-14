@@ -341,6 +341,8 @@ pub const OP_PAGE_COST_CORRECTIONS_GET: &str = "page.cost_corrections.get";
 // Kosten, aendern, entfernen — geprueft und gespeichert am Primary (Primary == PC2); dazu die Auskunft der Karte.
 pub const OP_ITEM_COSTS_CHANGE: &str = "item_costs.change";
 pub const OP_ITEM_COSTS_PRODUCT_GET: &str = "item_costs.product.get";
+// UX-0136 Nr. 8 — gebuchte Bestandskorrekturen eines Zeitraums fuer den Inventory-Report am PC2 (nur lesen).
+pub const OP_STOCK_ADJUSTMENTS_PERIOD_GET: &str = "stock_adjustments.period.get";
 // CENTRAL-UI-PARITY R6E — Angebot, Rechnungs-Lebenszyklus, Nachrichtenprotokoll.
 pub const OP_OFFERS_CREATE: &str = "offers.create";
 pub const OP_OFFERS_UPDATE: &str = "offers.update";
@@ -639,6 +641,8 @@ pub const REMOTE_OPS: &[&str] = &[
     OP_ITEM_COSTS_PRODUCT_GET,
     // v0.8.119 — Search by Photo von PC2 (start/status/cancel), KI + Vergleich nur am Primary.
     OP_PRODUCTS_BY_PHOTO_GET,
+    // UX-0136 Nr. 8 — Bestandskorrekturen im Zeitraum fuer den Inventory-Report (nur lesen).
+    OP_STOCK_ADJUSTMENTS_PERIOD_GET,
 ];
 
 /// Wie lange auf den Renderer gewartet wird, wenn niemand etwas anderes vorgibt.

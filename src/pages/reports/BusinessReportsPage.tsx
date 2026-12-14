@@ -37,10 +37,10 @@ import { useListState } from '@/hooks/useListNav';
 import { calendarPeriodDays, dayRangeToIso } from '@/core/utils/calendar-period';
 import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
 import type { InvoiceLine } from '@/core/models/types';
-import { inventoryMovements, MOVEMENT_LABELS, type MovementSection } from '@/core/reports/inventory-movements';
+import { inventoryMovements, MOVEMENT_LABELS, type AdjustmentLike, type MovementSection } from '@/core/reports/inventory-movements';
 import { postedStockAdjustmentsInPeriod } from '@/core/reports/inventory-movements-read';
-import { readsFromPrimary } from '@/core/data/primary-source';
-import { localReadContext } from '@/core/data/read-context';
+// Fallback der Fernauskunft, solange die Antwort des Primary fehlt (gleiches Objekt, kein Neurechnen).
+const NO_ADJUSTMENTS: { rows: AdjustmentLike[] } = { rows: [] };
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -369,19 +369,18 @@ export function BusinessReportsPage() {
   }, [products, categories, bestand, periodDays, catF]);
 
   // UX-0136 Nr. 8 — Lagerbewegungen im Zeitraum, aus den Belegen, bewertet zum HEUTE gültigen Einkaufspreis.
-  // Kein historischer Anfangs-/Endbestand; Zahlungsstatus egal. Bestandskorrekturen nur lokal (am PC2: Hinweis).
-  const adjustmentsRemote = readsFromPrimary();
+  // Kein historischer Anfangs-/Endbestand; Zahlungsstatus egal. Bestandskorrekturen: Primary/Filialansicht lokal,
+  // PC2 über `stock_adjustments.period.get` vom Primary — dieselbe Abfrage, also dasselbe Ergebnis.
+  const adjustmentsRead = useSharedRead<{ rows: AdjustmentLike[] }>('stock_adjustments.period.get', { from: periodDays.from, to: periodDays.to },
+    (ctx) => ({ rows: postedStockAdjustmentsInPeriod(ctx.branchId, periodDays.from, periodDays.to) }), NO_ADJUSTMENTS, [periodDays.from, periodDays.to]);
   const movements: MovementSection[] = useMemo(() => {
-    let adjustments: ReturnType<typeof postedStockAdjustmentsInPeriod> = [];
-    if (!adjustmentsRemote) {
-      try { adjustments = postedStockAdjustmentsInPeriod(localReadContext().branchId, periodDays.from, periodDays.to); } catch { adjustments = []; }
-    }
+    const adjustments = adjustmentsRead.rows ?? [];
     return inventoryMovements({
       products: products.map(p => ({ id: p.id, name: productDisplayName(p) || p.sku || p.id, purchasePrice: p.purchasePrice || 0, sourceType: p.sourceType, categoryId: p.categoryId })),
       invoices, purchases, salesReturns, purchaseReturns, adjustments,
       range: periodDays, categoryId: catF || undefined,
     });
-  }, [products, invoices, purchases, salesReturns, purchaseReturns, periodDays, catF, adjustmentsRemote]);
+  }, [products, invoices, purchases, salesReturns, purchaseReturns, periodDays, catF, adjustmentsRead]);
 
   // ── Expense Report (Plan §Reports §E)
   const expenseReport = useMemo(() => {
@@ -1009,7 +1008,7 @@ export function BusinessReportsPage() {
               ))}
             </div>
           </Card>
-          <MovementsPanel sections={movements} adjustmentsRemote={adjustmentsRemote} onOpen={(href) => navigate(href)} />
+          <MovementsPanel sections={movements} onOpen={(href) => navigate(href)} />
         </div>
       )}
 
@@ -1273,7 +1272,7 @@ function PeriodInvoiceList({ title, invoices, customerNameOf, onOpen, amountOf, 
 }
 
 // UX-0136 Nr. 8 — Lagerbewegungen im Zeitraum: je Abschnitt Summen eigener Bestand / Kommission und die Belegzeilen.
-function MovementsPanel({ sections, adjustmentsRemote, onOpen }: { sections: MovementSection[]; adjustmentsRemote: boolean; onOpen: (href: string) => void }) {
+function MovementsPanel({ sections, onOpen }: { sections: MovementSection[]; onOpen: (href: string) => void }) {
   const link = { color: '#0F0F10', textDecoration: 'underline', textDecorationColor: '#D5D9DE', cursor: 'pointer' } as const;
   return (
     <Card>
@@ -1288,8 +1287,7 @@ function MovementsPanel({ sections, adjustmentsRemote, onOpen }: { sections: Mov
               {'  '}│ Consignment: {s.consignment.qty} pc · <span className="font-mono"><Bhd v={s.consignment.total}/> BHD</span>
             </span>
           </div>
-          {s.kind === 'ADJUSTMENT' && adjustmentsRemote && <p style={{ color: '#B45309', fontSize: 12 }}>Stock adjustments are only listed on the main PC.</p>}
-          {s.rows.length === 0 && !(s.kind === 'ADJUSTMENT' && adjustmentsRemote) && <p style={{ color: '#6B7280', fontSize: 12, padding: '6px 0' }}>None in this period.</p>}
+          {s.rows.length === 0 && <p style={{ color: '#6B7280', fontSize: 12, padding: '6px 0' }}>None in this period.</p>}
           <div style={{ maxHeight: 320, overflowY: 'auto' }}>
             {s.rows.map(r => (
               <ClickRow key={r.key} dataAttr={{ 'data-report-movement': r.key }}>

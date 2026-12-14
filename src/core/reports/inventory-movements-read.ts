@@ -1,6 +1,6 @@
 // UX-0136 Nr. 8 — gebuchte Bestandskorrekturen eines Zeitraums, nur lesen.
-// Lokal (Primary, Filialansicht). Am PC2 gibt es dafür keine Fernauskunft — die Seite sagt das offen,
-// statt eine leere Liste als „keine Korrekturen" zu zeigen.
+// Primary und Filialansicht lesen lokal; PC2 fragt den Primary über `stock_adjustments.period.get`
+// (stock-adjustment-commands.ts), der genau diese Funktion mit der Filiale des geprüften Absenders ausführt.
 import { query } from '@/core/db/helpers';
 import type { AdjustmentLike } from '@/core/reports/inventory-movements';
 

@@ -14,7 +14,8 @@ import { CommandNotEvaluated, CommandRejected, runRemoteCommand, type CommandOut
 import type { CommandIdentity } from './command-ledger';
 import { BusinessError, registerCommand, type CommandActor, type CommandResult } from './command-registry';
 import { assertHouseBranch } from './remote-create-support';
-import { OP_OLD_STOCK_PAGE_GET, OP_STOCK_PRODUCT_GET } from './store-read-ops';
+import { OP_OLD_STOCK_PAGE_GET, OP_STOCK_ADJUSTMENTS_PERIOD_GET, OP_STOCK_PRODUCT_GET } from './store-read-ops';
+import { postedStockAdjustmentsInPeriod } from '@/core/reports/inventory-movements-read';
 import {
   StockAdjustmentRejected, addOldStockInHouse, cancelStockAdjustmentInHouse, correctInitialQtyInHouse, issueStockInHouse, stockCorrectionsFor,
   type AdjustmentCtx, type StockAdjustmentResult,
@@ -26,7 +27,7 @@ export const OP_STOCK_CANCEL = 'stock_adjustments.cancel';
 export const OP_OLD_STOCK_ADD = 'stock_adjustments.add_old_stock';
 /** INITIAL QTY — die erste Mengeneingabe eines unberührten Artikels berichtigen (nur Owner, keine Buchung). */
 export const OP_STOCK_CORRECT_INITIAL = 'stock_adjustments.correct_initial';
-export { OP_OLD_STOCK_PAGE_GET, OP_STOCK_PRODUCT_GET };
+export { OP_OLD_STOCK_PAGE_GET, OP_STOCK_ADJUSTMENTS_PERIOD_GET, OP_STOCK_PRODUCT_GET };
 
 export class StockPayloadError extends Error {
   readonly code = 'STOCK_PAYLOAD_INVALID';
@@ -122,5 +123,22 @@ registerCommand(OP_OLD_STOCK_PAGE_GET, {
   handler: async (payload, actor): Promise<CommandResult> => {
     const ctx = remoteReadContext(actor ?? (payload as Envelope | null)?.actor);
     return { data: { ...oldStockReconciliationFor(ctx) } };
+  },
+});
+
+// ── UX-0136 Nr. 8 — Bestandskorrekturen im Zeitraum für den Inventory-Report (nur lesen) ──
+// Dieselbe Abfrage wie am Primary lokal; die Filiale kommt allein aus dem geprüften Absender.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+registerCommand(OP_STOCK_ADJUSTMENTS_PERIOD_GET, {
+  kind: 'read',
+  handler: async (payload, actor): Promise<CommandResult> => {
+    const ctx = remoteReadContext(actor ?? (payload as Envelope | null)?.actor);
+    const input = (payload as Envelope | null)?.input ?? {};
+    const day = (v: unknown): string => {
+      if (v === undefined || v === null || v === '') return '';
+      if (typeof v !== 'string' || !DAY.test(v)) throw new BusinessError('INPUT_INVALID', 'from/to must be YYYY-MM-DD');
+      return v;
+    };
+    return { data: { rows: postedStockAdjustmentsInPeriod(ctx.branchId, day(input.from), day(input.to)) } };
   },
 });

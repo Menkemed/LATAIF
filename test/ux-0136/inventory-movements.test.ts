@@ -73,7 +73,23 @@ check('M12 All Time nimmt auch Belege vor dem Monat', all.find((s) => s.kind ===
 const page = src('src/pages/reports/BusinessReportsPage.tsx');
 check('P1 Report zeigt Bewegungen, Bestand und Lagerwert bleiben', page.includes('<MovementsPanel sections={movements}') && page.includes('STOCK VALUE (COST)') && page.includes('ITEMS IN STOCK (CURRENT)'));
 check('P2 Exporte enthalten Summen und Einzelzeilen der Bewegungen', page.includes("['Movements in period (current cost)'") && page.includes("['Movement', 'Date', 'Document', 'Item', 'Stock', 'Qty', 'Current cost', 'Total']"));
-check('P3 am PC2 offener Hinweis statt leerer Korrekturliste', page.includes('Stock adjustments are only listed on the main PC.'));
+// PC2-Parität (Owner 14.12.2026): Korrekturen über den Primary, dieselbe Funktion wie lokal; kein Hinweis mehr.
+check('P3 Seite liest Korrekturen über stock_adjustments.period.get, lokal dieselbe Funktion, kein PC2-Hinweis',
+  page.includes("useSharedRead<{ rows: AdjustmentLike[] }>('stock_adjustments.period.get', { from: periodDays.from, to: periodDays.to },")
+  && page.includes('(ctx) => ({ rows: postedStockAdjustmentsInPeriod(ctx.branchId, periodDays.from, periodDays.to) })')
+  && !page.includes('only listed on the main PC') && !page.includes('readsFromPrimary'));
+const cmd = src('src/core/bridge/stock-adjustment-commands.ts');
+const ops = src('src/core/bridge/store-read-ops.ts');
+const rust = src('src-tauri/src/bridge.rs');
+check('P6 Fernauskunft registriert: Lesevorgang, Filiale aus dem geprüften Absender, Tagesformat geprüft',
+  /registerCommand\(OP_STOCK_ADJUSTMENTS_PERIOD_GET, \{\s*kind: 'read',/.test(cmd)
+  && cmd.includes('const ctx = remoteReadContext(actor ?? (payload as Envelope | null)?.actor);')
+  && cmd.includes('postedStockAdjustmentsInPeriod(ctx.branchId, day(input.from), day(input.to))')
+  && cmd.includes("throw new BusinessError('INPUT_INVALID', 'from/to must be YYYY-MM-DD')"));
+check('P7 Name auf beiden Erlaubnislisten (TS STORE_READ_OPS, Rust REMOTE_OPS) und kein Schreibbefehl',
+  ops.includes("export const OP_STOCK_ADJUSTMENTS_PERIOD_GET = 'stock_adjustments.period.get';") && /STORE_READ_OPS[\s\S]*OP_STOCK_ADJUSTMENTS_PERIOD_GET,\s*\];/.test(ops)
+  && rust.includes('pub const OP_STOCK_ADJUSTMENTS_PERIOD_GET: &str = "stock_adjustments.period.get";') && /OP_PRODUCTS_BY_PHOTO_GET,\s*\/\/[^\n]*\n\s*OP_STOCK_ADJUSTMENTS_PERIOD_GET,\s*\];/.test(rust)
+  && !src('src/core/bridge/command-registry.ts').includes('stock_adjustments.period.get'));
 check('P5 CSV beginnt wie Excel/PDF mit Report, Zeitraum und Filtern', page.includes('downloadCsv(`${base}.csv`, [[title], ...rows])'));
 const read = src('src/core/reports/inventory-movements-read.ts');
 check('P4 nur lesen (kein UPDATE/INSERT/DELETE)', /SELECT \* FROM stock_adjustments/.test(read) && !/UPDATE |INSERT |DELETE /.test(read));

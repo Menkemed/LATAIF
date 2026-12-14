@@ -122,6 +122,8 @@ export const OP_PURCHASE_EDIT_CHECK_GET = 'purchase.edit_check.get';
 export const OP_PAGE_COST_CORRECTIONS_GET = 'page.cost_corrections.get';
 /** Owner 11.12.2026 — „Costs & History" eines Artikels (Einträge, Reparaturen, Übersicht), nur gelesen. */
 export const OP_ITEM_COSTS_PRODUCT_GET = 'item_costs.product.get';
+/** UX-0136 Nr. 8 — gebuchte Bestandskorrekturen eines Zeitraums (Inventory-Report), nur gelesen. */
+export const OP_STOCK_ADJUSTMENTS_PERIOD_GET = 'stock_adjustments.period.get';
 
 /**
  * Die Liste IST die Erlaubnis. Ein Name, der hier fehlt, existiert fuer das Netz nicht — genau
@@ -195,6 +197,7 @@ export const STORE_READ_OPS: readonly string[] = [
   OP_PURCHASE_EDIT_CHECK_GET,
   OP_PAGE_COST_CORRECTIONS_GET,
   OP_ITEM_COSTS_PRODUCT_GET,
+  OP_STOCK_ADJUSTMENTS_PERIOD_GET,
 ];
 
 // Nicht hier — und damit fern nicht aufrufbar — sind nur noch drei Arten von Zugriffen, und keine
