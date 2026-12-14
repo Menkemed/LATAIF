@@ -52,6 +52,11 @@ Primary-Daten unverändert); Rust `bridge_tests` 43/0; Zählpins 229 → 230 / 8
 (bridge, bulk-metal, media, old-stock, opening-accounting, r5c–r7b, sku-improvements, uiparity) — alle grün.
 Exporte (CSV/Excel/PDF) im Preview erneut geprüft: Titel, Summen und Bewegungszeilen = Anzeige.
 
-Bekannte Altfehler (auch auf `main` rot, unverändert): `r6e/credit-note-reversal`, `preg5/mobile-consignment`.
+Die beiden Altfehler (auch auf `main` rot) sind behoben (14.12.). Beide waren veraltete Testerwartungen, kein Produktfehler:
+
+- `r6e/credit-note-reversal` (jetzt 164/0): Die Bestandsliste aller Dateien, die `credit_notes` lesen, kannte `src/core/invoices/vat-correction.ts` (Correct VAT, v0.8.132) nicht. Der Code sperrt Correct VAT nur bei lebender Retoure (`status != 'REJECTED'`) oder wirksamer Gutschrift (`status != 'CANCELLED'`), genau wie Datumsverschiebung und Einstandsberichtigung. Eine stornierte Retoure samt Gutschrift sperrt also nicht mehr. Korrektur: Datei eingeordnet. Neue Prüfung, dass alle drei Sperren genau diese Bedingungen haben. Storno, VAT, Zahlungen, Hauptbuch und Bestand prüfen die übrigen 160 Fälle des Tests weiterhin unverändert.
+- `preg5/mobile-consignment` (jetzt 113/0): Die festgehaltene Registry-Zahl 227 stammte von Correct VAT. Danach kamen genau drei Namen am Ende hinzu: `item_costs.change`, `item_costs.product.get` (b73b60b0) und `stock_adjustments.period.get` (091fd1e1). Korrektur: Zahl 230 mit Namen und Position der Zugänge und ohne Doppelte. Neue Prüfung, dass die fünf Consignment-Befehle in REMOTE_OPS stehen und weiter nur mit `canManageConsignments` erlaubt sind.
+
+Nachbartests `test/r6e` und `test/preg5` (ohne E2E) 10/10 grün, TS-Gate grün.
 Testgrenzen: `maint/changelog-schlankung` braucht ein Sicherungs-Manifest der Umgebung; die Preview-DB enthält nur
 einen Verkauf — Einkauf, Retouren und Korrekturen sind über Knotentest und E2E geprüft, nicht im Preview.
