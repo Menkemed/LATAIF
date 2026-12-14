@@ -60,3 +60,22 @@ Die beiden Altfehler (auch auf `main` rot) sind behoben (14.12.). Beide waren ve
 Nachbartests `test/r6e` und `test/preg5` (ohne E2E) 10/10 grün, TS-Gate grün.
 Testgrenzen: `maint/changelog-schlankung` braucht ein Sicherungs-Manifest der Umgebung; die Preview-DB enthält nur
 einen Verkauf — Einkauf, Retouren und Korrekturen sind über Knotentest und E2E geprüft, nicht im Preview.
+
+## Testbereinigung 14.12. (V0136, Teilstand — Volllauf heute Nacht)
+
+Produktfehler behoben:
+- `1c1deca2` Rechnung nur aus Bulk-Zeilen: „Save Changes" blieb gesperrt (wartete auf die Artikelliste). bulk-metal-pc2 30/0.
+- `d468765d` `repairs.add_material`: ein fachliches Nein (Kostendatum geschlossenes Quartal/künftig) meldete der PC2 als
+  „No answer — unclear whether saved" und hielt einen ungeklärten Vorgang fest. Jetzt klares Nein. Pin r6d/gold-parity 304/0.
+
+Veraltete Erwartungen (freigegebene Regeln): i1-i2 S4 §15.5-Kaskade; Duplikatsabfrage nur Marke+Seriennummer (v0.8.113);
+Löschen nur Entwürfe (v0.8.124); VAT-Zahlung vor Quartalskosten (Owner 12.11.); Change method (v0.8.123); Zuschnitt (v0.8.129);
+Lösung A (v0.8.125); E1-Stichtag; Stichtag je Datenbank; WITHOUT-ROWID-Tabelle product_models; Registry 230/140/89.
+Testumgebung: Chip-Erkennung (WebView), frische Profile, Preflight `\\?\`, Rust-Temp-Ordner, Vite-Watcher (EPERM).
+
+Einzeln grün: bulk-metal-pc2, i1-i2, consignment-duplicate-create, consignment-slices, pre-g5-mobile-consignment, r6b, r6d;
+Node-Nachbarn (bridge, r6d, sync, repair) 44/44; TS-Gate 0. Commits `a8f9b07d`…`654d4702`.
+Offen bis Nachtlauf: übrige angepasste E2E-Suiten (Commit `654d4702`, `c4eccfa3`), desktop-contract Gold-Schmuck „product not
+created", collections-card-cache, inventory-modal, image-store-migration (Limit 50 min), old-version-release (IM_SNAP =
+snap-2026-11-17T16-04-58), mobile-price-lock/pre-destructive (Anmeldemaske nach Neustart), r4c (Rechnungsliste Klick), pp14
+(Treiberabsturz), consignment-payout-edit. E2E-Builds vor dem Nachtlauf neu bauen (d468765d ist Frontend).
