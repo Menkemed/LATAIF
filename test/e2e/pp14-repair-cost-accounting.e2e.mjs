@@ -431,7 +431,9 @@ function seedGeschaeft() {
     };
     const reparatur = (id, nr, felder) => insert(db, 'repairs', {
       id, branch_id, repair_number: nr, voucher_code: nr, issue_description: 'PP14 Service', status: 'diagnosed',
-      received_at: now, diagnosed_at: now, images: '[]', item_attributes: '{}', revision: 1, created_at: now, updated_at: now, ...felder,
+      // E1 (Owner 11.12.2026, repair-cost-booking.ts repairCapitalizes): nur eine VOR dem Stichtag angelegte eigene Reparatur bucht
+      // in der alten Form (Inventory, Eigenleistung aktiviert) — genau diese Form prüft PP-13/PP-14; angelegt am 05.11.
+      received_at: now, diagnosed_at: now, images: '[]', item_attributes: '{}', revision: 1, created_at: '2026-11-05T09:00:00.000Z', updated_at: now, ...felder,
     });
     const kostenzeile = (id, rid, lief, betrag) => insert(db, 'repair_lines', {
       id, branch_id, repair_id: rid, position: 1, supplier_id: lief, work_type: 'service', description: 'PP14 Werkstatt',
