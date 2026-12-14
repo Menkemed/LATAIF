@@ -582,7 +582,7 @@ async function main() {
   await clickAttr(app, 'undo', 'inv-a');                 // the only VISIBLE decision is taken back
   await sleep(300);
   await clickSel(app, '[data-testid="inv-save"]');
-  ok(await waitModalClosed(app), '§G3.14 taking a decision back saves and closes');
+  { const zu = await waitModalClosed(app); const txt = zu ? '' : String(await app.ev("return ([...document.querySelectorAll('[role=dialog], .fixed')].map(e => e.innerText).join(' | ') || '').replace(/\\s+/g, ' ').slice(0, 400);")); ok(zu, '§G3.14 taking a decision back saves and closes' + (txt ? ' — ' + txt : '')); }
   ok(checks().length === base + 2, '§G3.14 un-deciding wrote no history — it was never an observation');
   const afterNarrow = sessionItems().filter(r => r.status !== 'to_check').map(r => r.product_id).sort().join();
   ok(afterNarrow === 'inv-b,inv-c', '§G3.14 the hidden items survived while the visible one was removed (' + afterNarrow + ')');

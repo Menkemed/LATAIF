@@ -238,7 +238,7 @@ try {
     && num(SRV_DB, "SELECT COUNT(*) FROM pragma_table_info('sync_changelog') WHERE name = 'group_checksum'") === 1, 'B Server-Migration 22 (Gruppen, Staging) angewandt');
   const basis = dbQ(BIZ_DB, 'SELECT table_name AS t, rows AS n FROM sync_mirror_baseline');
   const eingereiht = basis.reduce((a, r) => a + Number(r.n), 0);
-  ok(fertig && basis.length === 16 && eingereiht === erwartet, `B Recovery-Schnappschuss einmal eingereiht: 16 Tabellen, ${eingereiht} Zeilen (erwartet ${erwartet}), Ausgang leer`);
+  ok(fertig && basis.length === 16 && eingereiht === erwartet, `B Recovery-Schnappschuss einmal eingereiht: 16 Tabellen, ${eingereiht} Zeilen (erwartet ${erwartet}), Ausgang leer` + (fertig ? '' : ` (fertig ${fertig}; dirty ${num(BIZ_DB, 'SELECT COUNT(*) FROM sync_mirror_dirty')}, unsynced ${num(BIZ_DB, 'SELECT COUNT(*) FROM sync_changelog WHERE synced = 0')}; Konsole ${String(await c.ev("return JSON.stringify((window.__e2eLog || []).slice(-5));").catch(() => '-'))}; Text ${String(await c.ev("return document.body.innerText.replace(/\\s+/g, ' ').slice(0, 200);").catch(() => '-'))})`));
   let fehlend = 0;
   for (const t of MIRROR) if (TAB1.includes(t)) fehlend += num(BIZ_DB, `SELECT COUNT(*) FROM ${t}`) - num(SRV_DB, `SELECT COUNT(DISTINCT record_id) FROM sync_changelog WHERE table_name = ?`, [t]) > 0 ? 1 : 0;
   const srvKopf1 = num(SRV_DB, 'SELECT COALESCE(MAX(id),0) FROM sync_changelog');
