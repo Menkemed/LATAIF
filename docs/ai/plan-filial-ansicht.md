@@ -358,3 +358,9 @@ Sonst grün:
 - PC2 bleibt aus und muss vor dem nächsten Einsatz auf 0.8.135 (vorher Ausgangskorb prüfen).
 - Externe Filialen und Google Drive noch nicht eingerichtet (separat).
 - Bekannte Altfehler und Testabdeckungsgrenzen: §14.5 (unverändert), §13.3, §14.4 (Normalmodus der Release-exe erst bei der Installation gestartet, jetzt erfolgt).
+
+## 16. Fortsetzung der Altfehler-Liste (v0.8.136)
+Die Liste aus §14.5 wird für v0.8.136 in `docs/ux-improvements-0136.md` („Testbereinigung 14.12." und „Offene Testbefunde")
+geführt. Behoben seit §14.5: `r6e/credit-note-reversal` (`ada5f71b`), die 14 Node-Fehler (Registry-Pins, Medien-Testgerüste,
+confirm-await, c6-Grenze, process-isolation, e2e-isolation-sweep; changelog-schlankung/a2-stufen waren Testumgebung).
+Weiter offen: `desktop-contract` Gold-Schmuck „product was not created".

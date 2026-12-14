@@ -79,3 +79,43 @@ Offen bis Nachtlauf: übrige angepasste E2E-Suiten (Commit `654d4702`, `c4eccfa3
 created", collections-card-cache, inventory-modal, image-store-migration (Limit 50 min), old-version-release (IM_SNAP =
 snap-2026-11-17T16-04-58), mobile-price-lock/pre-destructive (Anmeldemaske nach Neustart), r4c (Rechnungsliste Klick), pp14
 (Treiberabsturz), consignment-payout-edit. E2E-Builds vor dem Nachtlauf neu bauen (d468765d ist Frontend).
+
+## Release-Vorbereitung v0.8.136 (14.12.2026) — RELEASE-READY, nicht veröffentlicht
+
+Owner-Freigabe „v0.8.136 zur Release-Vorbereitung". Kein Push, kein Tag, keine Veröffentlichung, keine Installation.
+
+### Build-Quelle
+- `d4e928e4` „v0.8.136: Version + Release Notes" (package.json/-lock, tauri.conf.json, Cargo.toml/.lock, `RELEASE_NOTES_v0.8.136.md`)
+  auf Branch `fix/kleine-korrekturen-0136`, enthält origin/main `2ba1ee48` (v0.8.135).
+- Produktänderungen seit v0.8.135: UX 1–13 und K1 (Listen, Business Reports, Lagerbewegungen), PC2-Parität
+  `091fd1e1`, `1c1deca2` (Bulk-Rechnung), `d468765d` (PC2 Reparaturmaterial), `7ad1102d` (confirm-await).
+  Kein neues Schema, keine Änderung an Hauptbuch, Steuer/VAT, NBR-Export, Sync-Verträgen.
+- Teständerungen `654d4702` und `c4eccfa3` sind noch nicht einzeln nachgeprüft (Nachtlauf). Sie sind nicht Teil des
+  Programms und ändern den Build nicht.
+
+### Migrationsprobe v0.8.135 → v0.8.136
+Isolierte Kopie der Sicherung `2026-12-13_nach-v0.8.135` (nur `lataif.db`, Hash = Manifest), E2E-Build von `d4e928e4`,
+Erst- und Zweitstart: **38/0**. Keine neue Tabelle oder Spalte; einzige Startänderungen `products.days_in_stock` (427)
+und `categories.updated_at` (1), wie bisher. Hauptbuch-Salden, Rechnungen, `final_issued_at`, Modellgruppen,
+Medien, Approval-Transfers, `sync_changelog`/`audit_log` unverändert. Keine Wartung, keine Bildmigration, keine
+Filialeinrichtung. Quelle byte-gleich.
+
+### Release-Build (Staging `E:\software\lataif\release-staging\v0.8.136`)
+- Setup `LATAIF_0.8.136_x64-setup.exe` 18 260 569 Byte, SHA-256 `dfc79c9ea0e8ea62…`; `.sig` `e223aaad…`;
+  `latest.json` `bda9c489…` (ohne BOM, Signatur = .sig, URL → v0.8.136); `SHA256SUMS.txt`, `BUILD-INFO.txt`.
+- Updater-Signatur gültig (Schlüssel 6C3EE2144C0C6F91), Gegenprobe abgelehnt.
+- `lataif.exe` 0.8.136, SHA-256 `805e4984…`; keine E2E-Werkzeuge; Frontend 311/311 eingebettet, dist direkt davor gebaut.
+- Programm nicht gestartet (Normalmodus öffnete Produktionsdaten).
+
+### Offene Testbefunde (nicht behoben, kein bestätigter Produktfehler)
+| Suite | Befund | Einordnung |
+|---|---|---|
+| desktop-contract | Gold-Schmuck: Feldvergleich korrigiert (`654d4702`); „product was not created" offen | vorbestehend seit v0.8.134 (Plan §14.5); Anlegen von Schmuck in Produktion täglich genutzt |
+| consignment-payout-edit | Detailseite zeigt „Consignment not found", bevor die Liste geladen ist; Test bricht beim ersten Treffer ab | Test-Zeitpunkt; Seite selbst unverändert |
+| mobile-price-lock, pre-destructive-and-d1 | nach Neustart mit von außen geschriebener Datenbank keine Anmeldemaske | Testgerüst schreibt in die Datenbank; Startweg ungeklärt |
+| r4c-shared-ui-writes | Klick in der Rechnungsliste öffnet die Rechnung am Primary nicht | ungeklärt, Liste in 0136 geändert — Nachtlauf |
+| pp14-repair-cost-accounting | Absturz des Node-Treibers (0xC0000409) ohne Ausgabe | Testprozess |
+| collections-card-cache, inventory-modal | rot unter Fremdlast (eigener Isolationstest parallel / Reste einer abgebrochenen Suite) | Testumgebung, Wiederholung offen |
+| image-store-migration | 25-min-Limit des Laufs überschritten, ohne Fehler | Laufzeitgrenze, Wiederholung mit 50 min |
+| old-version-release | braucht Quelle mit alten Bildfassungen (IM_SNAP = `snap-2026-11-17T16-04-58`) | Testdaten |
+| 34 Suiten | im gestoppten Volllauf nicht mehr gelaufen | Nachtlauf |
