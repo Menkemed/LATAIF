@@ -30,6 +30,7 @@ import { assertHouseBranch } from './remote-create-support';
 import { settleOrderGoldInBhd, reverseOrderGoldSettlement, OrderGoldSettleRejected } from '@/core/gold/order-gold-settle';
 import { VatPeriodFiled } from '@/core/tax/vat-period-lock';
 import { InvoiceActionRejected } from '@/core/invoices/invoice-cancel';
+import { RepairActionRejected } from '@/core/repairs/repair-rules';
 import {
   FinancialPayloadError, expectedRevisionOf, isPlain, optText, positive, reqString,
 } from './financial-commands';
@@ -317,6 +318,9 @@ export function goldDeps(): EngineDeps {
 function urteil<T>(fn: () => T): T {
   try { return fn(); } catch (e) {
     if (e instanceof GoldRejected) throw new CommandRejected(e.code, e.message);
+    // Ein fachliches Nein der Reparatur (z. B. Kostendatum im geschlossenen VAT-Quartal) ist eine klare Antwort, keine Störung —
+    // sonst meldete der PC2 „keine Antwort, unklar ob gespeichert" und legte einen ungeklärten Vorgang an (wie lifecycle-commands).
+    if (e instanceof RepairActionRejected) throw new CommandRejected(e.code, e.message);
     throw e;
   }
 }

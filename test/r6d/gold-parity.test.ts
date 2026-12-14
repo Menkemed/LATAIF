@@ -663,6 +663,9 @@ marker('CENTRAL_UI_R6D_GOLD_ATOMICITY_PROVED');
   ok(o.code === 'MATERIAL_KIND_INVALID', `SECURITY „Labor" bietet die Reparatur-Maske nicht an (${o.code})`);
   o = await fr('repairs.add_material', cmd.runRepairMaterial, { repairId: 'rep-1', expectedRevision: 1, rows: [{ ...MAT_ROWS[0], karat: '21K' }] });
   ok(o.code === 'MATERIAL_FIELD_NOT_APPLICABLE', `SECURITY ein Karat an einem Diamanten (${o.code})`);
+  // v0.8.136 — ein fachliches Nein der Reparatur (Kostendatum) ist eine klare, endgültige Antwort, keine „keine Antwort"-Störung.
+  o = await fr('repairs.add_material', cmd.runRepairMaterial, { repairId: 'rep-1', expectedRevision: 1, rows: MAT_ROWS, costDate: '2099-01-01' });
+  ok(o.code === 'REPAIR_COST_DATE_INVALID' && o.frozen === true, `SECURITY ein künftiges Kostendatum: klares Nein statt Störung (${o.code} frozen ${o.frozen})`);
   ok(snap(db) === before, 'SECURITY keine dieser Anfragen hat etwas geschrieben');
 
   // Rumpf: verbotene und abgeleitete Felder, falsche Zahlen, Buchungsdaten.
