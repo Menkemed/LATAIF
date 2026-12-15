@@ -403,6 +403,8 @@ async function auftragAendern(c, felder) {
   if (!(await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Edit'&&b.parentElement.textContent.includes('Order Receipt'))", 45000))) return 'KEIN-EDIT';
   await c.ev("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Edit'&&b.parentElement.textContent.includes('Order Receipt')).click(); return 1;");
   if (!(await warteBis(c, "document.querySelector('[data-order-save]')", 15000))) return 'KEINE-MASKE';
+  // Diagnose: Zeitpunkt und Anlass, falls die Maske wieder zugeht (Neuaufbau der Seite = Marker weg).
+  await c.ev("window.__maskeLog=[]; const t0=Date.now(); const m=document.querySelector('[data-order-save]'); if (m) m.setAttribute('data-diag-maske','1'); let war=true; new MutationObserver(()=>{ const s=document.querySelector('[data-order-save]'); const jetzt=!!s; if (jetzt!==war) { window.__maskeLog.push({ms:Date.now()-t0, offen:jetzt, gleicherKnoten: !!(s&&s.getAttribute('data-diag-maske')), pfad:location.pathname, nichtGefunden:/Order not found/.test(document.body.innerText)}); war=jetzt; } }).observe(document.body,{childList:true,subtree:true}); return 1;");
   // Die Seite liest beim Oeffnen noch nach und setzt das Formular dabei neu — erst danach tippen,
   // und vor dem Speichern nachsehen, ob jede Eingabe noch dasteht (ein Mensch sieht das auch).
   await sleep(1200);
@@ -423,7 +425,7 @@ async function auftragAendern(c, felder) {
     if (alle) break;
   }
   await sleep(300);
-  if (!(await c.ev("return !!document.querySelector('[data-order-save]');"))) return 'MASKE-ZU:' + String(await c.ev("return location.pathname + ' :: ' + document.body.innerText.replace(/\\s+/g, ' ').slice(0, 500);")) + ' :: ' + r.join(',');
+  if (!(await c.ev("return !!document.querySelector('[data-order-save]');"))) return 'MASKE-ZU:' + String(await c.ev("return JSON.stringify(window.__maskeLog||[])")) + ' :: ' + String(await c.ev("return location.pathname + ' :: ' + document.body.innerText.replace(/\\s+/g, ' ').slice(0, 500);")) + ' :: ' + r.join(',');
   await click(c, '[data-order-save]');
   if (!(await warteBis(c, "!document.querySelector('[data-order-save]')", 45000))) r.push('NICHT-GESPEICHERT:' + (await fehlerAnzeige(c)));
   const schlecht = r.filter((x) => x !== 'OK');
@@ -701,6 +703,8 @@ try {
       `EDIT Marge 400 − 100 und Rest 400 − 120 vom Haus (${S([z.expected_margin, z.remaining_amount])})`);
     ok(Number(z.revision) > revVor, `EDIT die Fassung steigt (${revVor} → ${z.revision})`);
     await geh(primary, '/orders/' + pNormal.id);
+    // Erst wenn die ZIELSEITE steht (ihre Auftragsnummer), sonst trifft „Edit" noch die vorige Auftragsseite (s. Diagnose 8 ms).
+    ok(await warteBis(primary, `location.pathname === ${S('/orders/' + pNormal.id)} && document.body.innerText.includes(${S(String(pNormal.order_number))}) && !document.body.innerText.includes(${S(String((auftragMit('R5E Primary Custom')[0] || {}).order_number))})`, 30000), 'EDIT-PARITAET die Auftragsseite des Primary-Auftrags steht');
     { const ea = await auftragAendern(primary, FELDER.map(([l, v]) => [l, l === 'NOTES' ? 'R5E PC2 geaendert' : v])); ok(ea === 'OK', 'EDIT-PARITAET dieselbe Aenderung am Primary' + (ea === 'OK' ? '' : ' (' + ea + ')')); }
     await warteAuf(() => (dbQ(BIZ_DB, 'SELECT notes FROM orders WHERE id = ?', [pNormal.id])[0] || {}).notes === 'R5E PC2 geaendert');
     const zp = dbQ(BIZ_DB, 'SELECT * FROM orders WHERE id = ?', [pNormal.id])[0] || {};
