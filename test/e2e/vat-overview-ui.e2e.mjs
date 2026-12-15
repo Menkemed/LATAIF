@@ -343,6 +343,8 @@ try {
   c = await startApp(); await waitInvoke(c); await ensureSignedIn(c); await sleep(1500);
   await antwort(c, true);
 
+  // Das Quartal von HEUTE (Tag der Vollzahlung = Endrechnungsdatum, v0.8.108) — geschrieben am 26.09., damals Q3.
+  const HQ = (() => { const d = new Date(); return `${d.getFullYear()}-Q${Math.floor(d.getMonth() / 3) + 1}`; })();
   // J: Rechnung vom 20. Juni, erst heute (Q3) voll bezahlt. F: heute voll bezahlt. P: nur teilbezahlt.
   const ids = {};
   for (const [key, pid] of [['j', 'vo-j'], ['f', 'vo-f'], ['p', 'vo-p']]) {
@@ -370,10 +372,10 @@ try {
   await gehFrisch(c, '/analytics');
   await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='FINANCE')", 20000);
   await clickText(c, 'FINANCE');
-  await warteBis(c, q('[data-vat-quarter="2026-Q3"]'), 30000);
+  await warteBis(c, q(`[data-vat-quarter="${HQ}"]`), 30000);
   const zahl = (sel) => c.ev(`return Number((document.querySelector(${S(sel)})?.textContent || 'NaN').replace(/[^0-9.\\-]/g, ''));`);
-  const q3ui = await zahl('[data-vat-output="2026-Q3"]');
-  const q3export = exportVat('2026-07-01', '2026-10-01');
+  const q3ui = await zahl(`[data-vat-output="${HQ}"]`);
+  const q3export = exportVat(...(() => { const [y, q] = HQ.split('-Q').map(Number); const p = (m) => (m > 12 ? (y + 1) + '-01' : y + '-' + String(m).padStart(2, '0')) + '-01'; return [p(q * 3 - 2), p(q * 3 + 1)]; })());
   const q2da = await exists(c, '[data-vat-quarter="2026-Q2"]');
   ok(Math.abs(q3ui - q3export) < 0.01 && Math.abs(q3export - (lineVat(ids.j) + lineVat(ids.f))) < 0.01,
     `VAT1 Q3 Ausgangs-VAT in der Übersicht ${q3ui} = Exportgrundlage ${q3export} (J + F, J trotz Rechnungsdatum Juni)`);
@@ -384,8 +386,8 @@ try {
     `VAT2 Teilbezahlt getrennt: „${teilText.slice(0, 110)}" — nicht im Q3-Betrag`);
   ok(lineVat(ids.p) > 0 && Math.abs(q3ui - (lineVat(ids.j) + lineVat(ids.f))) < 0.01,
     `VAT2 …P (VAT ${lineVat(ids.p)}) fließt nicht in den ausgewiesenen Q3-Betrag ein`);
-  const netto = await c.ev(`const row=document.querySelector('[data-vat-quarter="2026-Q3"]')?.closest('.flex.items-center.justify-between'); return row ? row.textContent : '';`);
-  ok(/NET OWED/.test(netto) && (await exists(c, '[data-tax-pay-open="2026-Q3"]')),
+  const netto = await c.ev(`const row=document.querySelector('[data-vat-quarter="${HQ}"]')?.closest('.flex.items-center.justify-between'); return row ? row.textContent : '';`);
+  ok(/NET OWED/.test(netto) && (await exists(c, `[data-tax-pay-open="${HQ}"]`)),
     'VAT3 „NET OWED" und „Mark paid" stehen auf der Q3-Zeile der Exportgrundlage');
   ok(/Same basis as the NBR export/.test(await pageText(c)), 'VAT3 …Hinweis auf die Grundlage sichtbar');
 

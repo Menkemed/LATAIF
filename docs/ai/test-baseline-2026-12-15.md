@@ -46,4 +46,19 @@ Rust `cargo test` 1146/0 (4 ignoriert), Node-Sweep 402/402. Erster E2E-Vollauf: 
 - **r7b-pp12-images / -mobile-takeover / -shutdown**: auf das Medienmodell umgestellt; Restbefunde (Byte-Gleichheit der
   PC2-Fotos, Handyfotos in `media_links` nach 195 s nicht gefunden, 518-MB-Schließen während Abgleich) im Nachtlauf belegen.
 
+## Nachtlauf 15./16.12.
+
+E2E 134 grün / 8 rot / 0 Treiberabstürze; cargo test 1146/0 (4 ignoriert, eigener Zielordner target-test); Node-Sweep 402/402.
+Danach vat-overview-ui grün (w6): der Test setzte „heute = Q3“ voraus (geschrieben 26.09.); jetzt Quartal des Laufdatums.
+
+Rot und offen:
+- release-safety-ui VAT1–VAT3: veraltet — seit v0.8.108 hält die Endrechnung ihr Datum bei der ersten Vollzahlung fest
+  (finalization-date.ts); das spätere Verschieben der Zahlung auf Mai ändert das VAT-Quartal nicht mehr. Umbau nötig über
+  „Correct final invoice date“ (ADMIN). Kein Produktfehler belegt.
+- filialansicht-final (Direktstart: `invoke` undefiniert) und runtime-scope-provisioning (Rohmeldung „-“): beide ohne
+  Tauri-Brücke im Fenster? Ursache offen.
+- old-version-release: lief mit IM_SNAP snap-2026-11-10; dokumentierte Quelle ist snap-2026-11-17 (Umgebung, nicht nachgeprüft).
+- r6d-finance-gold TEMPLATE-EDIT [PC2]: Rumpf-Pin, Ursache offen.
+- r7b-pp12-images, r7b-pp12-mobile-takeover; image-store-migration (s. o.).
+
 Marker `CLEAN_TEST_BASELINE_READY` erst bei 0 rot und 0 ungeklärt — Stand 15.12. noch nicht erreicht.
