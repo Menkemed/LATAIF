@@ -118,7 +118,10 @@ const HAKEN = `
     window.fetch = async (...a) => {
       let url = ''; try { url = String(a[0] && a[0].url ? a[0].url : a[0]); } catch (e) { url = ''; }
       if (/\\/api\\/command$/.test(url)) { try { const b = JSON.parse((a[1] && a[1].body) || '{}'); window.__cmds.push({ op: b.op, payload: b.payload }); } catch (e) { /* egal */ } }
-      return of(...a);
+      const res = await of(...a);
+      // Diagnose: welche Fassung liefern die Lesebefehle des Primary für co-ord?
+      try { if (/\\/api\\/command$/.test(url)) { const b = JSON.parse((a[1] && a[1].body) || '{}'); if (/^(page\\.order_(list|detail)|store\\.orders)\\.get$/.test(String(b.op))) { const j = await res.clone().json(); const t = JSON.stringify(j); const i = t.indexOf('"id":"co-ord"'); const m = i < 0 ? ['-'] : [(t.slice(i, i + 6000).match(/"revision":(\\d+)/) || [])[1] + '@' + new Date().toISOString().slice(14, 23)]; (window.__revs = window.__revs || []).push(b.op + ':' + m.join('/')); } } } catch (e) { /* egal */ }
+      return res;
     };
   }
 `;
@@ -578,7 +581,8 @@ try {
     const gebucht = await warteAuf(() => claim().length === 1 && claim()[0].status === 'REFUND_DUE' && Number(claim()[0].amount) === 1, 30000);
     ok(k.every((x) => x === 'OK') && gesperrt === 'OK' && gebucht && Math.abs(snap() - (s0 - 2)) < 0.0005 && Number(ausgabe().amount) === 3 && Number(ausgabe().paid_amount) === 4
       && Number(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM expense_payments WHERE expense_id = ?', [lab?.expense_id])[0]?.n) === 1,
-      `Kostenkorrektur PC2 bezahlt 4 → 3: Wahl Pflicht (Speichern gesperrt), „Claim back" → Rückforderung 1, Zahlung bleibt, Einstand ${snap()} (${S(k)} / ${S(claim())})`);
+      `Kostenkorrektur PC2 bezahlt 4 → 3: Wahl Pflicht (Speichern gesperrt), „Claim back" → Rückforderung 1, Zahlung bleibt, Einstand ${snap()} (${S(k)} / ${S(claim())})`
+      + ` — diag gesperrt=${gesperrt} gebucht=${gebucht} ausgabe=${S(ausgabe())} gutschriften=${S(dbQ(BIZ_DB, "SELECT amount, status, source_type FROM supplier_credits WHERE supplier_id = 'co-arup'"))} zahlungen=${S(dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM expense_payments WHERE expense_id = ?', [lab?.expense_id]))} maske=${S(await client.ev("return [!!document.querySelector('[data-order-cost-edit-amount]'), !!document.querySelector('[data-order-cost-overpay-choice]'), (document.querySelector('[data-order-cost-edit-save]')||{}).disabled, [...document.querySelectorAll('[data-save-error]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,3), (window.__alerts||[]).slice(-3), (window.__revs||[]).slice(-14), (window.__cmds||[]).slice(-3).map(x=>x.op+' '+JSON.stringify(x.payload).slice(0,200))];"))}`);
     const cmd2 = (await befehle(client)).filter((x) => x.op === 'orders.remove_cost' && x.payload?.orderId === ORD && x.payload?.newCost !== undefined);
     const c1 = cmd1[cmd1.length - 1]?.payload, c2 = cmd2[cmd2.length - 1]?.payload;
     ok(c1?.newCost === 4 && c1?.overpayChoice === undefined && c2?.newCost === 3 && c2?.overpayChoice === 'refund',
