@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import os from 'node:os';
 
 const REPO = process.cwd();
-const APP = 'E:/software/lataif/desktop/src-tauri/target/debug/lataif.exe';
+// Das Programm DIESES Arbeitsbaums (vorher fest der Original-Worktree — dort lief ein alter Stand mit 20 statt 22 Server-Migrationen).
+const APP = join(REPO, 'src-tauri/target/debug/lataif.exe');
 const SEED = join(REPO, 'src-tauri/target/debug/examples/e2e_scope_seed.exe');
 const IDENT = 'com.lataif.app.e2e';
 const CDP_PORT = 9223;
@@ -161,7 +162,7 @@ async function main() {
 
   // (4) ALLOW — options from the real server DB (non-default tenant + UUID branches)
   await auth(c, OWNER_PW);
-  try { await waitFor(c, td('rs-phase-configure'), 15000); } catch (e) { throw new Error(String(e && e.message) + ' — rs-error: ' + ((await text(c, td('rs-error'))) || '(leer)') + ' — Phase auth: ' + (await exists(c, td('rs-phase-auth'))) + ' — roh: ' + String(await c.ev('try { await window.__TAURI_INTERNALS__.invoke("mobile_runtime_scope_options", { email: ' + JSON.stringify(OWNER_EMAIL) + ', password: ' + JSON.stringify(OWNER_PW) + ' }); return "ok"; } catch (e) { return String(e && (e.message || e)).replace(/' + OWNER_PW.replace(/[^A-Za-z0-9]/g, '.') + '/g, "***").slice(0, 300); }').catch(() => '-'))); }
+  try { await waitFor(c, td('rs-phase-configure'), 15000); } catch (e) { throw new Error(String(e && e.message) + ' — rs-error: ' + ((await text(c, td('rs-error'))) || '(leer)') + ' — Phase auth: ' + (await exists(c, td('rs-phase-auth'))) + ' — roh: ' + String(await c.ev(`return (async () => { try { await window.__TAURI_INTERNALS__.invoke('mobile_runtime_scope_options', { email: ${S(OWNER_EMAIL)}, password: ${S(OWNER_PW)} }); return 'ok'; } catch (e) { return String(e && (e.message || e)).slice(0, 300); } })();`).catch((x) => 'ev:' + String(x).slice(0, 100))).split(OWNER_PW).join('***')); }
   ok(await exists(c, td('rs-tenant') + ` option[value="${TENANT}"]`), 'non-default tenant offered');
   await setVal(c, td('rs-tenant'), TENANT);
   ok(await exists(c, td('rs-branch') + ` option[value="${BRANCH_A}"]`), 'UUID branch A offered');
