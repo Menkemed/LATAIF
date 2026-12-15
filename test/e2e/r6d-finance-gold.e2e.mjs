@@ -905,6 +905,9 @@ try {
     buchungsZeilen: 0,
   });
 
+  // Die Vorlage entsteht mit dem Tag von HEUTE; der neue Tag muss davon abweichen, sonst ist er keine Änderung
+  // (PC2 schickt nur Geändertes — am 15. eines Monats fehlte dayOfMonth im Rumpf).
+  const NEU_TAG = Number(HEUTE.slice(8)) === 15 ? 16 : 15;
   await paar({
     name: 'TEMPLATE-EDIT', op: 'expenses.template_update',
     route: () => '/expenses',
@@ -914,15 +917,15 @@ try {
       const r = [await klick(c, `[data-template-edit="${TPL[x]}"]`)];
       if (!(await warteBis(c, q('[data-template-save]'), 10000))) return 'KEINE-MASKE';
       r.push(await setVal(c, '[data-template-edit-amount]', '550'));
-      r.push(await setVal(c, '[data-template-edit-day]', '15'));
+      r.push(await setVal(c, '[data-template-edit-day]', String(NEU_TAG)));
       await sleep(250);
       return alleOk(r);
     },
     speichern: (c) => klick(c, '[data-template-save]'),
-    fertig: (x) => Number(zeile('recurring_expense_templates', TPL[x]).amount) === 550 && Number(zeile('recurring_expense_templates', TPL[x]).day_of_month) === 15,
+    fertig: (x) => Number(zeile('recurring_expense_templates', TPL[x]).amount) === 550 && Number(zeile('recurring_expense_templates', TPL[x]).day_of_month) === NEU_TAG,
     zu: () => `!${q('[data-template-save]')}`,
     keys: ['amount', 'dayOfMonth', 'expectedRevision', 'templateId'],
-    rumpf: (p, x, v) => p.templateId === TPL.C && p.amount === 550 && p.dayOfMonth === 15 && p.expectedRevision === v.rev,
+    rumpf: (p, x, v) => p.templateId === TPL.C && p.amount === 550 && p.dayOfMonth === NEU_TAG && p.expectedRevision === v.rev,
     zustand: (x) => zeile('recurring_expense_templates', TPL[x]),
     buchungsZeilen: 0,
   });
