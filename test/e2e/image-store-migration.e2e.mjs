@@ -469,10 +469,19 @@ try {
     const def = JSON.parse(dbQ(BIZ_DB, 'SELECT attributes AS a FROM categories WHERE id = ?', [cat])[0]?.a || '[]');
     const attributes = Object.fromEntries(def.filter((x) => x.required).map((x) => [x.key, x.type === 'number' ? 1 : x.type === 'boolean' ? true : x.options?.length ? (x.type === 'multiselect' ? [x.options[0]] : x.options[0]) : 'IM']));
     const tA = Date.now();
-    const r = await befehl('products.create', { categoryId: cat, brand: 'IM', name: `IM Neu ${cat}`, attributes, stagingIds: [st.j?.stagingId] }, TOKEN);
+    const cidA = randomUUID();
+    const nutzlast = { categoryId: cat, brand: 'IM', name: `IM Neu ${cat}`, attributes, stagingIds: [st.j?.stagingId] };
+    const r = await api('/api/command', { op: 'products.create', commandId: cidA, payload: nutzlast }, TOKEN);
     if (!(r.status === 200 && r.j?.ok)) {   // Befund „outcome unknown": langsam (kommt später an) oder nie?
       const msA = Date.now() - tA; let spaet = null; const endA = Date.now() + 120000;
       while (Date.now() < endA) { spaet = dbQ(BIZ_DB, 'SELECT id, created_at FROM products WHERE name = ?', [`IM Neu ${cat}`])[0] || null; if (spaet) break; await sleep(2000); }
+      // Vertrag bei „outcome unknown": Klären über /api/command/status, Wiederholen NUR mit derselben Kennung →
+      // eingefrorene Antwort, keine zweite Wirkung (command-ledger.ts).
+      const klar = await api('/api/command/status', { commandId: cidA, payload: nutzlast }, TOKEN);
+      const wdh = await api('/api/command', { op: 'products.create', commandId: cidA, payload: nutzlast }, TOKEN);
+      const anzahl = dbQ(BIZ_DB, 'SELECT COUNT(*) AS n FROM products WHERE name = ?', [`IM Neu ${cat}`])[0]?.n;
+      ok(r.j?.outcome === 'unknown' && klar.j?.value?.state === 'completed' && wdh.status === 200 && !!wdh.j?.value?.productId && wdh.j.value.productId === spaet?.id && anzahl === 1,
+        `A ${cat}: Antwort offen (${r.status} ${r.j?.error}) → Klärung „${klar.j?.value?.state}", Wiederholung derselben Kennung ${wdh.status} → derselbe Artikel, genau ${anzahl} angelegt`);
       console.log(`      [diag] A ${cat}: Antwort nach ${msA} ms; Artikel danach ${spaet ? 'angekommen ' + S(spaet) + ' nach ' + (Date.now() - tA) + ' ms' : 'nicht angekommen (120 s)'}; Konsole ${S(await primary.ev('return (window.__e2eLog || []).slice(-4);').catch(() => '-'))}`);
     }
     neu[cat] = { id: r.j?.value?.productId, quelle: Math.round(b64.length * 0.75) };
@@ -593,7 +602,8 @@ try {
   ok(invKarte.total === invAll.blobsPresent && invKarte.balanced === 'true', `E Karte zählt ${invKarte.total} Dateien, Summen stimmen`);
   let t = Date.now();
   ok(await maus(primary, '[data-imgmig-dry]') === 'OK', 'E Probelauf gestartet (Maus)');
-  await waitFor(primary, '[data-imgmig-dryresult]', 45 * 60 * 1000);
+  { const tD = Date.now(); const takt = setInterval(async () => { try { console.log(`      [diag] Probelauf nach ${Math.round((Date.now() - tD) / 60000)} min: ${S(await primary.ev('return window.__lataifImageMigration?.state() || null;'))}`.slice(0, 400)); } catch { /* weiter */ } }, 5 * 60 * 1000);
+    try { await waitFor(primary, '[data-imgmig-dryresult]', 45 * 60 * 1000); } finally { clearInterval(takt); } }
   const dryKarte = await primary.ev(`const e=document.querySelector('[data-imgmig-dryresult]'); return { eligible: Number(e.dataset.eligible), total: Number(e.dataset.total), failed: Number(e.dataset.failed), text: e.textContent };`);
   const dryLog = logEintraege().find((l) => l.name.endsWith('-dry') && l.zeilen.some((z) => z.event === 'report'));
   const vorhersage = new Map((dryLog?.zeilen ?? []).filter((z) => z.event === 'planned').map((z) => [z.blobId, z.toBytes]));
