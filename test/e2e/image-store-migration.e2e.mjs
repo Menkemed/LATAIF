@@ -29,6 +29,7 @@ import { maus, tippe } from './_e2e-mouse.mjs';
 import { execFileSync } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, rmSync, readdirSync, statSync, readFileSync, copyFileSync, cpSync } from 'node:fs';
+import { STEUERDATEIEN } from '../../scripts/maint/datenordner-sperre.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -386,9 +387,25 @@ function sicherungsSkript(...a) {
   catch (e) { let out = null; try { out = JSON.parse(String(e.stdout || e.stderr)); } catch { out = { raw: String(e.stdout || e.stderr).slice(0, 300) }; } return { code: e.status ?? 1, out }; }
 }
 /** Fingerabdruck eines ganzen Ordners (Pfade + Inhalte). */
+// Diagnose zu baum(): Pfad → sha256 je Datei, um eine Abweichung benennen zu können (die Prüfung bleibt baum()).
+function baumListe(dir) {
+  const m = new Map();
+  const rec = (d, rel) => { for (const n of readdirSync(d, { withFileTypes: true })) {
+    if (rel === '' && STEUERDATEIEN.has(n.name)) continue;
+    const p = join(d, n.name); if (n.isDirectory()) rec(p, rel + '/' + n.name); else m.set(rel + '/' + n.name, createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 12) + ' ' + statSync(p).size); } };
+  rec(dir, '');
+  return m;
+}
+function baumDiff(a, b) {
+  const out = [];
+  for (const [k, v] of a) if (!b.has(k)) out.push('fehlt ' + k); else if (b.get(k) !== v) out.push(`anders ${k} ${v} → ${b.get(k)}`);
+  for (const k of b.keys()) if (!a.has(k)) out.push('neu ' + k);
+  return `${out.length} Abweichungen: ${out.slice(0, 20).join('; ')}`;
+}
 function baum(dir) {
   const hh = createHash('sha256');
   const rec = (d, rel) => { for (const n of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (rel === '' && STEUERDATEIEN.has(n.name)) continue;   // Steuerdateien der App sind kein Datenstand (s. baumListe)
     const p = join(d, n.name); if (n.isDirectory()) rec(p, rel + '/' + n.name); else { hh.update(rel + '/' + n.name); hh.update(readFileSync(p)); } } };
   rec(dir, '');
   return hh.digest('hex').slice(0, 16);
@@ -535,6 +552,8 @@ try {
   if (!voll.out?.ok) console.log('      VOLLSICHERUNG ' + S(voll).slice(0, 400));
   const vollPruef = sicherungsSkript('pruefen', '--sicherung', join(RUN, 'voll', BNAME)).out;
   const vollBaum = existsSync(join(RUN, 'voll', BNAME, 'Data')) ? baum(join(RUN, 'voll', BNAME, 'Data')) : '';
+  const vollListe = vollBaum ? baumListe(join(RUN, 'voll', BNAME, 'Data')) : new Map();
+  ok(!!vollBaum && [...STEUERDATEIEN].every((n) => !existsSync(join(RUN, 'voll', BNAME, 'Data', n))), 'C Vollsicherung enthält keine Steuerdatei der App (LATAIF-AKTIV.lock, Wartungssperre)');
   ok(voll.code === 0 && voll.out?.ok && vollPruef?.ok && vollPruef.anzahlAbweichungen === 0, `C Vollsicherung (manuelle-sicherung.mjs) vor der Migration: ${voll.out?.dateien} Dateien, geprüft`);
 
   // ── D · PRIMARY + PC2 auf der Kopie; Karten einmal laden (S1-Cache warm mit den ALTEN Bildern) ─────
@@ -801,7 +820,8 @@ try {
   await closeTestWindow(pid, APP); await waitTestImageGone('lataif.exe');
   const rw = sicherungsSkript('zurueckspielen', '--sicherung', join(RUN, 'voll', BNAME), '--ziel', APP_DATA_DIR, '--beiseite', join(RUN, 'beiseite-voll'), '--bestaetigen', BNAME, '--nur-pfad', APP);
   ok(rw.code === 0 && rw.out?.ok, `L2 Vollsicherung zurückgespielt (${S(rw.out).slice(0, 160)})`);
-  ok(vollBaum && baum(APP_DATA_DIR) === vollBaum, 'L2 Datenordner Datei für Datei exakt der Stand vor der Migration (auch historische Fotos, keine Protokolle der Läufe)');
+  { const gleich = !!vollBaum && baum(APP_DATA_DIR) === vollBaum;
+    ok(gleich, 'L2 Datenordner Datei für Datei exakt der Stand vor der Migration (auch historische Fotos, keine Protokolle der Läufe)' + (gleich ? '' : ' — ' + baumDiff(vollListe, baumListe(APP_DATA_DIR)))); }
   const intVoll = integritaet();
   ok(dbQ(BIZ_DB, 'SELECT MAX(generation_no) AS m FROM media_blob_generations')[0]?.m === 1 && intVoll.bad === 0 && intVoll.missing === intVorher.missing && intVoll.n === intVorher.n,
     `L2 nur Generation 1, alle Dateien wie vorher (${S(intVoll)})`);
