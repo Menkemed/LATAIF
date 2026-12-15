@@ -1056,7 +1056,8 @@ try {
   const zahl = (sql, p) => Number(dbQ(BIZ_DB, sql, p)[0]?.n ?? 0);
   async function bis(pruefe, budgetMs = 150000) {
     const t0 = Date.now();
-    while (Date.now() - t0 < budgetMs) { if (pruefe()) return true; await sleep(700); }
+    // Die Aufträge schreibt der Primary zuerst im Speicher; die Prüfung liest die DATEI — vorher spülen (wie r7b-pp12-images).
+    while (Date.now() - t0 < budgetMs) { if (primary) await spuelen(primary).catch(() => null); if (pruefe()) return true; await sleep(700); }
     return false;
   }
   const bytesSha = (b64) => createHash('sha256').update(Buffer.from(String(b64), 'base64')).digest('hex');
@@ -1086,7 +1087,7 @@ try {
       JOIN media_objects o ON o.tenant_id = l.tenant_id AND o.media_id = l.media_id
       JOIN media_blobs b ON b.tenant_id = o.tenant_id AND b.blob_id = o.master_blob_id
       JOIN media_blob_generations g ON g.tenant_id = b.tenant_id AND g.blob_id = b.blob_id AND g.generation_no = b.current_generation_no
-     WHERE l.entity_type = ? AND l.entity_id = ? AND l.media_role = ? AND l.deleted_at IS NULL ORDER BY l.sort_order, l.created_at`, [...FOTO_ROLLE[t], id])
+     WHERE l.entity_type = ? AND l.entity_id = ? AND l.media_role = ? AND l.deleted_at IS NULL ORDER BY l.sort_order, l.created_at`, [FOTO_ROLLE[t][0], id, FOTO_ROLLE[t][1]])
     .map((r) => { let b = Buffer.alloc(0); try { b = readFileSync(join(APP_DATA_DIR, 'media', String(r.k))); } catch { /* fehlt */ }
       return { mid: String(r.mid), url: 'data:image/jpeg;base64,' + b.toString('base64') }; });
   const liste = (t, id) => belegFotos(t, id).map((m) => m.url);
@@ -1185,7 +1186,8 @@ try {
     const s1 = await ablegenH(PH[1]);
     const p2 = await befehl('purchase_inbox.create', { note: 'PP12 Handy-Inbox', photos: [{ stagingId: s1 }] }, HANDY.token);
     INBOX_H = String(dbQ(BIZ_DB, "SELECT id FROM purchase_inbox WHERE note = 'PP12 Handy-Inbox' ORDER BY created_at DESC LIMIT 1")[0]?.id || '');
-    const da = await bis(() => !!REP_H && !!INBOX_H && liste('repairs', REP_H).length === 1 && liste('purchase_inbox', INBOX_H).length === 1);
+    const inboxId = () => String(dbQ(BIZ_DB, "SELECT id FROM purchase_inbox WHERE note = 'PP12 Handy-Inbox' ORDER BY created_at DESC LIMIT 1")[0]?.id || '');
+    const da = await bis(() => { if (!INBOX_H) INBOX_H = inboxId(); return !!REP_H && !!INBOX_H && liste('repairs', REP_H).length === 1 && liste('purchase_inbox', INBOX_H).length === 1; });
     MESS.abholenS = Math.round((Date.now() - t0) / 1000);
     const r = liste('repairs', REP_H).map(jpegInfo), i = liste('purchase_inbox', INBOX_H).map(jpegInfo);
     const roh = [jpegInfo(PH[0]), jpegInfo(PH[1])];
@@ -1193,7 +1195,7 @@ try {
     MESS.handyInbox = { gesendet: kurz(roh[1]), gespeichert: i.map(kurz) };
     MT.phoneRepair = kc.status === 200 && p1.status === 200 && da && r.length === 1 && passt(r[0]) && r[0].sha !== roh[0].sha && zahl('SELECT COUNT(*) AS n FROM customers WHERE id = ?', [KH]) === 1;
     MT.phoneInbox = p2.status === 200 && da && i.length === 1 && passt(i[0]) && i[0].sha !== roh[1].sha;
-    ok(MT.phoneRepair, `HANDY Reparatur übernommen (nach ${MESS.abholenS} s): Foto ${kurz(roh[0])} → ${r.map(kurz)} (≤ 100 000 B, ≤ 1600 px, JPEG, ohne Metadaten), Kunde da (${kc.status}/${p1.status} ${p1.j?.error || ''})`);
+    ok(MT.phoneRepair, `HANDY Reparatur übernommen (nach ${MESS.abholenS} s): Foto ${kurz(roh[0])} → ${r.map(kurz)} (≤ 100 000 B, ≤ 1600 px, JPEG, ohne Metadaten), Kunde da (${kc.status}/${p1.status} ${p1.j?.error || ''})` + (MT.phoneRepair ? '' : ` — diag Ablage ${s0 || '(leer)'}, Antwort ${S(p1.j).slice(0, 200)}, Verknüpfungen ${S(dbQ(BIZ_DB, 'SELECT entity_type, media_role, deleted_at FROM media_links WHERE entity_id = ?', [REP_H]))}, Kette ${S(dbQ(BIZ_DB, 'SELECT (SELECT COUNT(*) FROM media_objects o WHERE o.media_id = l.media_id) AS obj, (SELECT COUNT(*) FROM media_blobs b JOIN media_objects o ON o.master_blob_id = b.blob_id WHERE o.media_id = l.media_id) AS blob, (SELECT COUNT(*) FROM media_blob_generations g JOIN media_blobs b ON b.blob_id = g.blob_id AND g.generation_no = b.current_generation_no JOIN media_objects o ON o.master_blob_id = b.blob_id WHERE o.media_id = l.media_id) AS gen FROM media_links l WHERE l.entity_id = ?', [REP_H]))}, liste ${liste('repairs', REP_H).length}`));
     ok(MT.phoneInbox, `HANDY Inbox-Foto übernommen: ${kurz(roh[1])} → ${i.map(kurz)} (${p2.status} ${p2.j?.error || ''})`);
   }
 
