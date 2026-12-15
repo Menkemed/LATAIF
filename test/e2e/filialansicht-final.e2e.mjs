@@ -246,6 +246,8 @@ try {
   const B = FIL['Babul Bahrain'];
   const roh = viewerStart('Babul Bahrain', B.id, B.ordner, B.cdp);
   v = await attach(B.cdp, /tauri\.localhost\//, 60000);
+  // Beim Anhängen kann die Seite noch laden: erst die Tauri-Brücke abwarten, dann fragen.
+  { const end = Date.now() + 30000; while (Date.now() < end && !(await v.ev('return !!window.__TAURI_INTERNALS__;').catch(() => false))) await sleep(300); }
   const infoErr = await invokeErr(v, 'filialansicht_info');
   ok(/NICHT_BERECHTIGT/.test(infoErr), `Direktstart ohne Eintrag: Info abgelehnt (${infoErr.slice(0, 60)})`);
   ok(/NICHT_BERECHTIGT/.test(await invokeErr(v, 'filialansicht_entsperren', { passwort: B.pw })), 'Direktstart ohne Eintrag: Entsperren mit richtigem Passwort abgelehnt');
