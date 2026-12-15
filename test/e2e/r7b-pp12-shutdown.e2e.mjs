@@ -1206,10 +1206,12 @@ try {
    */
   async function abgleichLaeuft(tok, budgetMs = 90000) {
     const name = `PP12 vor dem Schließen ${Date.now()}`;
+    // Die Marke VOR der Buchung setzen: der Push kann sofort nach dem Schreiben starten — noch bevor die Datei die Zeile
+    // zeigt (fertig). Danach gesetzt, lag der Pushstart vor der Marke und blieb unsichtbar (2 von 3 Läufen, schneller Build).
+    await primary.ev('window.__sdMerk("warte auf Abgleich"); return 1;');
     const t0 = performance.now();
     await befehl('suppliers.create', { name }, tok);
     await fertig('SELECT COUNT(*) AS n FROM suppliers WHERE name = ?', [name], t0);
-    await primary.ev('window.__sdMerk("warte auf Abgleich"); return 1;');
     const tw = Date.now();
     while (Date.now() - tw < budgetMs) {
       try {
