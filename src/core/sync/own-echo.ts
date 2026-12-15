@@ -89,3 +89,45 @@ export function decideOwnEcho(db: OwnEchoDb, c: EchoCandidate, rawData?: string 
   );
   return later.length > 0 && later[0].values.length > 0 ? 'own-superseded' : 'own-current';
 }
+
+/**
+ * F-SYNC-REV — ein belegt EIGENES, aktuelles Echo ('own-current') wird weiter angewendet, darf die Fassung des Datensatzes
+ * aber nicht SENKEN. Die Fassung eines Kopfes (orders, repairs, invoices, offers, sales_returns, agent_transfers …) steigt
+ * auch durch Trigger seiner Positionen/Zahlungen — ohne eigenen Changelog-Eintrag für den Kopf. Das ältere eigene Echo
+ * (z. B. Fassung 21) setzte den Kopf sonst zurück (Befund 16.12.: 24 → 21): die Fassung würde doppelt vergeben, eine
+ * veraltete Änderung könnte wieder passen, eine gültige wird als „changed" abgewiesen.
+ *
+ * VOR `decideOwnEcho` aufrufen (nur lesend, in derselben Transaktion); die zurückgegebene Funktion NACH dem Anwenden. Sie
+ * stellt nur die höhere Fassung wieder her (ein UPDATE mit anderer Fassung löst den Fassungs-Trigger nicht aus). Eigen ist
+ * ein Eintrag nach denselben Belegen wie in `decideOwnEcho`/`claimOwnEcho` (Kennung im eigenen Ausgangskorb für denselben
+ * Datensatz; historisch: ausstehendes Echo mit genau diesem Inhalt). Fremde Einträge, Löschungen und Tabellen ohne
+ * `id`/`revision` bleiben unberührt; ein übersprungenes Echo ('own-superseded') ändert ohnehin nichts.
+ */
+export function keepRevisionForOwnEcho(db: OwnEchoDb, c: EchoCandidate, rawData?: string | null): () => void {
+  const nichts = () => {};
+  if (c.action === 'delete' || !/^[a-z_][a-z0-9_]*$/.test(c.table_name)) return nichts;
+  const cid = typeof c.change_id === 'string' && c.change_id ? c.change_id : null;
+  const mitKennung = cid !== null && hasChangeIdColumn(db);
+  const eigen = mitKennung
+    ? (db.exec(`SELECT 1 FROM sync_changelog WHERE change_id = ? AND table_name = ? AND record_id = ? LIMIT 1`, [cid, c.table_name, c.record_id])[0]?.values?.length ?? 0) > 0
+    : (db.exec(
+      `SELECT 1 FROM sync_changelog WHERE echo_pending = 1 AND synced = 1 ${hasChangeIdColumn(db) ? 'AND change_id IS NULL ' : ''}AND table_name = ? AND record_id = ? AND action = ? AND data = ? LIMIT 1`,
+      [c.table_name, c.record_id, c.action, rawData ?? c.data ?? ''],
+    )[0]?.values?.length ?? 0) > 0;
+  if (!eigen) return nichts;
+  const spalten = (db.exec(`PRAGMA table_info(${c.table_name})`)[0]?.values ?? []).map((v) => String(v[1]));
+  if (!spalten.includes('id') || !spalten.includes('revision')) return nichts;
+  const lies = (): number | null => {
+    const v = db.exec(`SELECT revision FROM ${c.table_name} WHERE id = ? LIMIT 1`, [c.record_id])[0]?.values?.[0]?.[0];
+    const n = v === undefined || v === null ? NaN : Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const vorher = lies();
+  if (vorher === null) return nichts;
+  return () => {
+    const nachher = lies();
+    if (nachher !== null && nachher < vorher) {
+      db.run(`UPDATE ${c.table_name} SET revision = ? WHERE id = ?`, [vorher, c.record_id]);
+    }
+  };
+}
