@@ -104,3 +104,9 @@ required-features = ["e2e"]
 [[example]]
 name = "e2e_first_run_preseed"
 required-features = ["e2e"]
+
+# Nur Debug/E2E: Fremdbibliotheken (Bilddekoder/-kodierer, SQLite u. a.) optimiert bauen, damit die
+# Testlaeufe die Bildnormalisierung nicht 20-30x langsamer als die Release-Version messen.
+# Der eigene Code bleibt unoptimiert mit Debug-Pruefungen; das Release-Profil ist unveraendert.
+[profile.dev.package."*"]
+opt-level = 2
