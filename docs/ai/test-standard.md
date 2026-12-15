@@ -94,3 +94,30 @@ Sicherheitsrelevante Pins, Registry-Prüfungen und Berechtigungsprüfungen werde
 5. Ein veralteter Test wird fachlich korrekt angepasst, mit Owner-Regel in der Commit-Nachricht.
 6. Bei Timing wird auf den Zustand gewartet, nicht die Wartezeit verlängert. Zeigt die Seite keinen Ladezustand, ist das ein Produktmangel.
 7. Bei Testumgebung wird die Umgebung bereinigt und der Test wiederholt.
+
+## Umfang nach Art der Änderung (Owner 16.12.2026)
+
+Ein vollständiger Lauf ist die dokumentierte Ausgangsbasis. Danach wird nach Art der Änderung gezielt geprüft — nicht nach
+jeder Korrektur automatisch ein neuer Volllauf.
+
+| Art der Änderung | Erforderliche Tests |
+|---|---|
+| Veralteter Test korrigiert | nur die betroffenen Tests |
+| Testumgebung / Harness korrigiert | nur die betroffenen Tests |
+| Kleiner Darstellungsfehler | betroffene Tests und Nachbartests |
+| Geschäftslogik geändert | die betroffenen Funktionsbereiche |
+| Sync, Datenintegrität oder Buchhaltung geändert | umfangreiche gezielte Regression (alle berührten Pfade: PC2, Sync, Recovery, Mobile, Buchungen) |
+| Größere Architekturänderung | vollständiger Lauf |
+
+- Bereits bestandene Ergebnisse bleiben gültig, wenn eine **dokumentierte Abhängigkeitsprüfung** zeigt, dass ihr Code und
+  ihre Daten seit dem Lauf nicht berührt wurden (geänderte Dateien gegen die Pfade der Suite).
+- Vollständige Läufe regelmäßig und bei größeren Änderungen. Sicherheitsrelevante oder nicht eindeutig abgrenzbare
+  Änderungen erfordern weiterhin einen vollständigen Lauf.
+- Die Produktions-App ist während der Tests geschlossen (Isolationsprüfungen messen die Produktions-DB).
+
+### Zwei Nachweise, zwei Marker — nie gleichsetzen
+
+- **`CLEAN_TEST_BASELINE_READY`** — alle Suiten (E2E, Rust, Node) grün auf EINEM Git-Stand, ein vollständiger Lauf.
+- **`TARGETED_REGRESSION_GREEN`** — letzter Volllauf auf einem genannten Stand + seitdem gezielte Regression grün auf dem
+  aktuellen Stand; der Bericht nennt Basislauf, Änderungen seitdem, die gelaufenen Suiten und die übernommenen Ergebnisse
+  mit Begründung.
