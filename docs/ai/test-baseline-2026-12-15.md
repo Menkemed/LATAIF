@@ -36,15 +36,55 @@ Rust `cargo test` 1146/0 (4 ignoriert), Node-Sweep 402/402. Erster E2E-Vollauf: 
 - r4c: eingeklappte Navigationsgruppe (`6412d2b9`). r5e: einmaliger ABBRUCH, nicht reproduziert (`b86bf4d9`).
 - e2e-diag-runner: Zeitgrenze wurde nie erkannt, Test-Apps blieben stehen und sperrten den Build (`751f2880`).
 
-## Offen (Ursache nicht abschließend belegt)
+## Abschluss 16.12. — die 8 Restbefunde (Einzelläufe)
 
-- **image-store-migration** (Testquelle `2026-11-16_vor-galerie-wartung`, Limit 180 min): `products.create` über PC2 braucht am
-  Primary ~40 s (Brücke 20 s → `BRIDGE_TIMEOUT`, Artikel kommt danach genau einmal an); der Probelauf über 869 Pläne liefert
-  in 45 min kein Ergebnis. Zuletzt grün bei v0.8.106 (ca9627d7). Debug-Build + 100-MB-Datenbank vor A2; Ursache der
-  Verlangsamung offen (Performance). Kein Geld/Lager/VAT; die Bildmigration ist in Produktion abgeschlossen (17.11.).
-- **runtime-scope-provisioning**: „Operation failed.“ nach korrekter Owner-Anmeldung; Rohmeldung wird jetzt ausgegeben.
-- **r7b-pp12-images / -mobile-takeover / -shutdown**: auf das Medienmodell umgestellt; Restbefunde (Byte-Gleichheit der
-  PC2-Fotos, Handyfotos in `media_links` nach 195 s nicht gefunden, 518-MB-Schließen während Abgleich) im Nachtlauf belegen.
+Alle acht Befunde sind Test- oder Umgebungsfehler, kein Produktfehler. Der Programmcode hat sich nicht geändert (letzte
+Produktänderung `032af18a`). Einzige Build-Änderung: `9ae571dd` (nur das Debug-Profil).
+
+| Suite | Klasse | Ursache / Nachweis | Commit | Einzellauf |
+|---|---|---|---|---|
+| filialansicht-final | Harness | CDP hing am Fenster, bevor `__TAURI_INTERNALS__` geladen war → `invoke` undefiniert; jetzt Warten auf die Brücke | `2684a785` | grün |
+| runtime-scope-provisioning | Harness | Pfad der App fest auf den Original-Worktree `desktop` (alte exe, 20 statt 22 Server-Migrationen → `HistoryDiverged` → „Operation failed.“); jetzt die eigene exe | `30618f7a` | 20/0 |
+| r6d-finance-gold | Test datumsabhängig | Vorlage wird mit dem heutigen Tag angelegt; am 15. änderte die Bearbeitung „auf den 15.“ nichts, PC2 schickte zu Recht keinen Tag mit | `f0d71193` | 645/0 |
+| release-safety-ui | veraltet (v0.8.108 + Stichtag v0.8.109) | Quartal folgt dem festgehaltenen Endrechnungsdatum; Umbau auf „Correct final invoice date“ (ADMIN) | `529f542b` | 21/0 |
+| r7b-pp12-images | Test veraltet | Repair = Klasse main60, Lieferanten-Ausweis = standard: der Primary normalisiert selbst (Owner 14.11.), Bytes ≠ PC2-Bytes; Prüfung auf Vertrag statt Byte-Gleichheit, Behalten-Fälle weiter Byte für Byte | `337c919d` | 22/0 |
+| r7b-pp12-mobile-takeover | Testfehler (meine Umstellung) | Abfrage-Parameter Typ/Rolle/Kennung statt Typ/Kennung/Rolle → nie Treffer; Daten waren vollständig gespeichert (Medienkette geprüft) | `9e8f13f2` | 20/0 |
+| old-version-release | Umgebung | lief im Nachtlauf mit snap-2026-11-10; mit der dokumentierten Quelle snap-2026-11-17 | — | grün |
+| image-store-migration | Umgebung + veraltet | s. u. | `bc4ff760`, `9ae571dd`, `64810d15` | 87/0 |
+
+**image-store-migration im Einzelnen**
+- BRIDGE_TIMEOUT: Der Debug-Build normalisierte Fotos 20–30× langsamer als Release (`bench_normalize_times`, 3000×2000:
+  Debug 9,96 + 5,1 s, Release 0,54 + 0,16 s). `products.create` über PC2 brauchte am Primary ~40 s > Brücke 20 s.
+- Tatsächliche Speicherung und Wiederholungsrisiko: Der Artikel kam bei jedem Timeout **genau einmal** an. Der Test prüft
+  jetzt zusätzlich den Vertrag bei offener Antwort: `/api/command/status` = `completed`, Wiederholung mit derselben
+  Kennung → derselbe Artikel, genau einer (alle 3 Kategorien grün). Die strenge 200-Prüfung bleibt unverändert.
+- Abhilfe ohne Timeout-Erhöhung: `[profile.dev.package."*"] opt-level = 2` (nur Fremdbibliotheken, eigener Code weiter
+  unoptimiert mit Debug-Prüfungen, Release-Profil unverändert). Neu gemessen: 3000×2000 2,35 + 0,50 s; PC2-Anlage 200 in
+  < 20 s; Probelauf 869 Pläne in ~15 min statt ~62 min (Fortschritt alle 5 min protokolliert, gleichmäßig, kein Hänger).
+- L2 „Datenordner exakt“: einzige Abweichung `LATAIF-AKTIV.lock`. Seit v0.8.119 (`4564fd2e`) hält die App diese Sperre;
+  `manuelle-sicherung.mjs` sichert Steuerdateien bewusst nicht und lässt sie beim Zurückspielen liegen. Der Vergleich
+  folgt jetzt derselben Regel; neu geprüft: die Vollsicherung enthält keine Steuerdatei.
+- Abweichung gegenüber v0.8.106: die Sperrdatei gab es damals nicht (L2). Für die Laufzeit fand sich seit `ca9627d7` keine
+  Änderung an Bildpipeline oder Brücke; der Grund für die damals kürzere Laufzeit im Debug-Build ist nicht belegt. Er ist durch
+  das Debug-Profil gegenstandslos: die Prüfungen sind unverändert streng und grün.
+- Nachgewiesen (87/0): 869/869 umgestellt, Probelauf = Ergebnis (0 abweichend), Vergleichsskript ok, Bildgrößen je Klasse,
+  App- und Vollsicherungs-Rückweg, Zuordnungen und Karten wie vorher.
+
+## 147 vs. 142 E2E-Suiten
+
+`find test -name "*.e2e.mjs"` = 147. Der Nachtlauf nahm nur `test/e2e/*` (143) minus image-store (separat) = 142.
+Nicht erfasst waren vier Suiten außerhalb von `test/e2e`: `test/e2e-safety/data-root-isolation`,
+`test/mobile-purchase/mobile-purchase-page`, `test/preg5/mobile-consignment-page`, `test/preg5/mobile-repair-page`.
+Im ersten Vollauf (Liste `e2e-liste.txt`) waren alle 147 enthalten, die vier waren grün. Der Abschlusslauf nimmt alle 147.
+
+## Ignorierte Rust-Tests (4)
+
+| Test | Grund |
+|---|---|
+| `instance_lock.rs:275` | Kindprozess-Hilfe der prozessübergreifenden Sperrtests; wird von diesen gestartet, nie allein |
+| `media/ingest_tests.rs:514` `a_crowded_machine_never_loses_a_prepare_to_a_borrowed_file` | Lasttest, ~2 min; laut Doku bei Änderungen an den Publish-Primitiven mit `--ignored` laufen lassen — im Abschlusslauf einmal ausgeführt |
+| `media/record_image.rs:208` `bench_normalize_times` | Messung ohne Assertions (Zeiten Debug/Release) |
+| `media/record_image.rs:236` `bench_capture_profile` | Messung ohne Assertions |
 
 ## Nachtlauf 15./16.12.
 
