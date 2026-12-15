@@ -305,7 +305,7 @@ function seedBusiness() {
   } finally { try { db.close(); } catch { /* zu */ } }
 }
 
-const inv = (id) => one('SELECT id, status, invoice_number, gross_amount, paid_amount, issued_at FROM invoices WHERE id = ?', [id]);
+const inv = (id) => one('SELECT id, status, invoice_number, gross_amount, paid_amount, issued_at, final_issued_at FROM invoices WHERE id = ?', [id]);
 const payCount = (id) => Number(one('SELECT COUNT(*) n FROM payments WHERE invoice_id = ?', [id]).n);
 const pageText = (c) => c.ev('return document.body.innerText;');
 async function editOeffnen(c, invId) {
@@ -406,12 +406,19 @@ try {
     const r = [await editOeffnen(c, id), await setVal(c, 'input[type=date]', '2026-05-10'), await grund(c, 'E2E Rechnungsdatum Mai')];
     r.push(await speichern(c));
     await warteAuf(() => String(inv(id).issued_at).startsWith('2026-05-10'));
-    r.push(await zahlungenOeffnen(c, id));
-    r.push(await c.ev(`const e=[...document.querySelectorAll('input[type=date]')].pop(); if(!e) return 'NO-DATUM'; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'2026-05-12'); e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); e.dispatchEvent(new FocusEvent('focusout',{bubbles:true})); return 'OK';`));
+    // Seit v0.8.108 hält die Endrechnung ihr Datum bei der ersten Vollzahlung fest; ein später verschobenes Zahlungsdatum
+    // verschiebt das VAT-Quartal nicht mehr. Der Weg dafür ist „Correct final invoice date" (ADMIN, Owner 19.11.):
+    // die abschließende Zahlung und das Endrechnungsdatum wandern gemeinsam.
+    await gehFrisch(c, `/invoices/${id}`);
+    await warteBis(c, q('[data-invoice-correct-final-date]'), 20000);
+    r.push(await klick(c, '[data-invoice-correct-final-date]'));
+    await warteBis(c, q('[data-final-date-input]'), 10000);
+    r.push(await setVal(c, '[data-final-date-input]', '2026-05-12'), await setVal(c, '[data-final-date-reason]', 'E2E Zahlung im Mai erfasst'));
+    r.push(await klick(c, '[data-final-date-save]'));
     const zahlDatum = () => String(dbQ('SELECT received_at FROM payments WHERE invoice_id = ?', [id])[0]?.received_at);
-    await warteAuf(() => zahlDatum().startsWith('2026-05-12'));
+    await warteAuf(() => zahlDatum().startsWith('2026-05-12') && String(inv(id).final_issued_at).startsWith('2026-05-12'));
     const vDiag = String(inv(id).issued_at).startsWith('2026-05-10') ? '' : String(await c.ev("const t=document.body.innerText.replace(/\\s+/g,' '); const m=t.match(/[^.]{0,120}(nothing was changed|rejected|cannot|not saved|before the opening|failed)[^.]{0,120}/i); return (location.pathname + ' ' + (m ? m[0] : '-')).slice(0, 260);").catch(() => '-'));
-    ok(String(inv(id).issued_at).startsWith('2026-05-10') && zahlDatum().startsWith('2026-05-12'), `SETUP V in den Mai gelegt (${alleOk(r)}; Rechnung ${inv(id).issued_at}, Zahlung ${zahlDatum()}; Seite ${vDiag})`);
+    ok(String(inv(id).issued_at).startsWith('2026-05-10') && zahlDatum().startsWith('2026-05-12'), `SETUP V in den Mai gelegt (${alleOk(r)}; Rechnung ${inv(id).issued_at}, Zahlung ${zahlDatum()}, Endrechnung ${inv(id).final_issued_at}; Seite ${vDiag})`);
 
     await gehFrisch(c, '/analytics');
     await warteBis(c, "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='FINANCE')", 20000);
