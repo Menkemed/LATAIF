@@ -1097,7 +1097,8 @@ try {
   async function fotoWaehlen(c, file) {
     await c.send('DOM.enable', {});
     const { root } = await c.send('DOM.getDocument', { depth: -1 });
-    const { nodeIds } = await c.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'input[type="file"][accept="image/*"]' });
+    // Das Hinzufügen-Feld (ImageUpload, `multiple`); das letzte „image/*"-Feld ist das Ersetzen-Feld eines Fotos.
+    const { nodeIds } = await c.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'input[type="file"][accept="image/*"][multiple]' });
     if (!nodeIds || nodeIds.length === 0) return 'KEIN-FELD';
     await c.send('DOM.setFileInputFiles', { files: [file], nodeId: nodeIds[nodeIds.length - 1] });
     return 'OK';
@@ -1152,8 +1153,9 @@ try {
     await spuelen(primary);
     b1 = bilder(REP).map(jpegInfo);
     MESS.repairCreateMs = Math.round(rc.ms);
-    PP.pc2Repair = rc.status === 200 && b1.length === 2 && b1.every(passt) && b1[0].sha === bytesSha(n[0]) && b1[1].sha === bytesSha(n[1]);
-    ok(PP.pc2Repair, `FERN Reparatur, zwei auf PC2 normalisierte Fotos: gespeichert ≤ 100 000 B, JPEG, ≤ 1600 px, ohne EXIF — der Primary prüft und übernimmt sie Byte für Byte (${rc.status} ${rc.j?.error || ''}; ${b1.map(kurz).join(' / ')}; ${MESS.repairCreateMs} ms)`);
+    // Seit 14.11. (Owner, size-profile.ts) bringt der Primary jedes Belegfoto selbst in seine Größenklasse (Reparatur: main60).
+    PP.pc2Repair = rc.status === 200 && b1.length === 2 && b1.every(passt) && b1.every((x) => x.bytes <= 60000) && b1[0].sha !== b1[1].sha;
+    ok(PP.pc2Repair, `FERN Reparatur, zwei auf PC2 normalisierte Fotos: gespeichert ≤ 100 000 B, JPEG, ≤ 1600 px, ohne EXIF — der Primary prüft und bringt sie in die Klasse main60 ≤ 60 000 B (${rc.status} ${rc.j?.error || ''}; ${b1.map(kurz).join(' / ')}; ${MESS.repairCreateMs} ms)`);
     // Ein Rechner, der NICHT vorher normalisiert (alter Client): der Primary rechnet beim Abholen selbst.
     const roh = String(await aufnahme(89, 1000, 667, 0.95));
     const rohInfo = jpegInfo('data:image/jpeg;base64,' + roh);
@@ -1222,7 +1224,7 @@ try {
     LIEF_NEU = String(r.j?.value?.supplierId || '');
     await spuelen(primary);
     const x = jpegInfo(medien('supplier', LIEF_NEU, 'identity_document')[0]?.url || '');
-    PP.supplier = r.status === 200 && passt(x) && x.sha === bytesSha(n[2]);
+    PP.supplier = r.status === 200 && passt(x);   // Ausweis: Klasse standard (≤ 100 000 B), vom Primary normalisiert
     ok(PP.supplier, `FERN Ausweisfoto eines neuen Lieferanten: gespeichert ≤ 100 000 B (${r.status} ${r.j?.error || ''}; ${kurz(x)})`);
   }
   let TRADE = '';
