@@ -285,12 +285,36 @@ const inv = (tag: string): void => {
   inv('J1');
   await move(a.line, 'CONTRIBUTION', 100);
   ok(open(a.line) === 0, 'J1 nach Nachzahlung ausgeglichen');
-  // Verkauf → Preis gesperrt
-  verkauf(DB, 'pw25', lotOf(DB, a.line), 1500, 'full');
-  ok(sperre(a.id, a.line) === 'PURCHASE_EDIT_PARTNER_LINE', 'J1 nach Verkauf gesperrt');
+  // J4 Verkauf 1500 + Abrechnung (Gewinn 300, Anteil 150) → Preis 1200 → 1000 nach Abrechnung: Gewinn 500, Anteil 250, automatisch nachgeführt
+  const v = verkauf(DB, 'pw25', lotOf(DB, a.line), 1500, 'full');
+  await save.settleSaleOnPrimary(v.il);
+  ok(open(a.line) === 750, `J4 nach Abrechnung 600 + 150 (${open(a.line)})`);
+  ok(sperre(a.id, a.line) === null, 'J4 Preis nach Verkauf/Abrechnung korrigierbar');
+  await preis(a.id, a.line, 1000);
+  reload();
+  ok(n(DB, "SELECT COUNT(*) FROM item_partner_movements WHERE invoice_line_id = ? AND kind = 'PROFIT_CORRECTION' AND cancelled_at IS NULL", [v.il]) === 1, 'J4 Gewinnkorrektur automatisch gebucht');
+  ok(open(a.line) === 850, `J4 600 + 250 = 850 (${open(a.line)})`);
+  ok(view(a.line)!.sales.every((x) => x.state === 'SETTLED'), 'J4 Verkauf wieder ausgeglichen (keine offene Korrektur)');
+  inv('J4');
+  // J6 Datum nach Abrechnung: Saldo unverändert
+  await purchaseHouse.editPurchaseOnPrimary(a.id, { reason: 'date', purchaseDate: '2026-09-19' } as never);
+  reload();
+  ok(open(a.line) === 850, `J6 Datumskorrektur ändert den Partnersaldo nicht (${open(a.line)})`);
+  inv('J6');
+}
+
+// ── J5 Partner-Direktzahlung am Einkauf: Preis korrigierbar, nie unter die Direktzahlung; Lieferantenwechsel gesperrt ──
+{
+  const a = await kauf('pw30', 1000, PB50, 1, 0);
+  await save.recordItemMovementOnPrimary({ purchaseLineId: a.line, partnerId: 'pa-b', kind: 'CONTRIBUTION', amount: 500, method: 'supplier', date: '2026-09-21' } as never);
+  reload();
+  await preis(a.id, a.line, 1100);
+  reload();
+  ok(open(a.line) === -50 && n(DB, 'SELECT total_amount FROM purchases WHERE id = ?', [a.id]) === 1100, `J5 Preis 1100 trotz Direktzahlung, Partner schuldet 50 (${open(a.line)})`);
   let c = '';
-  try { await preis(a.id, a.line, 1100); } catch (e) { c = String((e as { code?: unknown }).code); }
-  ok(c !== '' && n(DB, 'SELECT unit_cost FROM stock_lots WHERE purchase_line_id = ?', [a.line]) === 1200, `J1 Korrektur nach Verkauf abgelehnt (${c})`);
+  try { await preis(a.id, a.line, 400); } catch (e) { c = String((e as { code?: unknown }).code); }
+  ok(['PURCHASE_HAS_OFFSET', 'PURCHASE_EDIT_BELOW_CREDIT_SETTLED'].includes(c) && n(DB, 'SELECT total_amount FROM purchases WHERE id = ?', [a.id]) === 1100, `J5 unter die Direktzahlung → Nein, nichts geändert (${c})`);
+  inv('J5');
 }
 
 // ── J2 Senkung 1000 → 800: Partner hat 500 eingezahlt → LATAIF schuldet ihm 100 ──

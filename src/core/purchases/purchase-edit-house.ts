@@ -42,7 +42,7 @@ import { getDatabase } from '@/core/db/database';
 import { query, getNextDocumentNumber } from '@/core/db/helpers';
 import { isClientMode } from '@/core/bridge/client-mode';
 import { trackChange } from '@/core/sync/sync-service';
-import { PURCHASE_HAS_OFFSET, PURCHASE_OFFSET_METHOD, purchaseHasActiveOffsets, purchaseHasOffsetMessage } from './purchase-settled';
+import { PURCHASE_HAS_OFFSET, PURCHASE_OFFSET_METHOD, partnerDirectPaidF, purchaseHasActiveOffsets, purchaseHasOffsetMessage, purchaseHasStlOffsets } from './purchase-settled';
 import { getAvailableStock, syncProductQuantity, trackLotRow, trackProductRow } from '@/core/lots/lot-queries';
 import type { VariantIntent } from '@/core/products/product-models';
 import { purgeProductLeftovers, type LeftoverDb } from '@/core/products/product-leftovers';
@@ -64,7 +64,7 @@ import {
 } from '@/core/identity/identity-media';
 import type { Product, Purchase, PurchaseIdentityReference, PurchasePayment, PurchaseStatus, SupplierSnapshot } from '@/core/models/types';
 import { purchaseLineConsumption, type PurchaseLineConsumption } from './purchase-consumption';
-import { jointLinePriceLock, repriceJointLineInHouse } from '@/core/partners/item-participation-house';
+import { jointLinePriceLock, repriceJointLineInHouse, resettleJointLineInHouse } from '@/core/partners/item-participation-house';
 import { planSoldLineCostCorrection, applySoldLineCostCorrection } from '@/core/invoices/sold-line-cost-correction';
 import {
   restoreSupplierCreditUsage, supplierCreditRestoreIssue, SUPPLIER_CREDIT_RESTORE_MISMATCH,
@@ -812,8 +812,12 @@ export function editPurchaseInHouse(
   if (kinds.length === 0) throw nein('PURCHASE_EDIT_NOTHING', 'Nothing was changed.');
   // B2/B3 — solange eine Verrechnung mit einer Kundenrechnung wirkt: kein Lieferanten-, Datums-, Preis-, Mengen- oder
   // Zeilenwechsel (die Verrechnung zerrisse, oder der Einkauf fiele unter das Beglichene). Notiz/Mitarbeiter/Ausweis bleiben.
-  if (kinds.some((x) => !['NOTES', 'STAFF', 'IDENTITY_PHOTO'].includes(x)) && purchaseHasActiveOffsets(purchaseId)) {
-    throw nein(PURCHASE_HAS_OFFSET, purchaseHasOffsetMessage(`Changing ${kinds.filter((x) => !['NOTES', 'STAFF', 'IDENTITY_PHOTO'].includes(x)).join(', ').toLowerCase()}`));
+  // Owner 16.12. — eine Partner-Direktzahlung (PARTNER-DIRECT) allein sperrt nur Lieferantenwechsel und Zeilenentfernung;
+  // Preis, Menge, Datum und neue Zeilen bleiben korrigierbar, solange der Einkauf nicht unter die Direktzahlungen fällt (unten).
+  const direktAllein = !purchaseHasStlOffsets(purchaseId) && partnerDirectPaidF(purchaseId) > 0;
+  const gesperrt = kinds.filter((x) => !['NOTES', 'STAFF', 'IDENTITY_PHOTO', ...(direktAllein ? ['PRICE', 'QUANTITY', 'DATE', 'ADD_LINE'] : [])].includes(x));
+  if (gesperrt.length > 0 && purchaseHasActiveOffsets(purchaseId)) {
+    throw nein(PURCHASE_HAS_OFFSET, purchaseHasOffsetMessage(`Changing ${gesperrt.join(', ').toLowerCase()}`));
   }
 
   // ── 2. Die Regeln — alle VOR dem ersten Schreiben ──
@@ -1109,6 +1113,9 @@ export function editPurchaseInHouse(
     snapChanged = true;
   }
 
+  if (partnerDirectPaidF(purchaseId) > newTotalF) {
+    throw nein(PURCHASE_HAS_OFFSET, `A partner paid ${B(partnerDirectPaidF(purchaseId)).toFixed(3)} BHD of this purchase directly to the supplier — the purchase cannot become smaller than that. Edit the partner's direct payment first (Partners → item → edit). Nothing was changed`);
+  }
   // e) Der Kopf — EIN Schreiben (die Fassung steigt genau einmal).
   const remainingF = Math.max(0, newTotalF - settledF);
   const status = statusOf(newTotalF, settledF);
@@ -1218,6 +1225,10 @@ export function editPurchaseInHouse(
     actor: { branchId: ctx.branchId, userId: ctx.userId },
   });
   trackChange('purchases', purchaseId, 'update', {});
+  // Owner 16.12. — gemeinsame Zeilen mit neuem Preis: abgerechnete Verkäufe nachführen (nach dem neuen Wareneinsatz).
+  for (const c of changes) {
+    if (c.priceChanged && k.partnerLines.has(String(c.line.id))) resettleJointLineInHouse(String(c.line.id), ctx);
+  }
 
   const over = Number(query('SELECT COALESCE(SUM(amount), 0) AS a FROM supplier_credits WHERE source_purchase_id = ? AND source_return_id IS NULL', [purchaseId])[0]?.a ?? 0);
   return {

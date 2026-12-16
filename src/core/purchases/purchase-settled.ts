@@ -100,6 +100,20 @@ export function purchaseHasActiveOffsets(purchaseId: string): boolean {
   ).length > 0;
 }
 
+/** Owner 16.12. — nur Verrechnungen mit Kundenrechnungen (STL), ohne Partner-Direktzahlungen. */
+export function purchaseHasStlOffsets(purchaseId: string): boolean {
+  return query(`SELECT 1 FROM party_offsets WHERE payable_type = 'PURCHASE' AND payable_id = ? AND status = 'ACTIVE' LIMIT 1`, [purchaseId]).length > 0;
+}
+
+/** Summe der lebenden Partner-Direktzahlungen (PARTNER-DIRECT) an einem Einkauf, in Fils. */
+export function partnerDirectPaidF(purchaseId: string): number {
+  const r = query(
+    `SELECT COALESCE(SUM(amount), 0) AS s FROM purchase_payments WHERE purchase_id = ? AND method = ? AND reference = 'PARTNER-DIRECT' AND voided_at IS NULL`,
+    [purchaseId, PURCHASE_OFFSET_METHOD],
+  )[0];
+  return Math.round((Number(r?.s) || 0) * 1000);
+}
+
 /** Nein-Code einer Änderung, die eine wirksame Verrechnung zerrisse. */
 export const PURCHASE_HAS_OFFSET = 'PURCHASE_HAS_OFFSET';
 export const purchaseHasOffsetMessage = (what: string): string =>

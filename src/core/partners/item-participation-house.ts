@@ -469,7 +469,14 @@ export function saleBasisOf(invoiceLineId: string, branchId: string): SaleBasis 
   const inv = ledgerCogsF(invoiceLineId, 'INVOICE', 'DEBIT');
   const back = ledgerCogsF(invoiceLineId, 'SALES_RETURN_COGS', 'CREDIT');
   // Ohne Wareneinsatz im Hauptbuch (Altzeile) gilt der Einstand der Zeile für die verkaufte Menge.
-  const costF = inv.rows > 0 ? inv.f - back.f : F((Number(r.purchase_price_snapshot) || 0) * qty);
+  // Owner 16.12. — eine Einstandskorrektur im geschlossenen Zeitraum (COST_CORRECTION, eigener Beleg) gehört zum Wareneinsatz der Zeile.
+  const cc = query(
+    `SELECT COALESCE(SUM(CASE e1.direction WHEN 'DEBIT' THEN e1.amount ELSE -e1.amount END), 0) AS t FROM ledger_entries e1
+      WHERE e1.source_module = 'COST_CORRECTION' AND e1.account = 'COGS' AND e1.source_line_id = ? AND e1.reverses_entry_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM ledger_entries e2 WHERE e2.reverses_entry_id = e1.id)`,
+    [invoiceLineId],
+  )[0];
+  const costF = (inv.rows > 0 ? inv.f - back.f : F((Number(r.purchase_price_snapshot) || 0) * qty)) + F(cc?.t);
   const feeF = cardFeeOfLineF(base.invoiceId, invoiceLineId);
   const ohneExtra: SaleBasis = { ...base, pendingReturn: Number(ret?.pending) > 0, qty, netF, costF, feeF, extraF: 0, profitF: netF - costF - feeF };
   // P6 — die Aufwands-Zusatzkosten des Abschnitts, anteilig auf die verkauften (nicht zurückgekommenen) Stücke.
@@ -1602,18 +1609,15 @@ export function jointLinePriceLock(purchaseLineId: string, branchId: string): st
   if (epochs.length !== 1 || e.endedAt !== null || e.key !== purchaseLineId || e.fromRowid !== 0) {
     return 'This item was bought together with a partner and its partnership changed since (takeover or new partners) — its price stays.';
   }
-  if (saleLinesOfEpoch(e, branchId).length > 0) {
-    return 'This item was bought together with a partner and a piece of it is already sold — its price stays (correct the settlement instead).';
-  }
+  // Owner 16.12. — auch nach Verkauf/Abrechnung korrigierbar: der Wareneinsatz der Verkäufe folgt (Rechnung oder Kostenkorrektur),
+  // abgerechnete Verkäufe werden in derselben Transaktion nachgeführt (PROFIT_CORRECTION). Gesperrt bleiben Verrechnungen
+  // zwischen Artikeln, Lieferantenrückgaben und Übernahmen (deren Werte hingen am alten Einstand).
   const fremd = query(
-    `SELECT 1 FROM item_partner_movements WHERE purchase_line_id = ? AND cancelled_at IS NULL AND kind NOT IN ('CONTRIBUTION','PAYOUT') LIMIT 1`,
+    `SELECT 1 FROM item_partner_movements WHERE purchase_line_id = ? AND cancelled_at IS NULL
+        AND kind NOT IN ('CONTRIBUTION','PAYOUT','PROFIT_SHARE','PROFIT_CORRECTION') LIMIT 1`,
     [purchaseLineId],
   ).length > 0;
-  if (fremd) return 'This item was bought together with a partner and has partner bookings beyond payments (offset, return, takeover) — its price stays.';
-  const lots = query(`SELECT qty_total, qty_remaining FROM stock_lots WHERE purchase_line_id = ? AND status != 'CANCELLED'`, [purchaseLineId]);
-  if (lots.some((l) => Number(l.qty_remaining) !== Number(l.qty_total))) {
-    return 'This item was bought together with a partner and not all pieces are in stock — its price stays.';
-  }
+  if (fremd) return 'This item was bought together with a partner and has an offset between items, a supplier return or a takeover booked — its price stays (those values used the old cost).';
   return null;
 }
 
@@ -1636,6 +1640,23 @@ export function repriceJointLineInHouse(purchaseLineId: string, branchId: string
       [B(p.costShareF), B(basisF), B(Math.round(basisF / qty)), purchaseLineId, branchId, p.party, p.partnerId ?? ''],
     );
   }
+}
+
+/**
+ * Owner 16.12. — nach einer Einkaufspreiskorrektur (am Ende der Bearbeitung, nach dem Wareneinsatz): jeden schon abgerechneten
+ * Verkauf der Zeile nachführen (PROFIT_CORRECTION über „Correct settlement"). Kann einer nicht (Sperre, z. B. offene Retoure),
+ * bleibt er als „Correction due" stehen — nichts wird erzwungen.
+ */
+export function resettleJointLineInHouse(purchaseLineId: string, ctx: PartnerItemCtx): number {
+  let n = 0;
+  for (const e of epochsOf(purchaseLineId, ctx.branchId)) {
+    for (const il of saleLinesOfEpoch(e, ctx.branchId)) {
+      const id = il;
+      if (!query(`SELECT 1 FROM item_partner_movements WHERE invoice_line_id = ? AND kind = 'PROFIT_SHARE' AND cancelled_at IS NULL LIMIT 1`, [id]).length) continue;
+      try { settleSaleLineInHouse(id, ctx); n++; } catch (err) { if (!(err instanceof PartnerItemRejected)) throw err; }
+    }
+  }
+  return n;
 }
 
 // ── Storno ──────────────────────────────────────────────────────────────────
