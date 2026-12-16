@@ -20,10 +20,10 @@ import {
 } from './item-participation';
 import {
   cancelItemMovementInHouse, changePartnersInHouse, offsetItemsInHouse, settleSaleLineInHouse,
-  takeOverInHouse,
   type ItemMovementRecorded, type ItemOffsetRecorded, type OwnershipChanged, type PartnerItemCtx, type SaleSettled,
 } from './item-participation-house';
 import { recordAnyItemMovementInHouse } from '@/core/offsets/partner-collected';
+import { takeOverAnyInHouse } from '@/core/offsets/partner-takeover';
 
 // Die Namen der geprüften Fernbefehle (`bridge/partner-item-commands.ts`) — als Wert: die Oberfläche
 // lädt die Befehlsdatei nicht (sie meldet beim Laden ihre Handler an).
@@ -86,7 +86,7 @@ export function cancelItemMovementOnPrimary(movementId: string): Promise<{ cance
   return runOnPrimary(() => cancelItemMovementInHouse(movementId, localCtx()), neuLesen);
 }
 export function takeOverOnPrimary(input: OwnershipChangeInput): Promise<OwnershipChanged> {
-  return runOnPrimary(() => takeOverInHouse(input, localCtx()), neuLesen);
+  return runOnPrimary(() => takeOverAnyInHouse(input, localCtx()), neuLesen);
 }
 export function changePartnersOnPrimary(input: OwnershipChangeInput): Promise<OwnershipChanged> {
   return runOnPrimary(() => changePartnersInHouse(input, localCtx()), neuLesen);
@@ -158,7 +158,7 @@ export async function saveTakeOver(w: ItemWrite, raw: Record<string, unknown>): 
   try { input = ownershipChangeInput(raw, false); } catch (e) { return absage(e); }
   const r = await w.save<{ qty: number; value: number }>(OP_TAKE_OVER, {
     local: async () => { const o = await takeOverOnPrimary(input); return { qty: o.qty, value: o.value }; },
-    remote: () => ({ purchaseLineId: input.purchaseLineId, expectedValue: input.expectedValue }),
+    remote: () => rumpf({ purchaseLineId: input.purchaseLineId, expectedValue: input.expectedValue, agreedPrice: input.agreedPrice, byPartnerId: input.byPartnerId, date: input.date }),
     shape: (v) => ({ qty: Number(v.qty) || 0, value: Number(v.value) || 0 }),
   });
   if (r.kind === 'ok' && w.remote) neuLesen();

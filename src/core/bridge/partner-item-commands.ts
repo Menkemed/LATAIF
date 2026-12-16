@@ -24,9 +24,10 @@ import {
 } from '@/core/partners/item-participation';
 import {
   cancelItemMovementInHouse, changePartnersInHouse, offsetItemsInHouse, settleSaleLineInHouse,
-  takeOverInHouse, type PartnerItemCtx,
+  type PartnerItemCtx,
 } from '@/core/partners/item-participation-house';
 import { recordAnyItemMovementInHouse } from '@/core/offsets/partner-collected';
+import { takeOverAnyInHouse } from '@/core/offsets/partner-takeover';
 
 export const OP_PARTNER_ITEMS_RECORD_MOVEMENT = 'partner_items.record_movement';
 export const OP_PARTNER_ITEMS_SETTLE_SALE = 'partner_items.settle_sale';
@@ -104,7 +105,7 @@ export function parseCancelMovement(raw: unknown): { movementId: string } {
 }
 
 export function parseTakeOver(raw: unknown): OwnershipChangeInput {
-  const r = strict(raw, ['purchaseLineId', 'expectedValue']);
+  const r = strict(raw, ['purchaseLineId', 'expectedValue', 'agreedPrice', 'byPartnerId', 'date']);
   return rule(() => ownershipChangeInput(r, false));
 }
 export function parseChangePartners(raw: unknown): OwnershipChangeInput {
@@ -166,8 +167,9 @@ export function runTakeOver(deps: EngineDeps, identity: CommandIdentity, raw: un
   const input = parseTakeOver(raw);
   return runRemoteCommand(deps, identity, () => {
     assertHouseBranch(identity);
-    const r = urteil(() => takeOverInHouse(input, ctxOf(identity)));
-    return { purchaseLineId: r.purchaseLineId, mode: r.mode, qty: r.qty, value: r.value, released: r.released };
+    // Partner Etappe 4 — dieselbe Weiche wie am Primary (LATAIF, auch zum vereinbarten Preis, oder ein Partner).
+    const r = urteil(() => takeOverAnyInHouse(input, ctxOf(identity)));
+    return { purchaseLineId: r.purchaseLineId, mode: r.mode, qty: r.qty, value: r.value, released: r.released, ...(r.invoiceId ? { invoiceId: r.invoiceId } : {}) };
   });
 }
 

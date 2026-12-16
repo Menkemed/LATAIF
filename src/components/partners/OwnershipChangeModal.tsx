@@ -34,6 +34,9 @@ export function OwnershipChangeModal({ mode, target, partners, onClose }: Props)
   const [rows, setRows] = useState<Array<{ partnerId: string; sharePct: string }> | null>(null);
   const [fehler, setFehler] = useState('');
   const [busy, setBusy] = useState(false);
+  // Partner Etappe 4 (P5) — wer übernimmt (LATAIF oder ein beteiligter Partner) und zu welchem vereinbarten Preis.
+  const [taker, setTaker] = useState('');
+  const [price, setPrice] = useState<string | null>(null);
   const active = useMemo(() => partners.filter((p) => p.active), [partners]);
   const open = !!mode && !!target;
   const shown = rows ?? (target?.current.length ? target.current.map((c) => ({ partnerId: c.partnerId, sharePct: String(c.sharePct) })) : [{ partnerId: '', sharePct: '50' }]);
@@ -47,13 +50,18 @@ export function OwnershipChangeModal({ mode, target, partners, onClose }: Props)
     } catch (e) { preview = e instanceof PartnerItemRejected ? e.message : String(e); }
   }
 
-  function close() { setRows(null); setFehler(''); onClose(); }
+  function close() { setRows(null); setFehler(''); setTaker(''); setPrice(null); onClose(); }
+  const priceShown = price ?? (target ? target.value.toFixed(3) : '');
 
   async function confirm() {
     if (!target || !mode) return;
     setBusy(true); setFehler('');
     const r = mode === 'TAKEOVER'
-      ? await saveTakeOver(w, { purchaseLineId: target.purchaseLineId, expectedValue: target.value })
+      ? await saveTakeOver(w, {
+        purchaseLineId: target.purchaseLineId, expectedValue: target.value,
+        ...(priceShown !== '' && Math.round(parseFloat(priceShown) * 1000) !== Math.round(target.value * 1000) || taker ? { agreedPrice: parseFloat(priceShown) } : {}),
+        ...(taker ? { byPartnerId: taker } : {}),
+      })
       : await saveChangePartners(w, {
         purchaseLineId: target.purchaseLineId, expectedValue: target.value,
         partnerShares: shown.map((r) => ({ partnerId: r.partnerId, sharePct: parseFloat(r.sharePct) })),
@@ -65,7 +73,7 @@ export function OwnershipChangeModal({ mode, target, partners, onClose }: Props)
 
   return (
     <Modal open={open} onClose={close} width={520}
-      title={mode === 'TAKEOVER' ? `Take over by LATAIF — ${target?.label ?? ''}` : `Change partners — ${target?.label ?? ''}`}>
+      title={mode === 'TAKEOVER' ? `Take over — ${target?.label ?? ''}` : `Change partners — ${target?.label ?? ''}`}>
       {target && mode && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-ownership-modal={mode}>
           <WriteError text={fehler} />
@@ -74,10 +82,27 @@ export function OwnershipChangeModal({ mode, target, partners, onClose }: Props)
             <strong data-ownership-value={target.value.toFixed(3)}><Bhd v={target.value} /> BHD</strong>
           </div>
           <p style={{ fontSize: 12, color: '#6B7280' }}>
-            {mode === 'TAKEOVER'
-              ? 'LATAIF holds these pieces alone from now on, at their current stock cost (no other value). Each partner keeps what they paid in, less payouts, plus settled profit, on their item balance — pay it out with "Pay out". No stock entry, no purchase, no revaluation.'
+            {mode === 'TAKEOVER' && taker
+              ? `${nameOf(taker)} buys all pieces at the agreed price: a normal invoice to his linked client (VAT/margin as for any sale), set against his partner balance, and the sale is settled at once. If the price is more than he is owed, he owes LATAIF the rest.`
+              : mode === 'TAKEOVER'
+              ? 'LATAIF holds these pieces alone from now on. At the stock cost nobody gains; at a different agreed price each partner gets (or bears) his share of the difference on his item balance. Each partner keeps what they paid in, less payouts, plus settled profit — pay it out with "Pay out". No stock entry, no purchase, no revaluation.'
               : 'New shares for these pieces at their current stock cost. Leaving partners keep their claim on their item balance; new partners owe their cost share — money moves only with "Partner pays in" / "Pay out". Settled sales stay as they are.'}
           </p>
+          {mode === 'TAKEOVER' && (
+            <div className="flex gap-2" style={{ fontSize: 12 }}>
+              <label style={{ flex: 1 }}>Taken over by
+                <select value={taker} onChange={(e) => setTaker(e.target.value)} data-ownership-taker
+                  style={{ width: '100%', padding: '7px 6px', fontSize: 13, border: '1px solid #D5D9DE', borderRadius: 6, marginTop: 4 }}>
+                  <option value="">LATAIF</option>
+                  {target.current.map((c) => <option key={c.partnerId} value={c.partnerId}>{nameOf(c.partnerId)} ({c.sharePct} %)</option>)}
+                </select>
+              </label>
+              <label style={{ flex: 1 }}>Agreed price (BHD)
+                <input type="number" step="0.001" value={priceShown} onChange={(e) => setPrice(e.target.value)} data-ownership-price
+                  style={{ width: '100%', padding: '7px 6px', fontSize: 13, border: '1px solid #D5D9DE', borderRadius: 6, marginTop: 4 }} />
+              </label>
+            </div>
+          )}
           {mode === 'CHANGE' && (
             <div>
               {shown.map((r, i) => (

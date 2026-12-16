@@ -671,7 +671,7 @@ function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string
   for (const r of rows) {
     if (r.kind === 'CONTRIBUTION') s.contributedF += F(r.amount);
     else if (r.kind === 'PAYOUT') s.paidOutF += F(r.amount);
-    else if (r.kind === 'PROFIT_SHARE' || r.kind === 'PROFIT_CORRECTION' || r.kind === 'SUPPLIER_RETURN') s.profitShareF += F(r.amount);
+    else if (r.kind === 'PROFIT_SHARE' || r.kind === 'PROFIT_CORRECTION' || r.kind === 'SUPPLIER_RETURN' || r.kind === 'TAKEOVER') s.profitShareF += F(r.amount);
     else if (r.kind === 'OFFSET') s.offsetF += F(r.amount);
   }
   const epochs = epochsOf(purchaseLineId, branchId);
@@ -1484,6 +1484,8 @@ export function ownershipInfo(purchaseLineId: string, branchId: string): Ownersh
 export interface OwnershipChanged {
   purchaseLineId: string;
   mode: 'TAKEOVER' | 'CHANGE';
+  /** Etappe 4 — Übernahme durch einen Partner: die Rechnung an ihn. */
+  invoiceId?: string;
   qty: number;
   value: number;
   epochId: string | null;
@@ -1498,13 +1500,20 @@ function assertValueConfirmed(info: OwnershipInfo, expectedValue: number): void 
 }
 
 /** Die Stücke verlassen den Abschnitt zum aktuellen Einstand — Gewinnanteil 0, keine Buchung. */
-function releaseEpoch(e: Epoch, qty: number, valueF: number, reason: 'TAKEOVER' | 'CHANGE', ctx: PartnerItemCtx, endIt: boolean): void {
+function releaseEpoch(e: Epoch, qty: number, valueF: number, reason: 'TAKEOVER' | 'CHANGE', ctx: PartnerItemCtx, endIt: boolean,
+  agreed?: { priceF: number; date: string }): void {
   const groupId = uuid();
   for (const p of e.parties) {
-    insertMovement(ctx, {
-      purchaseId: e.purchaseId, purchaseLineId: e.purchaseLineId, partnerId: p.partnerId, kind: 'TAKEOVER', amountF: 0,
-      occurredAt: dayOf(ctx.now), groupId, epochId: e.key, basis: { qty, value: B(valueF), reason, shareBp: p.shareBp },
+    // Etappe 4 (P5) — zum vereinbarten Preis: sein Anteil an (Preis − Einstand) ist Gewinn bzw. Verlust (gebucht wie ein Gewinnanteil).
+    const diffF = agreed ? Math.round((agreed.priceF - valueF) * p.shareBp / FULL_BP) : 0;
+    const id = insertMovement(ctx, {
+      purchaseId: e.purchaseId, purchaseLineId: e.purchaseLineId, partnerId: p.partnerId, kind: 'TAKEOVER', amountF: diffF,
+      occurredAt: agreed?.date ?? dayOf(ctx.now), groupId, epochId: e.key,
+      basis: { qty, value: B(valueF), reason, shareBp: p.shareBp, ...(agreed ? { agreedPrice: B(agreed.priceF), difference: B(diffF) } : {}) },
     });
+    if (diffF !== 0) {
+      postItemPartnerMovement({ id, partnerId: p.partnerId, kind: 'TAKEOVER', amount: B(diffF), occurredAt: agreed?.date ?? dayOf(ctx.now), purchaseLineId: e.purchaseLineId });
+    }
   }
   if (endIt) {
     getDatabase().run(
@@ -1530,7 +1539,9 @@ export function takeOverInHouse(raw: OwnershipChangeInput, ctx: PartnerItemCtx):
   }
   if (info.blocker) throw nein(PARTNER_OWNERSHIP_BLOCKED, info.blocker);
   assertValueConfirmed(info, v.expectedValue);
-  releaseEpoch(info.epoch, info.qty, info.valueF, 'TAKEOVER', ctx, info.mode === 'ACTIVE');
+  if (v.byPartnerId) throw nein(PARTNER_OWNERSHIP_BLOCKED, 'a takeover by a partner is a sale to him — it goes through "Take over by partner"');
+  const agreed = v.agreedPrice !== undefined && F(v.agreedPrice) !== info.valueF ? { priceF: F(v.agreedPrice), date: v.date ?? dayOf(ctx.now) } : undefined;
+  releaseEpoch(info.epoch, info.qty, info.valueF, 'TAKEOVER', ctx, info.mode === 'ACTIVE', agreed);
   return {
     purchaseLineId: v.purchaseLineId, mode: 'TAKEOVER', qty: info.qty, value: B(info.valueF), epochId: null,
     released: info.epoch.parties.map((p) => ({ partnerId: p.partnerId, open: B(lineStateOf(v.purchaseLineId, p.partnerId, ctx.branchId).openF) })),
@@ -1869,7 +1880,7 @@ export function partnerItemsOverview(branchId: string, onlyPartnerId?: string): 
       const invoiceNumber = m.invoice_number ? String(m.invoice_number) : (basis.invoiceNumber ? String(basis.invoiceNumber) : undefined);
       let detail: string | undefined;
       if (m.kind === 'SUPPLIER_RETURN') detail = `${basis.returnNumber ?? ''} · ${basis.qty} pc · refund value ${Number(basis.value ?? 0).toFixed(3)} vs cost ${Number(basis.cost ?? 0).toFixed(3)}`;
-      if (m.kind === 'TAKEOVER') detail = `${basis.reason === 'CHANGE' ? 'partners changed' : 'taken over by LATAIF'} · ${basis.qty} pc at stock cost ${Number(basis.value ?? 0).toFixed(3)}`;
+      if (m.kind === 'TAKEOVER') detail = `${basis.reason === 'CHANGE' ? 'partners changed' : 'taken over by LATAIF'} · ${basis.qty} pc at stock cost ${Number(basis.value ?? 0).toFixed(3)}${basis.agreedPrice !== undefined ? ` · agreed price ${Number(basis.agreedPrice).toFixed(3)} (his share of the difference ${Number(basis.difference ?? 0).toFixed(3)})` : ''}`;
       return {
         id: String(m.id), kind: m.kind as PartnerItemMovementView['kind'], amount: Number(m.amount) || 0,
         method: m.method ? String(m.method) : null, occurredAt: String(m.occurred_at ?? ''), invoiceNumber, detail,

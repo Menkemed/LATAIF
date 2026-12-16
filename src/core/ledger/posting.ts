@@ -2701,7 +2701,7 @@ export function postPartnerTransactionReversed(txId: string): PostingResult {
 export interface ItemPartnerMovementLike {
   id: string;
   partnerId: string;
-  kind: 'CONTRIBUTION' | 'PAYOUT' | 'PROFIT_SHARE' | 'PROFIT_CORRECTION' | 'SUPPLIER_RETURN';
+  kind: 'CONTRIBUTION' | 'PAYOUT' | 'PROFIT_SHARE' | 'PROFIT_CORRECTION' | 'SUPPLIER_RETURN' | 'TAKEOVER';
   /** CONTRIBUTION/PAYOUT: > 0. PROFIT_SHARE: vorzeichenbehaftet (Verlust < 0). */
   amount: number;
   method?: 'cash' | 'bank' | 'benefit' | null;
@@ -2717,7 +2717,8 @@ export function postItemPartnerMovement(m: ItemPartnerMovementLike): PostingResu
     account, direction, amount, counterpartyType: 'PARTNER', counterpartyId: m.partnerId, metadata: meta,
   });
   let entries: LedgerEntryInput[];
-  if (m.kind === 'PROFIT_SHARE' || m.kind === 'PROFIT_CORRECTION' || m.kind === 'SUPPLIER_RETURN') {
+  // Partner Etappe 4 — TAKEOVER zum vereinbarten Preis: Anteil an (Preis − Einstand), gebucht wie ein Gewinnanteil.
+  if (m.kind === 'PROFIT_SHARE' || m.kind === 'PROFIT_CORRECTION' || m.kind === 'SUPPLIER_RETURN' || m.kind === 'TAKEOVER') {
     if (amount === 0) return null;
     entries = m.amount > 0
       ? [leg('PARTNER_ITEM_PROFIT_SHARE', 'DEBIT'), leg('PARTNER_ITEM_BALANCE', 'CREDIT')]

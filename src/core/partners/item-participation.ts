@@ -70,6 +70,12 @@ export interface OwnershipChangeInput {
   expectedValue: number;
   /** Nur „Change partners": die neuen Partner und Anteile (LATAIF hält den Rest). */
   partnerShares?: PartnerShareInput[];
+  /** Etappe 4 (P5) — nur „Take over": der frei vereinbarte Preis aller unverkauften Stücke (ohne Angabe: der Einstand). */
+  agreedPrice?: number;
+  /** Etappe 4 (P5) — nur „Take over": der PARTNER, der die Stücke übernimmt (ohne Angabe: LATAIF). */
+  byPartnerId?: string;
+  /** Etappe 4 — Tag der Übernahme (JJJJ-MM-TT); ohne Angabe heute. */
+  date?: string;
 }
 
 export function ownershipChangeInput(raw: Record<string, unknown>, withShares: boolean): OwnershipChangeInput {
@@ -78,6 +84,20 @@ export function ownershipChangeInput(raw: Record<string, unknown>, withShares: b
     throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'expectedValue must be the shown stock value');
   }
   const out: OwnershipChangeInput = { purchaseLineId: idOf(raw.purchaseLineId, 'purchaseLineId'), expectedValue: B(F(v)) };
+  if (!withShares) {
+    if (raw.agreedPrice !== undefined && raw.agreedPrice !== null) {
+      const p = raw.agreedPrice;
+      if (typeof p !== 'number' || !Number.isFinite(p) || F(p) < 0 || Math.abs(p * 1000 - F(p)) > 1e-6) {
+        throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'the agreed price must be an amount with at most 3 decimals');
+      }
+      out.agreedPrice = B(F(p));
+    }
+    if (raw.byPartnerId !== undefined && raw.byPartnerId !== null && raw.byPartnerId !== '') {
+      out.byPartnerId = idOf(raw.byPartnerId, 'byPartnerId');
+      if (out.agreedPrice === undefined) throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'a takeover by a partner needs the agreed price');
+    }
+    if (raw.date !== undefined && raw.date !== null && raw.date !== '') out.date = isoDay(raw.date, 'date');
+  }
   if (withShares) {
     if (!Array.isArray(raw.partnerShares)) throw nein(PARTNER_SHARES_INVALID, 'partnerShares must be a list');
     out.partnerShares = raw.partnerShares.map((s) => {
