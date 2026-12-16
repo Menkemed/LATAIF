@@ -86,7 +86,7 @@ const ctxOf = (identity: CommandIdentity): PartnerItemCtx => ({
 // ── Die Rümpfe ──────────────────────────────────────────────────────────────
 
 export function parseItemMovement(raw: unknown): ItemMovementInput {
-  const r = strict(raw, ['purchaseLineId', 'partnerId', 'kind', 'amount', 'method', 'date', 'note']);
+  const r = strict(raw, ['purchaseLineId', 'partnerId', 'kind', 'amount', 'method', 'date', 'note', 'beyondShare']);
   return rule(() => itemMovementInput(r));
 }
 export function parseSettleSale(raw: unknown): { invoiceLineId: string } {

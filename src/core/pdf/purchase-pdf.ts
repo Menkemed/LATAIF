@@ -115,8 +115,8 @@ export function generatePurchasePdfHtml(opts: PurchasePdfOptions): string {
       <table style="width:100%;border-collapse:collapse;font-size:11px">
         ${livePayments.map(p => `<tr style="border-bottom:1px solid #eee">
           <td style="padding:6px 4px;color:#333">${escapeHtml(p.paidAt)}</td>
-          <td style="padding:6px 4px;color:#666;text-transform:uppercase;font-size:10px">${p.method === 'offset' ? 'Offset · no cash' : escapeHtml(p.method)}</td>
-          <td style="padding:6px 4px;color:#666">${p.method === 'offset' ? `Settled by offset ${escapeHtml(p.reference ?? '')}${p.note ? ` — ${escapeHtml(p.note.replace(/^Offset \S+ · /, '').replace(/ · no cash$/, ''))}` : ''}` : p.reference ? `Ref: ${escapeHtml(p.reference)}` : ''}</td>
+          <td style="padding:6px 4px;color:#666;text-transform:uppercase;font-size:10px">${p.method === 'offset' ? (p.reference === 'PARTNER-DIRECT' ? 'Partner · no cash' : 'Offset · no cash') : escapeHtml(p.method)}</td>
+          <td style="padding:6px 4px;color:#666">${p.method === 'offset' && p.reference === 'PARTNER-DIRECT' ? escapeHtml(p.note ?? 'Paid directly by a partner') : p.method === 'offset' ? `Settled by offset ${escapeHtml(p.reference ?? '')}${p.note ? ` — ${escapeHtml(p.note.replace(/^Offset \S+ · /, '').replace(/ · no cash$/, ''))}` : ''}` : p.reference ? `Ref: ${escapeHtml(p.reference)}` : ''}</td>
           <td style="padding:6px 4px;color:#16A34A;text-align:right;font-family:monospace">${fmtBhd(p.amount)} BHD</td>
         </tr>`).join('')}
       </table>

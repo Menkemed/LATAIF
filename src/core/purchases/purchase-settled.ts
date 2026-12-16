@@ -89,13 +89,18 @@ export function refreshPurchaseSettlementRow(purchaseId: string, now: string): {
 
 /** Hängt an diesem Einkauf eine wirksame Verrechnung? (Sperre für Storno, Lieferantenwechsel, Retoure, Minderung …) */
 export function purchaseHasActiveOffsets(purchaseId: string): boolean {
+  // Partner Etappe 2 — ebenso eine Direktzahlung eines Partners an den Lieferanten (Zeile 'offset', Verweis PARTNER-DIRECT):
+  // Storno, Lieferantenwechsel, Retoure oder Minderung zerrissen sonst ihre Buchung (Soll A/P / Haben Partnerkonto).
   return query(
-    `SELECT 1 FROM party_offsets WHERE payable_type = 'PURCHASE' AND payable_id = ? AND status = 'ACTIVE' LIMIT 1`,
-    [purchaseId],
+    `SELECT 1 FROM party_offsets WHERE payable_type = 'PURCHASE' AND payable_id = ? AND status = 'ACTIVE'
+     UNION ALL
+     SELECT 1 FROM purchase_payments WHERE purchase_id = ? AND method = ? AND reference = 'PARTNER-DIRECT' AND voided_at IS NULL
+     LIMIT 1`,
+    [purchaseId, purchaseId, PURCHASE_OFFSET_METHOD],
   ).length > 0;
 }
 
 /** Nein-Code einer Änderung, die eine wirksame Verrechnung zerrisse. */
 export const PURCHASE_HAS_OFFSET = 'PURCHASE_HAS_OFFSET';
 export const purchaseHasOffsetMessage = (what: string): string =>
-  `${what} is not possible while an offset with a client invoice (STL-…) is active on this purchase — remove the offset first (the invoice opens again). Nothing was changed`;
+  `${what} is not possible while an offset with a client invoice (STL-…) or a direct payment by a partner is active on this purchase — remove the offset first (the invoice opens again; a partner's direct payment is reversed in the partner's item). Nothing was changed`;

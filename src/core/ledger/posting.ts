@@ -2741,12 +2741,18 @@ export function postItemPartnerMovement(m: ItemPartnerMovementLike): PostingResu
  * SUPPLIER_CREDIT) und die Einkaufsverrechnung (Soll AP / Haben AR). Quelle: die Partnerbewegung (Storno = reverseSource).
  */
 export function postPartnerDirectCost(m: {
-  id: string; partnerId: string; supplierId: string; amount: number; occurredAt: string; purchaseLineId: string; expenseId: string;
+  id: string; partnerId: string; supplierId: string; amount: number; occurredAt: string; purchaseLineId: string;
+  /** Die Werkstattausgabe — oder (Partner Etappe 2) der Einkauf, dessen Lieferanten der Partner direkt bezahlt hat. */
+  expenseId?: string; purchaseId?: string;
 }): PostingResult {
   const amount = ROUND(m.amount);
   if (amount <= 0) throw new Error(`postPartnerDirectCost: amount must be > 0 (got ${m.amount})`);
   if (!m.supplierId || !m.partnerId) throw new Error('postPartnerDirectCost: supplier and partner are required — nothing was booked');
-  const meta = { kind: 'CONTRIBUTION', method: 'direct', purchaseLineId: m.purchaseLineId, expenseId: m.expenseId, noCash: true };
+  if (!m.expenseId === !m.purchaseId) throw new Error('postPartnerDirectCost: exactly one of expense or purchase — nothing was booked');
+  const meta = {
+    kind: 'CONTRIBUTION', method: 'direct', purchaseLineId: m.purchaseLineId, noCash: true,
+    ...(m.expenseId ? { expenseId: m.expenseId } : { purchaseId: m.purchaseId }),
+  };
   return postEntries([
     { account: 'ACCOUNTS_PAYABLE', direction: 'DEBIT', amount, counterpartyType: 'SUPPLIER', counterpartyId: m.supplierId, metadata: meta },
     { account: 'PARTNER_ITEM_BALANCE', direction: 'CREDIT', amount, counterpartyType: 'PARTNER', counterpartyId: m.partnerId, metadata: meta },

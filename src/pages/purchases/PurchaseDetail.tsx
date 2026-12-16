@@ -508,7 +508,10 @@ export function PurchaseDetail() {
                   data-purchase-payment={p.id} {...(p.voidedAt ? { 'data-purchase-payment-voided': '' } : {})}>
                   <div>
                     <span style={{ fontSize: 13, color: '#0F0F10', textDecoration: p.voidedAt ? 'line-through' : 'none' }}>{p.paidAt}</span>
-                    {p.method === 'offset' ? (
+                    {p.method === 'offset' && p.reference === 'PARTNER-DIRECT' ? (
+                      <span style={{ fontSize: 11, color: '#6D28D9', marginLeft: 10 }} data-purchase-payment-partner-direct=""
+                        title={p.note || undefined}>PARTNER · no cash{p.note ? ` · ${p.note}` : ''}</span>
+                    ) : p.method === 'offset' ? (
                       <span style={{ fontSize: 11, color: '#6D28D9', marginLeft: 10 }} data-purchase-payment-offset={p.reference ?? ''}
                         title={p.note || undefined}>OFFSET {p.reference ?? ''} · no cash{p.note ? ` · ${p.note.replace(/^Offset \S+ · /, '').replace(/ · no cash$/, '')}` : ''}</span>
                     ) : (

@@ -244,7 +244,9 @@ export function requiredId(v: unknown, what: string): string {
 
 export const ITEM_MOVEMENT_KINDS = ['CONTRIBUTION', 'PAYOUT'] as const;
 export type ItemMovementKind = typeof ITEM_MOVEMENT_KINDS[number];
-export const ITEM_MOVEMENT_METHODS = ['cash', 'bank', 'benefit'] as const;
+// Partner Etappe 2 (Owner P2, 16.12.2026) — 'supplier': der Partner hat den Lieferanten dieses Einkaufs DIREKT bezahlt
+// (kein Geld von LATAIF; Soll A/P Lieferant / Haben Partnerkonto; am Einkauf eine Begleichung ohne Geld).
+export const ITEM_MOVEMENT_METHODS = ['cash', 'bank', 'benefit', 'supplier'] as const;
 export type ItemMovementMethod = typeof ITEM_MOVEMENT_METHODS[number];
 
 /** „Beitrag erfassen" / „Auszahlen": was die Maske und der Fernbefehl schicken dürfen. */
@@ -257,6 +259,8 @@ export interface ItemMovementInput {
   /** YYYY-MM-DD */
   date: string;
   note?: string;
+  /** P2 — der Partner finanziert mehr als seinen Anteil vor (höchstens den Anteil der anderen am Einstand). */
+  beyondShare?: boolean;
 }
 
 function isoDay(v: unknown, what: string): string {
@@ -296,6 +300,13 @@ export function itemMovementInput(raw: Record<string, unknown>): ItemMovementInp
   if (raw.note !== undefined && raw.note !== null && raw.note !== '') {
     if (typeof raw.note !== 'string') throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'note must be text');
     out.note = raw.note.slice(0, 500);
+  }
+  if (raw.beyondShare !== undefined && raw.beyondShare !== null) {
+    if (typeof raw.beyondShare !== 'boolean') throw nein(PARTNER_ITEM_METHOD_INVALID, 'beyondShare must be true or false');
+    if (raw.beyondShare) out.beyondShare = true;
+  }
+  if (out.method === 'supplier' && out.kind !== 'CONTRIBUTION') {
+    throw nein(PARTNER_ITEM_METHOD_INVALID, 'only a payment BY the partner can go directly to the supplier');
   }
   return out;
 }

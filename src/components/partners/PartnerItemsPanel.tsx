@@ -58,7 +58,9 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
   const [form, setForm] = useState<MoveForm | null>(null);
   const [offset, setOffset] = useState<OffsetForm | null>(null);
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<'cash' | 'bank' | 'benefit'>('bank');
+  const [method, setMethod] = useState<'cash' | 'bank' | 'benefit' | 'supplier'>('bank');
+  // Partner Etappe 2 (P2) — mehr als den eigenen Anteil vorfinanzieren.
+  const [beyond, setBeyond] = useState(false);
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [note, setNote] = useState('');
   const [fehler, setFehler] = useState('');
@@ -118,7 +120,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
     setForm({ item, partnerId, partnerName, kind });
     const suggestion = kind === 'CONTRIBUTION' ? Math.max(0, -item.open) : Math.max(0, item.open);
     setAmount(suggestion > 0 ? suggestion.toFixed(3) : '');
-    setMethod('bank'); setDate(today()); setNote(''); setFehler('');
+    setMethod('bank'); setBeyond(false); setDate(today()); setNote(''); setFehler('');
   }
 
   function openOffset(p: PartnerItemsOfPartner) {
@@ -135,6 +137,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
     const r = await saveItemMovement(w, {
       purchaseLineId: form.item.purchaseLineId, partnerId: form.partnerId, kind: form.kind,
       amount: parseFloat(amount), method, date, note: note || undefined,
+      ...(form.kind === 'CONTRIBUTION' && beyond && method !== 'supplier' ? { beyondShare: true } : {}),
     });
     setBusy(false);
     if (r.kind !== 'ok') { setFehler(fehlertext(r)); return; }
@@ -365,20 +368,35 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
             </p>
             <Input required label="AMOUNT (BHD)" type="number" step="0.001" value={amount} onChange={(e) => setAmount(e.target.value)} data-partner-item-amount />
             <p style={{ fontSize: 11, color: '#9CA3AF', marginTop: -8 }} data-partner-item-max>
-              At most {fmt(Math.abs(form.item.open))} BHD
+              {form.kind === 'CONTRIBUTION' && method === 'supplier'
+                ? `At most ${fmt(Math.min(form.item.prefinanceMax, form.item.supplierOpen))} BHD — still unpaid to the supplier: ${fmt(form.item.supplierOpen)} BHD`
+                : form.kind === 'CONTRIBUTION' && beyond
+                  ? `At most ${fmt(form.item.prefinanceMax)} BHD (his share and the share of the others)`
+                  : `At most ${fmt(Math.abs(form.item.open))} BHD`}
             </p>
             <Input required label="DATE" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             <div>
               <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>METHOD</span>
               <div className="flex gap-2">
-                {(['cash', 'bank', 'benefit'] as const).map((m) => (
+                {(form.kind === 'CONTRIBUTION' && form.item.supplierOpen > 0 ? ['cash', 'bank', 'benefit', 'supplier'] as const : ['cash', 'bank', 'benefit'] as const).map((m) => (
                   <button key={m} type="button" onClick={() => setMethod(m)} className="cursor-pointer rounded" data-partner-item-method={m}
                     style={{ padding: '8px 14px', fontSize: 13, border: `1px solid ${method === m ? '#0F0F10' : '#D5D9DE'}`, color: method === m ? '#0F0F10' : '#6B7280', background: method === m ? 'rgba(15,15,16,0.06)' : 'transparent' }}>
-                    {m === 'cash' ? 'Cash' : m === 'bank' ? 'Bank' : 'Benefit'}
+                    {m === 'cash' ? 'Cash' : m === 'bank' ? 'Bank' : m === 'benefit' ? 'Benefit' : 'Paid supplier directly'}
                   </button>
                 ))}
               </div>
+              {method === 'supplier' && (
+                <p style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }} data-partner-item-supplier-hint>
+                  The partner paid the supplier of {form.item.purchaseNumber} himself. The supplier debt goes down, LATAIF owes the partner this amount less his own share — no cash or bank of LATAIF moves.
+                </p>
+              )}
             </div>
+            {form.kind === 'CONTRIBUTION' && method !== 'supplier' && form.item.prefinanceMax > Math.max(0, -form.item.open) && (
+              <label style={{ fontSize: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input type="checkbox" checked={beyond} onChange={(e) => setBeyond(e.target.checked)} data-partner-item-beyond />
+                More than his own share (he pre-finances the share of the others; LATAIF owes him the difference)
+              </label>
+            )}
             <Input label="NOTE" placeholder="Optional" value={note} onChange={(e) => setNote(e.target.value)} />
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setForm(null)}>Cancel</Button>

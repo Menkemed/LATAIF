@@ -1262,7 +1262,9 @@ export function voidPurchasePaymentInHouse(
   if (pay.voided_at) throw nein('PAYMENT_ALREADY_VOIDED', 'This payment is already voided.');
   // B2/B3 — eine Verrechnung ist keine Zahlung: nur über die Rechnung bzw. das Kundenkonto aufheben (eine Buchung, ein Weg).
   if (String(pay.method) === PURCHASE_OFFSET_METHOD) {
-    throw nein('PAYMENT_IS_OFFSET', 'This line is an offset with a client invoice (no cash) — remove the offset on the invoice or in the client account. Nothing was changed.');
+    throw nein('PAYMENT_IS_OFFSET', String(pay.reference) === 'PARTNER-DIRECT'
+      ? 'This line was paid directly by a partner (no cash from LATAIF) — reverse it in the partner\'s item (Partners). Nothing was changed.'
+      : 'This line is an offset with a client invoice (no cash) — remove the offset on the invoice or in the client account. Nothing was changed.');
   }
   const paidAt = String(pay.paid_at ?? '');
   if (paidAt.slice(0, 10) < accountingOpeningDate()) {
@@ -1372,7 +1374,9 @@ export function correctPurchasePaymentDateInHouse(
   if (!pay) throw nein('PAYMENT_NOT_FOUND', 'no such payment on this purchase');
   if (pay.voided_at) throw nein('PAYMENT_ALREADY_VOIDED', 'This payment is voided — its date is not corrected.');
   if (String(pay.method) === PURCHASE_OFFSET_METHOD) {
-    throw nein('PAYMENT_IS_OFFSET', 'This line is an offset with a client invoice — its date is the settlement date; remove and settle again instead. Nothing was changed.');
+    throw nein('PAYMENT_IS_OFFSET', String(pay.reference) === 'PARTNER-DIRECT'
+      ? 'This line was paid directly by a partner — to change its date, reverse it in the partner\'s item and record it again. Nothing was changed.'
+      : 'This line is an offset with a client invoice — its date is the settlement date; remove and settle again instead. Nothing was changed.');
   }
   const method = String(pay.method ?? '');
   if (method === 'credit') {

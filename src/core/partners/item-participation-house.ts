@@ -39,9 +39,11 @@ import { isClientMode } from '@/core/bridge/client-mode';
 import type { PurchaseLineParticipation } from '@/core/models/types';
 import { getPurchaseLineInputSplit, hasLedgerEntries, hasReversalFor, postItemPartnerMovement, postPartnerDirectCost, postPartnerReceivableOffset, reverseSource } from '@/core/ledger/posting';
 import { computeExpenseSettlement, creditPaidForExpense } from '@/core/finance/expenseSettlement';
-import { trackDelete, trackUpdate } from '@/core/sync/track';
+import { trackDelete, trackInsert, trackUpdate } from '@/core/sync/track';
 import { capitalizedLineCost } from '@/core/lots/lot-cost';
 import { productDisplayName } from '../products/display-name.ts';
+import { PURCHASE_OFFSET_METHOD, purchaseSettlementOf, refreshPurchaseSettlementRow } from '@/core/purchases/purchase-settled';
+import { accountingOpeningDate } from '@/core/accounting/opening-date';
 import {
   B, F, FULL_BP, PartnerItemRejected, itemMovementInput, itemOffsetInput, openBalanceF, owedCostF, ownershipChangeInput,
   planLineParticipation, profitShareF,
@@ -644,6 +646,11 @@ export interface LineState {
    * LATAIF holt die Vorsteuer zurück und schuldet ihm diesen Teil. Ohne Vorsteuer (ZERO) 0.
    */
   vatAllowanceF: number;
+  /**
+   * Partner Etappe 2 (P2) — der Anteil der ANDEREN (LATAIF und weitere Partner) am Einstand der noch nicht abgerechneten Stücke des
+   * laufenden Abschnitts: so viel darf der Partner über seinen eigenen Anteil hinaus vorfinanzieren (bis zum ganzen Einkauf).
+   */
+  othersCostF: number;
   /** v0.8.101 S3 — eine eigene Reparatur dieses Loses ist gebucht, aber noch nicht „ready" (Kostenanteil folgt erst dann). */
   repairPending: boolean;
 }
@@ -676,6 +683,7 @@ function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string
   let returnedAfterEnd = false;
   let cancelled = false;
   let vatAllowanceF = 0;
+  let othersCostF = 0;
   const lineVatF = purchaseLineGrossVatF(purchaseLineId).vatF;
   for (const e of epochs) {
     cancelled = cancelled || purchaseCancelled(e.purchaseId);
@@ -694,6 +702,7 @@ function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string
       vatAllowanceF += Math.round(lineVatF * st.unsettledQty / Math.max(1, e.qty) * party.shareBp / FULL_BP);
     }
     if (e.endedAt === null) {
+      othersCostF += Math.round(e.unitCostF * st.unsettledQty * (FULL_BP - party.shareBp) / FULL_BP);
       // Laufender Abschnitt: aktivierte Kosten der Stücke im Lager und der verkauften, nicht abgerechneten.
       const inStock = Math.max(0, st.unsettledQty - st.unsettledSoldQty);
       let left = inStock;
@@ -726,7 +735,7 @@ function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string
   };
   return {
     ...s, settledQty, extraUnsettledF, extraCostShareF, correctionPending, refundPending, returnedAfterEnd,
-    openF: openBalanceF(state), owedCostF: owedCostF(state), vatAllowanceF: cancelled ? 0 : vatAllowanceF,
+    openF: openBalanceF(state), owedCostF: owedCostF(state), vatAllowanceF: cancelled ? 0 : vatAllowanceF, othersCostF: cancelled ? 0 : othersCostF,
     repairPending: ownRepairPendingOn(purchaseLineId),
   };
 }
@@ -1026,6 +1035,18 @@ function undoDirectCostPayment(movementId: string, now: string): void {
   if (!m || m.kind !== 'CONTRIBUTION' || m.method !== PARTNER_DIRECT_MOVEMENT_METHOD) return;
   let basis: Record<string, unknown> = {};
   try { basis = JSON.parse(String(m.basis_json || '{}')); } catch { basis = {}; }
+  // Partner Etappe 2 — Direktzahlung an den Lieferanten eines Einkaufs: die Begleichungszeile am Einkauf wird storniert (nie
+  // gelöscht), Rest und Status des Einkaufs neu; die Lieferantenschuld von LATAIF ist wieder offen (Buchung oben gedreht).
+  if (basis.purchasePaymentId) {
+    const ppId = String(basis.purchasePaymentId), purchaseId = String(basis.purchaseId ?? '');
+    const pp = query(`SELECT id FROM purchase_payments WHERE id = ? AND purchase_id = ? AND method = ? AND reference = ? AND voided_at IS NULL`,
+      [ppId, purchaseId, PURCHASE_OFFSET_METHOD, PARTNER_DIRECT_PURCHASE_REF])[0];
+    if (!pp) throw nein(PARTNER_MOVEMENT_CANCELLED, 'the purchase line of this direct payment changed meanwhile — nothing was changed');
+    getDatabase().run('UPDATE purchase_payments SET voided_at = ?, void_reason = ? WHERE id = ?', [now, 'Partner direct payment reversed', ppId]);
+    trackUpdate('purchase_payments', ppId, { voidedAt: now, voidReason: 'Partner direct payment reversed' });
+    refreshPurchaseSettlementRow(purchaseId, now);
+    return;
+  }
   const payId = String(basis.expensePaymentId ?? ''), expenseId = String(basis.expenseId ?? '');
   const pay = query('SELECT amount FROM expense_payments WHERE id = ? AND expense_id = ? AND method = ?', [payId, expenseId, PARTNER_DIRECT_PAY_METHOD])[0];
   if (!pay) throw nein(PARTNER_MOVEMENT_CANCELLED, 'the payment line of this direct payment changed meanwhile — nothing was changed');
@@ -1079,25 +1100,31 @@ export function recordItemMovementInHouse(raw: ItemMovementInput, ctx: PartnerIt
   const purchaseId = assertParticipates(v.purchaseLineId, v.partnerId, ctx.branchId);
   const st = lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId);
   const amountF = F(v.amount);
+  const toSupplier = v.method === PARTNER_SUPPLIER_PAY_INPUT;
   if (v.kind === 'CONTRIBUTION') {
     // Ein Beitrag bezahlt, was der Partner an DIESEM Artikel schuldet — seinen offenen Kostenanteil oder
     // eine Rückforderung — und nie mehr. Schuldet er nichts (erledigt, von LATAIF übernommen, oder LATAIF
     // schuldet ihm), wird nichts gebucht: sonst entstünde aus dem Nichts ein neues Guthaben.
     // v0.8.101 S1 — er darf zusätzlich seinen Anteil an der abziehbaren Vorsteuer vorfinanzieren (Bruttoanteil); LATAIF holt sie
     // zurück und schuldet ihm diesen Teil (offener Saldo bis höchstens +Vorsteueranteil). Ohne Vorsteuer genau wie bisher.
-    const owedF = Math.max(0, st.vatAllowanceF - st.openF);
+    // Partner Etappe 2 (P2) — ausdrücklich „mehr als sein Anteil" (oder direkt an den Lieferanten): bis zum ganzen Einkauf,
+    // d. h. zusätzlich den Anteil der anderen am Einstand der offenen Stücke; der Überschuss ist sein Guthaben bei LATAIF.
+    const ownF = Math.max(0, st.vatAllowanceF - st.openF);
+    const owedF = v.beyondShare || toSupplier ? Math.max(ownF, st.vatAllowanceF + st.othersCostF - st.openF) : ownF;
+    if (purchaseCancelled(purchaseId)) {
+      throw nein(PARTNER_ITEM_PURCHASE_CANCELLED, 'this purchase is cancelled — no contribution can be booked on it');
+    }
     if (owedF === 0) {
-      if (purchaseCancelled(purchaseId)) {
-        throw nein(PARTNER_ITEM_PURCHASE_CANCELLED, 'this purchase is cancelled — no contribution can be booked on it');
-      }
       throw nein(PARTNER_ITEM_NOTHING_OWED, st.openF > 0
         ? `the partner owes LATAIF nothing on this item — LATAIF owes the partner ${bhd(st.openF)} BHD (use "Pay out")`
         : 'the partner owes LATAIF nothing on this item — it is settled');
     }
     if (amountF > owedF) {
-      throw nein(PARTNER_ITEM_OVERFUNDED, st.vatAllowanceF > 0
-        ? `the partner owes ${bhd(Math.max(0, -st.openF))} BHD on this item; with his share of the input VAT (${bhd(st.vatAllowanceF)} BHD, reclaimed by LATAIF) at most ${bhd(owedF)} BHD can be paid in`
-        : `the partner owes ${bhd(owedF)} BHD on this item — at most that can be paid in`);
+      throw nein(PARTNER_ITEM_OVERFUNDED, v.beyondShare || toSupplier
+        ? `at most ${bhd(owedF)} BHD — the whole open cost of this item (his share plus the share of the others)`
+        : st.vatAllowanceF > 0
+          ? `the partner owes ${bhd(Math.max(0, -st.openF))} BHD on this item; with his share of the input VAT (${bhd(st.vatAllowanceF)} BHD, reclaimed by LATAIF) at most ${bhd(owedF)} BHD can be paid in`
+          : `the partner owes ${bhd(owedF)} BHD on this item — at most that can be paid in`);
     }
   } else {
     const b = payoutBlocker(st);
@@ -1107,14 +1134,69 @@ export function recordItemMovementInHouse(raw: ItemMovementInput, ctx: PartnerIt
         st.openF > 0 ? `LATAIF owes this partner ${bhd(st.openF)} BHD on this item — pay out at most that` : 'LATAIF owes this partner nothing on this item');
     }
   }
+  if (toSupplier) return recordSupplierDirectPayment(v, purchaseId, amountF, ctx);
   const id = insertMovement(ctx, {
     purchaseId, purchaseLineId: v.purchaseLineId, partnerId: v.partnerId, kind: v.kind, amountF,
     method: v.method, occurredAt: v.date, note: v.note ?? null,
+    ...(v.beyondShare ? { basis: { beyondShare: true } } : {}),
   });
   postItemPartnerMovement({
-    id, partnerId: v.partnerId, kind: v.kind, amount: B(amountF), method: v.method, occurredAt: v.date, purchaseLineId: v.purchaseLineId,
+    id, partnerId: v.partnerId, kind: v.kind, amount: B(amountF), method: v.method as Exclude<typeof v.method, 'supplier'>, occurredAt: v.date, purchaseLineId: v.purchaseLineId,
   });
   return { movementId: id, kind: v.kind, amount: B(amountF), open: B(lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId).openF) };
+}
+
+/** Partner Etappe 2 — die Eingabe „direkt an den Lieferanten" (gespeichert wird die Bewegung mit Methode 'direct'). */
+export const PARTNER_SUPPLIER_PAY_INPUT = 'supplier';
+export const PARTNER_SUPPLIER_PAY_EXCEEDS_OPEN = 'PARTNER_SUPPLIER_PAY_EXCEEDS_OPEN';
+export const PARTNER_SUPPLIER_PAY_INVALID = 'PARTNER_SUPPLIER_PAY_INVALID';
+/** Markierung der Begleichungszeile am Einkauf (`purchase_payments.reference`). */
+export const PARTNER_DIRECT_PURCHASE_REF = 'PARTNER-DIRECT';
+
+/**
+ * Partner Etappe 2 (Owner P2, 16.12.2026) — der Partner hat den Lieferanten dieses Einkaufs DIREKT bezahlt (ganz oder teilweise):
+ *   Bewegung CONTRIBUTION 'direct' (sein Beitrag) · Buchung Soll A/P Lieferant / Haben PARTNER_ITEM_BALANCE (kein Geldkonto) ·
+ *   am Einkauf eine Begleichung OHNE Geld (Zeile 'offset', Verweis PARTNER-DIRECT) — Rest und Status nach der EINEN Regel.
+ * Höchstens der offene Rest des Einkaufs. Storno nur über die Partnerbewegung (die Zeile am Einkauf wird storniert, nie gelöscht).
+ */
+function recordSupplierDirectPayment(v: ItemMovementInput, purchaseId: string, amountF: number, ctx: PartnerItemCtx): ItemMovementRecorded {
+  const p = query('SELECT purchase_number, supplier_id, purchase_date, created_at, status FROM purchases WHERE id = ?', [purchaseId])[0];
+  const supplierId = String(p?.supplier_id ?? '');
+  if (!supplierId) throw nein(PARTNER_SUPPLIER_PAY_INVALID, 'this purchase has no supplier — a direct payment by the partner needs the creditor');
+  if (!hasLedgerEntries('PURCHASE', purchaseId)) {
+    throw nein(PARTNER_SUPPLIER_PAY_INVALID, 'this purchase has no live accounting entry — it has to be reconciled first');
+  }
+  const openF = purchaseSettlementOf(purchaseId).openF;
+  if (amountF > openF) {
+    throw nein(PARTNER_SUPPLIER_PAY_EXCEEDS_OPEN, openF > 0
+      ? `only ${bhd(openF)} BHD of this purchase is still unpaid to the supplier — the partner can pay at most that directly`
+      : 'this purchase is fully paid — nothing is open with the supplier');
+  }
+  const purchaseDay = String(p?.purchase_date ?? p?.created_at ?? '').slice(0, 10);
+  if (purchaseDay && v.date < purchaseDay) throw nein(PARTNER_SUPPLIER_PAY_INVALID, `the payment date cannot be before the purchase date (${purchaseDay})`);
+  if (v.date < accountingOpeningDate()) throw nein(PARTNER_SUPPLIER_PAY_INVALID, `the payment date is before the opening cut-off (${accountingOpeningDate()})`);
+  if (v.date > ctx.now.slice(0, 10)) throw nein(PARTNER_SUPPLIER_PAY_INVALID, 'the payment date cannot be in the future');
+  const partnerName = String(query('SELECT name FROM partners WHERE id = ?', [v.partnerId])[0]?.name ?? 'partner');
+  const purchaseNumber = String(p?.purchase_number ?? purchaseId.slice(0, 8));
+  const paymentId = uuid();
+  const id = insertMovement(ctx, {
+    purchaseId, purchaseLineId: v.purchaseLineId, partnerId: v.partnerId, kind: 'CONTRIBUTION', amountF,
+    method: PARTNER_DIRECT_MOVEMENT_METHOD, occurredAt: v.date,
+    basis: { purchaseId, purchaseNumber, purchasePaymentId: paymentId, supplierId, noLataifCash: true },
+    note: v.note ?? `Paid ${purchaseNumber} directly to the supplier · no cash from LATAIF`,
+  });
+  getDatabase().run(
+    `INSERT INTO purchase_payments (id, purchase_id, amount, method, paid_at, reference, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [paymentId, purchaseId, B(amountF), PURCHASE_OFFSET_METHOD, v.date, PARTNER_DIRECT_PURCHASE_REF,
+      `Paid directly by partner ${partnerName} · no cash from LATAIF`, ctx.now],
+  );
+  trackInsert('purchase_payments', paymentId, { purchaseId, amount: B(amountF), method: PURCHASE_OFFSET_METHOD, reference: PARTNER_DIRECT_PURCHASE_REF });
+  refreshPurchaseSettlementRow(purchaseId, ctx.now);
+  postPartnerDirectCost({
+    id, partnerId: v.partnerId, supplierId, amount: B(amountF), occurredAt: v.date, purchaseLineId: v.purchaseLineId, purchaseId,
+  });
+  return { movementId: id, kind: 'CONTRIBUTION', amount: B(amountF), open: B(lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId).openF) };
 }
 
 // ── Verrechnung zwischen zwei Artikeln ──────────────────────────────────────
@@ -1673,6 +1755,10 @@ export interface PartnerItemView {
   repairPending: boolean;
   /** v0.8.101 S1 — Anteil an der abziehbaren Vorsteuer, den der Partner über den Kostenanteil hinaus vorfinanzieren darf. */
   vatAllowance: number;
+  /** Partner Etappe 2 (P2) — höchstens so viel darf er insgesamt einzahlen, wenn er mehr als seinen Anteil vorfinanziert. */
+  prefinanceMax: number;
+  /** Offener Rest des Einkaufs beim Lieferanten (für „Paid supplier directly“). */
+  supplierOpen: number;
   /** v0.8.101 S3 — offene Werkstattkosten dieses Artikels, die der (beteiligte) Partner direkt bezahlen darf. */
   costDocs: PartnerCostDoc[];
   ownership: OwnershipView;
@@ -1782,6 +1868,8 @@ export function partnerItemsOverview(branchId: string, onlyPartnerId?: string): 
       profitComputed: B(computedF), profitShare: B(st.profitShareF), settledQty: st.settledQty, owedCost: B(st.owedCostF),
       open: B(st.openF), correctionPending: st.correctionPending, refundPending: st.refundPending,
       repairPending: st.repairPending, vatAllowance: B(st.vatAllowanceF),
+      prefinanceMax: B(current ? Math.max(0, st.vatAllowanceF + st.othersCostF - st.openF) : 0),
+      supplierOpen: B(current && !purchaseCancelled(String(r.purchase_id)) ? purchaseSettlementOf(String(r.purchase_id)).openF : 0),
       costDocs: current ? directCostDocsOf(purchaseLineId, branchId) : [],
       ownership: ownershipViewOf(purchaseLineId, branchId),
       ...moneyStateOf(st, !!current, current ? null : (last?.endedReason ?? null), sales, last?.qty ?? 0),
