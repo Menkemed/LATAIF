@@ -170,3 +170,21 @@ Uhr steht mit 1.100 im Lager (inkl. alter Reparatur), Marktwert 1.400, Partner w
 - **Nur Reparatur/Polishing/Ersatzteile:** Partner trägt 90; Versand und Sonstiges trägt LATAIF.
 - Empfehlung: **alle, die dem gemeinsamen Artikel ausdrücklich zugeordnet sind** (die Zuordnung ist die Entscheidung im
   Einzelfall). Margin-VAT bleibt in jedem Fall unberührt.
+
+## 7. Umsetzung (Owner-Freigabe 16.12.2026)
+
+### Etappe 1 — Zusatzkosten (P6) + Befund 2e
+- Aufwands-Zusatzkosten eines Abschnitts: eigene Reparatur in Aufwandsform (nach `repairs.own_cost_expense_since`) und
+  „Additional Costs" (`item_cost_entries` mit Betrag). Zuordnung zum Abschnitt über Los/Einkaufszeile und Zeitraum
+  (`epochExpenseCosts`), ohne Schemaänderung. Betrag = Ausgabe brutto.
+- Vor dem Verkauf: Partner schuldet `Anteil × (Kosten − bereits abgerechnete)`; beim „Settle sale" mindern die Kosten der
+  verkauften Stücke den Gewinn (`basis.extra`) und fallen aus dem geschuldeten Anteil — nie doppelt. Spätere Kost / Entfernen
+  ⇒ Abrechnung NEEDS_CORRECTION, Differenz per PROFIT_CORRECTION (P7).
+- Margin-VAT-Basis unverändert (Kosten nie im Einstand).
+- Stichtag `partners.expense_cost_share_since` (einmal je DB beim Start gesetzt): ältere Kosten bleiben LATAIF-Aufwand (P1).
+- 2e: `pendingOwnRepairCostF`/`ownRepairPendingOn` zählen nur noch aktivierende (Alt-)Reparaturen; keine „ready"-Sperre und
+  kein Verschwinden des Anteils bei Aufwandsreparaturen. Altform unverändert (P3).
+- Direktzahlung durch den Partner auch für offene „Additional Costs" mit Lieferant (`directCostDocsOf`).
+- Gemischte Lose (eigen + gemeinsam im Lager): Kost mit Betrag abgewiesen (`ITEM_COST_JOINT_LOT_AMBIGUOUS`), Notiz erlaubt.
+- Eigene Arbeitszeit ohne Ausgabe wird nicht geteilt (keine Kostenzeile).
+- Regressionstest `test/partner-items/partner-expense-costs.test.ts` (ersetzt die Probe 2e).

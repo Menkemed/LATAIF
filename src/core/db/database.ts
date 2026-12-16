@@ -2946,6 +2946,16 @@ function runMigrations(database: Database): void {
        WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'repairs.own_cost_expense_since')`, [seit, seit]);
   } catch (err) { console.warn('Repair cost cutover not set:', err); }
 
+  // PARTNER P6 (Owner 16.12.2026) — Stichtag: ab jetzt entstandene Aufwands-Zusatzkosten (Reparaturen in Aufwandsform, Additional
+  // Costs) gemeinsamer Artikel werden mit dem Partner geteilt. Ältere bleiben, wie sie sind (P1: keine automatische Änderung
+  // abgeschlossener Abrechnungen; die Altfälle werden getrennt aufgelistet). Einmal je Datenbank, nie überschrieben.
+  try {
+    const seit = new Date().toISOString();
+    database.run(`INSERT INTO settings (branch_id, key, value, category, updated_at)
+       SELECT 'branch-main', 'partners.expense_cost_share_since', ?, 'system', ?
+       WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'partners.expense_cost_share_since')`, [seit, seit]);
+  } catch (err) { console.warn('Partner cost cutover not set:', err); }
+
   // STOCK CORRECTION — eine schon mit der alten Richtungsregel (nur ISSUE) angelegte Belegtabelle einmal umbauen.
   try { widenStockAdjustmentDirections(database); } catch (err) { console.warn('Stock adjustment table not widened:', err); }
 

@@ -53,6 +53,7 @@ export function SettleSaleModal({ target, onClose }: { target: SettleTarget | nu
             <Zeile label="Net sale" v={s.net} />
             <Zeile label="Cost" v={s.cost} minus />
             {s.cardFee !== 0 && <Zeile label="Card fee" v={s.cardFee} minus attr="data-settle-fee" />}
+            {s.addedCosts !== 0 && <Zeile label="Added costs (repairs, additional costs)" v={s.addedCosts} minus attr="data-settle-added-costs" />}
             <Zeile label="Profit" v={s.profit} strong attr="data-settle-profit" />
           </div>
           <div style={{ background: '#F7F8FA', borderRadius: 8, padding: '6px 12px' }}>

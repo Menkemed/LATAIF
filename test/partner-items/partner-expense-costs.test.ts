@@ -253,24 +253,24 @@ const banking = (): string => S(bankTransactionsFor({ tenantId: 'tenant-1', bran
 const PB40 = [{ partnerId: 'pa-b', sharePct: 40 }];
 
 // ════════════════════════════════════════════════════════════════════════════
-// BEFUND 2e (16.12.2026) — Verhaltensprobe, KEIN Gate (Dateiname *.probe.ts, nicht im Node-Sweep).
-// Eigene Reparatur an einem gemeinsamen Los (Partner 50/50) NACH dem Stichtag `repairs.own_cost_expense_since`
-// (Kosten = Betriebsaufwand, kein Einstand) — bezahlt von LATAIF, vom Partner direkt oder von beiden; Zahlung vor und nach
-// „ready". Gemessen: offener Ausgleich, Sperre, Los-Einstand, Margin-VAT-Basis, Gewinnanteil, Hauptbuch. Kontrolle: Altform.
-// Run: node test/partner-items/partner-repair-expense-2e.probe.ts
+// PARTNER P6 + BEFUND 2e (Owner 16.12.2026) — Aufwands-Zusatzkosten gemeinsamer Artikel (Regressionstest; ersetzt die Probe).
+// Eigene Reparatur NACH dem Stichtag `repairs.own_cost_expense_since` (Aufwand, kein Einstand) und „Additional Costs"
+// (`item_cost_entries`) werden nach den Anteilen geteilt: vor dem Verkauf als geschuldeter Anteil, beim „Settle sale" als
+// Gewinnabzug — nie beides. Zahler: LATAIF, Partner direkt, beide; Zahlung vor/nach „ready". Margin-VAT-Basis unverändert.
+// Altform (aktivierend) und Stichtag `partners.expense_cost_share_since` (P1) unverändert.
+// Run: node test/partner-items/partner-expense-costs.test.ts
 // ════════════════════════════════════════════════════════════════════════════
+const itemCosts = await import('../../src/core/products/item-costs.ts');
 const PB50 = [{ partnerId: 'pa-b', sharePct: 50 }];
-const stichtag = (v: string): void => {
-  DB.run("DELETE FROM settings WHERE key = 'repairs.own_cost_expense_since'");
-  DB.run(`INSERT INTO settings (branch_id, key, value, category, updated_at) VALUES ('branch-main','repairs.own_cost_expense_since',?,'system',?)`, [v, NOW]);
+const setting = (key: string, v: string | null): void => {
+  DB.run('DELETE FROM settings WHERE key = ?', [key]);
+  if (v !== null) DB.run(`INSERT INTO settings (branch_id, key, value, category, updated_at) VALUES ('branch-main',?,?,'system',?)`, [key, v, NOW]);
 };
+const REP = 'repairs.own_cost_expense_since';
+const PART = 'partners.expense_cost_share_since';
 const kat = (ex: string): string => s(DB, 'SELECT category FROM expenses WHERE id = ?', [ex]);
-const sperre = async (line: string): Promise<string> => code(() => move(line, 'PAYOUT', 1));
-const zeilen: string[] = [];
-const notiz = (fall: string, stufe: string, line: string, lot: string): void => {
-  const v = view(line)!;
-  zeilen.push(`${fall.padEnd(26)} ${stufe.padEnd(22)} open=${String(open(line)).padStart(8)}  pending=${v.repairPending ? 'J' : 'N'}  los=${losKosten(lot)}  PIB=${saldo('PARTNER_ITEM_BALANCE', 'pa-b')}`);
-};
+const jetzt = (): string => new Date().toISOString();
+const heute = (): string => jetzt().slice(0, 10);
 function verkaufMargin(productId: string, lotId: string, price: number): { inv: string; il: string } {
   const unitCost = n(DB, 'SELECT unit_cost FROM stock_lots WHERE id = ?', [lotId]);
   const inv = imHaus(() => useInvoiceStore.getState().createDirectInvoice('cust-1', [{
@@ -282,20 +282,28 @@ function verkaufMargin(productId: string, lotId: string, price: number): { inv: 
   reload();
   return { inv, il: s(DB, 'SELECT id FROM invoice_lines WHERE invoice_id = ?', [inv]) };
 }
+const gewinnanteil = (il: string): number => r3(n(DB,
+  "SELECT COALESCE(SUM(amount),0) FROM item_partner_movements WHERE invoice_line_id = ? AND partner_id = 'pa-b' AND kind IN ('PROFIT_SHARE','PROFIT_CORRECTION') AND cancelled_at IS NULL", [il]));
+const invarianten = (tag: string): void => {
+  ok(ausgeglichen(), `${tag}: Hauptbuch ausgeglichen`);
+  ok(gap('PARTNER_ITEM_BALANCE') === 0 && gap('ACCOUNTS_PAYABLE') === 0, `${tag}: Partnerkonto und A/P Hauptbuch = Bestand`);
+};
+let aktion = 0;
+const kost = (productId: string, amount: number, opts: { supplier?: boolean; paidNow?: boolean; category?: string } = {}) =>
+  imHaus(() => itemCosts.changeItemCostsInHouse({
+    action: 'add', actionId: `ice-action-${++aktion}-xxxx`, productIds: [productId], category: opts.category ?? 'SHIPPING',
+    description: 'Kost ' + aktion, amount, entryDate: heute(), ...(opts.supplier ? { supplierId: 'sup-1' } : {}),
+    paidNow: opts.paidNow === true, paymentMethod: 'cash',
+  }, { branchId: 'branch-main', userId: 'user-test', now: jetzt(), role: 'ADMIN' }));
 
 type Zahler = 'LATAIF' | 'PARTNER' | 'BEIDE';
-interface Ergebnis { openNachReady: number; openWaehrend: number; sperreWaehrend: string; sperreNachReady: string; los: number;
-  marginVat: number; snapshot: number; gewinnanteil: number; openNachAbrechnung: number; kategorie: string; ausgeglichen: boolean; gapPib: number; gapAp: number }
-
-async function fall(pid: string, zahler: Zahler, wann: 'WAEHREND' | 'NACH_READY', modus: 'NEU' | 'ALT'): Promise<Ergebnis> {
-  stichtag(modus === 'NEU' ? '2000-01-01T00:00:00.000Z' : '2999-01-01T00:00:00.000Z');
-  const name = `${modus}/${zahler}/${wann}`;
+async function reparaturFall(pid: string, zahler: Zahler, wann: 'WAEHREND' | 'NACH_READY', modus: 'NEU' | 'ALT') {
+  setting(REP, modus === 'NEU' ? '2000-01-01T00:00:00.000Z' : '2999-01-01T00:00:00.000Z');
   const a = await kauf(pid, 1000, PB50, 1, 1000);
   const lot = lotOf(DB, a.line);
   await move(a.line, 'CONTRIBUTION', 500);
-  notiz(name, '0 nach Einkauf+Einlage', a.line, lot);
   const rid = await reparatur(pid, lot, 100);
-  notiz(name, '1 Reparatur angelegt', a.line, lot);
+  const angelegt = { open: open(a.line), pending: view(a.line)!.repairPending };
   await status(rid, 'in_progress');
   const ex = ausgabe(rid);
   const bezahlen = (): void => {
@@ -304,63 +312,119 @@ async function fall(pid: string, zahler: Zahler, wann: 'WAEHREND' | 'NACH_READY'
     else { zahlt(ex, 60, 'cash'); zahlt(ex, 40, 'partner', 'pa-b'); }
   };
   if (wann === 'WAEHREND') bezahlen();
-  notiz(name, '2 in Arbeit', a.line, lot);
-  const openWaehrend = open(a.line);
-  const sperreWaehrend = await sperre(a.line);
+  const waehrend = { open: open(a.line), pending: view(a.line)!.repairPending };
   await status(rid, 'ready');
-  if (wann === 'NACH_READY') {
-    try { bezahlen(); } catch (e) { zeilen.push(`${name.padEnd(26)} Zahlung nach ready: ${String((e as { code?: unknown }).code ?? e)}`); }
-  }
-  notiz(name, '3 ready', a.line, lot);
-  const openNachReady = open(a.line);
-  const sperreNachReady = openNachReady > 0 ? await sperre(a.line) : '(kein Guthaben)';
-  const losNachReady = losKosten(lot);
+  if (wann === 'NACH_READY') bezahlen();
+  const ready = { open: open(a.line), pending: view(a.line)!.repairPending, los: losKosten(lot) };
   const v = verkaufMargin(pid, lot, 1500);
-  const marginVat = r3(n(DB, 'SELECT vat_amount FROM invoice_lines WHERE id = ?', [v.il]));
-  const snapshot = r3(n(DB, 'SELECT purchase_price_snapshot FROM invoice_lines WHERE id = ?', [v.il]));
+  const vat = r3(n(DB, 'SELECT vat_amount FROM invoice_lines WHERE id = ?', [v.il]));
+  const snap = r3(n(DB, 'SELECT purchase_price_snapshot FROM invoice_lines WHERE id = ?', [v.il]));
   await save.settleSaleOnPrimary(v.il);
-  const gewinnanteil = r3(n(DB, "SELECT COALESCE(SUM(amount),0) FROM item_partner_movements WHERE invoice_line_id = ? AND partner_id = 'pa-b' AND kind IN ('PROFIT_SHARE','PROFIT_CORRECTION') AND cancelled_at IS NULL", [v.il]));
-  notiz(name, '4 verkauft+abgerechnet', a.line, lot);
-  return { openNachReady, openWaehrend, sperreWaehrend, sperreNachReady, los: losNachReady, marginVat, snapshot, gewinnanteil,
-    openNachAbrechnung: open(a.line), kategorie: kat(ex), ausgeglichen: ausgeglichen(), gapPib: gap('PARTNER_ITEM_BALANCE'), gapAp: gap('ACCOUNTS_PAYABLE') };
+  return { line: a.line, lot, ex, angelegt, waehrend, ready, vat, snap, anteil: gewinnanteil(v.il), ende: open(a.line), kat: kat(ex), il: v.il };
 }
 
-const R: Record<string, Ergebnis> = {};
-R['NEU/LATAIF/WAEHREND'] = await fall('pw10', 'LATAIF', 'WAEHREND', 'NEU');
-R['NEU/PARTNER/WAEHREND'] = await fall('pw11', 'PARTNER', 'WAEHREND', 'NEU');
-R['NEU/BEIDE/WAEHREND'] = await fall('pw12', 'BEIDE', 'WAEHREND', 'NEU');
-R['NEU/LATAIF/NACH_READY'] = await fall('pw13', 'LATAIF', 'NACH_READY', 'NEU');
-R['NEU/PARTNER/NACH_READY'] = await fall('pw14', 'PARTNER', 'NACH_READY', 'NEU');
-R['NEU/BEIDE/NACH_READY'] = await fall('pw15', 'BEIDE', 'NACH_READY', 'NEU');
-R['ALT/LATAIF/WAEHREND'] = await fall('pw16', 'LATAIF', 'WAEHREND', 'ALT');
-R['ALT/PARTNER/WAEHREND'] = await fall('pw17', 'PARTNER', 'WAEHREND', 'ALT');
-
-console.log('\n── Verlauf ──');
-for (const z of zeilen) console.log(z);
-console.log('\n── Ergebnis je Fall ──');
-for (const [k, e] of Object.entries(R)) console.log(k.padEnd(24), S(e));
-
-// Invarianten (müssen IMMER gelten)
-for (const [k, e] of Object.entries(R)) {
-  ok(e.ausgeglichen, `${k}: Hauptbuch ausgeglichen`);
-  ok(e.gapPib === 0 && e.gapAp === 0, `${k}: Partnerkonto/A/P Hauptbuch = Bestand (${e.gapPib}/${e.gapAp})`);
+// ── R1–R6 Aufwandsreparatur 100 (50/50): SOLL nach „ready" und nach der Abrechnung ─────────────
+const SOLL: Record<Zahler, { ready: number; ende: number }> = {
+  LATAIF: { ready: -50, ende: 677.273 },   // 500 Einlage + 177,273 Gewinn
+  PARTNER: { ready: 50, ende: 777.273 },   // 600 + 177,273
+  BEIDE: { ready: -10, ende: 717.273 },    // 540 + 177,273
+};
+let nr = 10;
+for (const wann of ['WAEHREND', 'NACH_READY'] as const) {
+  for (const zahler of ['LATAIF', 'PARTNER', 'BEIDE'] as const) {
+    const tag = `R ${zahler}/${wann}`;
+    const f = await reparaturFall('pw' + (nr++), zahler, wann, 'NEU');
+    ok(f.kat === 'RepairCosts' && f.ready.los === 1000 && f.snap === 1000 && f.vat === 45.455,
+      `${tag}: Aufwand, Los/Margin-Basis 1000, Margin-VAT 45,455 (${f.kat}/${f.ready.los}/${f.snap}/${f.vat})`);
+    ok(!f.angelegt.pending && !f.waehrend.pending && !f.ready.pending, `${tag}: keine „ready"-Sperre für eine Aufwandsreparatur`);
+    ok(f.ready.open === SOLL[zahler].ready, `${tag}: Saldo nach „ready" ${SOLL[zahler].ready} (${f.ready.open})`);
+    if (wann === 'WAEHREND') ok(f.waehrend.open === SOLL[zahler].ready, `${tag}: schon „in Arbeit" derselbe Saldo — nichts verschwindet bei „ready" (${f.waehrend.open})`);
+    ok(f.anteil === 177.273, `${tag}: Gewinnanteil (1500 − 45,455 − 1000 − 100)/2 = 177,273 (${f.anteil})`);
+    ok(f.ende === SOLL[zahler].ende, `${tag}: Endsaldo ${SOLL[zahler].ende} — Reparatur genau einmal (${f.ende})`);
+    invarianten(tag);
+  }
 }
-for (const k of Object.keys(R).filter((x) => x.startsWith('NEU'))) {
-  const e = R[k];
-  ok(e.los === 1000 && e.snapshot === 1000, `${k}: Einstand/Margin-Basis bleibt 1000 (Los ${e.los}, Zeile ${e.snapshot})`);
-  ok(e.marginVat === 45.455, `${k}: Margin-VAT (1500−1000)/11 = 45,455 (${e.marginVat})`);
-  ok(e.kategorie === 'RepairCosts', `${k}: Reparatur ist Aufwand RepairCosts (${e.kategorie})`);
-}
-// Befund 2e — erwartetes FEHLverhalten (bestätigt den Befund, wenn diese Prüfungen GRÜN sind)
-const B = (c: boolean, m: string): void => ok(c, 'BEFUND 2e: ' + m);
-B(R['NEU/LATAIF/WAEHREND'].openWaehrend === -50 && R['NEU/LATAIF/WAEHREND'].openNachReady === 0,
-  `LATAIF zahlt: während „in Arbeit" schuldet der Partner 50, nach „ready" 0 — Anteil verschwindet (${R['NEU/LATAIF/WAEHREND'].openWaehrend} → ${R['NEU/LATAIF/WAEHREND'].openNachReady})`);
-B(R['NEU/PARTNER/WAEHREND'].openWaehrend === 50 && R['NEU/PARTNER/WAEHREND'].openNachReady === 100,
-  `Partner zahlt 100 direkt: während 50, nach „ready" volle 100 als Anspruch (${R['NEU/PARTNER/WAEHREND'].openWaehrend} → ${R['NEU/PARTNER/WAEHREND'].openNachReady})`);
-B(R['NEU/LATAIF/WAEHREND'].gewinnanteil === 227.273,
-  `Gewinnanteil ohne Reparatur: (1500 − 45,455 − 1000)/2 = 227,273 statt 177,273 (${R['NEU/LATAIF/WAEHREND'].gewinnanteil})`);
-B(R['NEU/LATAIF/WAEHREND'].sperreWaehrend === 'PARTNER_REPAIR_PENDING', `Auszahlung während „in Arbeit" gesperrt (${R['NEU/LATAIF/WAEHREND'].sperreWaehrend})`);
 
-console.log(`\npartner-repair-expense-2e (Probe): ${PASS} passed, ${fails.length} failed`);
+// ── R7 Altform (aktivierend) unverändert ─────────────────────────────────────
+{
+  const f = await reparaturFall('pw16', 'LATAIF', 'WAEHREND', 'ALT');
+  ok(f.kat === 'Inventory' && f.ready.los === 1100 && f.ready.open === -50 && f.anteil === 181.818 && f.ende === 681.818,
+    `R7 Altform: Einstand 1100, Saldo −50, Anteil 181,818, Ende 681,818 (${f.kat}/${f.ready.los}/${f.ready.open}/${f.anteil}/${f.ende})`);
+  invarianten('R7');
+}
+
+// ── R8 P1-Stichtag: Kosten vor `partners.expense_cost_share_since` bleiben LATAIF-Aufwand ──────────
+{
+  setting(PART, '2999-01-01T00:00:00.000Z');
+  const f = await reparaturFall('pw17', 'LATAIF', 'WAEHREND', 'NEU');
+  ok(f.ready.open === 0 && f.anteil === 227.273, `R8 vor dem Partner-Stichtag: nicht geteilt (Saldo 0, Anteil 227,273) (${f.ready.open}/${f.anteil})`);
+  invarianten('R8');
+  setting(PART, null);
+}
+
+// ── K1 Additional Cost mit offenem Lieferanten: Partner zahlt direkt, Verkauf, Abrechnung ─────────
+{
+  setting(REP, '2000-01-01T00:00:00.000Z');
+  const a = await kauf('pw18', 1000, PB50, 1, 1000);
+  const lot = lotOf(DB, a.line);
+  await move(a.line, 'CONTRIBUTION', 500);
+  const r = kost('pw18', 30, { supplier: true });
+  ok(open(a.line) === -15, `K1 Additional Cost 30: Partner schuldet 15 (${open(a.line)})`);
+  ok(view(a.line)!.costDocs.some((d) => d.expenseId === r.expenseId && d.open === 30), 'K1 die offene Ausgabe steht zur Direktzahlung bereit');
+  zahlt(r.expenseId!, 30, 'partner', 'pa-b');
+  ok(open(a.line) === 15, `K1 Partner zahlt 30 direkt: LATAIF schuldet ihm 15 (${open(a.line)})`);
+  invarianten('K1 vor Verkauf');
+  const v = verkaufMargin('pw18', lot, 1500);
+  ok(r3(n(DB, 'SELECT vat_amount FROM invoice_lines WHERE id = ?', [v.il])) === 45.455, 'K1 Margin-VAT unverändert 45,455');
+  await save.settleSaleOnPrimary(v.il);
+  ok(gewinnanteil(v.il) === 212.273 && open(a.line) === 742.273,
+    `K1 Gewinn 1500 − 45,455 − 1000 − 30 = 424,545 → 212,273; Endsaldo 530 + 212,273 = 742,273 (${gewinnanteil(v.il)}/${open(a.line)})`);
+  invarianten('K1');
+
+  // ── K2 Kost NACH der Abrechnung: Nachabrechnung (P7), Auszahlung wartet, Differenz genau einmal ──
+  const vorher = open(a.line);
+  const r2 = kost('pw18', 20);
+  ok(view(a.line)!.sales.some((x) => x.state === 'NEEDS_CORRECTION'), 'K2 spätere Kost ⇒ Abrechnung weicht ab');
+  ok(await code(() => move(a.line, 'PAYOUT', 1)) === 'PARTNER_SALE_NEEDS_CORRECTION', 'K2 Auszahlung wartet auf die Nachabrechnung');
+  await save.settleSaleOnPrimary(v.il);
+  ok(gewinnanteil(v.il) === 202.273 && r3(vorher - open(a.line)) === 10,
+    `K2 Nachabrechnung −10: Anteil 202,273, Saldo −10 genau einmal (${gewinnanteil(v.il)}/${r3(vorher - open(a.line))})`);
+  invarianten('K2');
+
+  // ── K3 Kost entfernt (Korrektur): zurück auf den Stand ohne sie ──
+  imHaus(() => itemCosts.changeItemCostsInHouse({ action: 'remove', entryId: r2.entryIds[0], reason: 'Fehler' },
+    { branchId: 'branch-main', userId: 'user-test', now: jetzt(), role: 'ADMIN' }));
+  await save.settleSaleOnPrimary(v.il);
+  ok(gewinnanteil(v.il) === 212.273 && open(a.line) === vorher, `K3 entfernt ⇒ Nachabrechnung +10, Saldo wie vor K2 (${gewinnanteil(v.il)}/${open(a.line)})`);
+  invarianten('K3');
+}
+
+// ── K4 Gemischte Lose (eigen + gemeinsam im Lager): Kost nicht eindeutig ⇒ Nein; Notiz erlaubt ─────
+{
+  await kauf('pw19', 1000, PB50, 1, 1000);
+  await kauf('pw19', 800, undefined, 1, 800);
+  let c = '';
+  try { kost('pw19', 10); } catch (e) { c = String((e as { code?: unknown }).code); }
+  ok(c === 'ITEM_COST_JOINT_LOT_AMBIGUOUS', `K4 gemischte Lose: Kost abgewiesen (${c})`);
+  let note = '';
+  try {
+    imHaus(() => itemCosts.changeItemCostsInHouse({ action: 'note', actionId: 'ice-note-pw19-xxxx', productIds: ['pw19'], category: 'POLISHING', description: 'Polished' },
+      { branchId: 'branch-main', userId: 'user-test', now: jetzt(), role: 'ADMIN' }));
+  } catch (e) { note = String((e as { code?: unknown }).code ?? e); }
+  ok(note === '', `K4 Notiz ohne Betrag bleibt möglich (${note})`);
+}
+
+// ── K5 Übernahme durch LATAIF nach einer Kost: der Partner trägt seinen Anteil weiter ─────────────
+{
+  const a = await kauf('pw20', 1000, PB50, 1, 1000);
+  await move(a.line, 'CONTRIBUTION', 500);
+  kost('pw20', 40, { paidNow: true });
+  const info = house.ownershipInfo(a.line, 'branch-main');
+  await save.takeOverOnPrimary({ purchaseLineId: a.line, expectedValue: info.valueF / 1000 });
+  ok(open(a.line) === 480, `K5 Übernahme: Kostenanteil 500 entfällt, Anteil 20 an der Kost bleibt ⇒ 500 − 20 = 480 (${open(a.line)})`);
+  invarianten('K5');
+}
+
+console.log(`\npartner-expense-costs: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  FAIL ' + f); process.exit(1); }
-console.log('BEFUND_2E_PROBE_DONE');
+console.log('PARTNER_EXPENSE_COSTS_PROVED');

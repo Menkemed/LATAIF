@@ -189,6 +189,8 @@ interface Epoch {
   toRowid: number | null;
   endedAt: string | null;
   endedReason: string | null;
+  /** Beginn des Abschnitts (frühestes created_at seiner Zeilen). */
+  startedAt: string;
   houseBp: number;
   parties: EpochParty[];
 }
@@ -212,10 +214,11 @@ function epochsOf(purchaseLineId: string, branchId: string): Epoch[] {
         unitCostF: r.unit_cost !== null && r.unit_cost !== undefined ? F(r.unit_cost) : F(r.unit_price ?? (Number(r.line_total) / qty)),
         fromRowid: Number(r.from_il_rowid) || 0, toRowid: r.to_il_rowid === null || r.to_il_rowid === undefined ? null : Number(r.to_il_rowid),
         endedAt: r.ended_at ? String(r.ended_at) : null, endedReason: r.ended_reason ? String(r.ended_reason) : null,
-        houseBp: 0, parties: [],
+        startedAt: String(r.created_at ?? ''), houseBp: 0, parties: [],
       });
     }
     const e = map.get(key)!;
+    if (r.created_at && String(r.created_at) < e.startedAt) e.startedAt = String(r.created_at);
     if (r.party === 'HOUSE') e.houseBp = Number(r.share_bp);
     else e.parties.push({ partnerId: String(r.partner_id), shareBp: Number(r.share_bp), costShareF: F(r.cost_share) });
   }
@@ -249,6 +252,98 @@ function stockValueF(plId: string, qty: number): number {
   }
   return f;
 }
+
+// ── Zusatzkosten als Aufwand (Owner 16.12.2026: P6 + Befund 2e) ─────────────────────────────────────────────
+// Seit v0.8.134 sind eigene Reparaturen (nach dem Stichtag `repairs.own_cost_expense_since`) und alle „Additional Costs"
+// (`item_cost_entries`) Betriebsaufwand — sie stehen NICHT im Los-Einstand und ändern die Margin-VAT-Basis nicht. Damit der
+// Partner sie trotzdem nach seinem Anteil trägt, liest die Partnerlogik sie hier je Abschnitt:
+//   • vor dem Verkauf: sein Anteil an den Kosten der nicht abgerechneten Stücke ist geschuldet (wie aktivierte Kosten);
+//   • beim „Settle sale": die Kosten des verkauften Stücks mindern den Gewinn (Grundlage `extra`), der geschuldete Anteil
+//     daran entfällt — nie beides. Spätere Änderung der Kosten ⇒ Grundlage weicht ab ⇒ Nachabrechnung (Differenz).
+// Zugeordnet wird über das Los, das der Artikel zum Zeitpunkt der Kost trug (Reparatur: ihr Los), und den Abschnitt, der zu
+// dieser Zeit lief. Nur Kosten ab dem Stichtag `partners.expense_cost_share_since` (P1: ältere Abrechnungen bleiben).
+// Aktivierende Altreparaturen laufen unverändert über den Los-Einstand (P3).
+
+export const PARTNER_EXPENSE_COST_SINCE = 'partners.expense_cost_share_since';
+const REPAIR_EXPENSE_SINCE_KEY = 'repairs.own_cost_expense_since';
+
+function settingMin(key: string): string {
+  try { return String(query('SELECT MIN(value) AS v FROM settings WHERE key = ?', [key])[0]?.v ?? ''); }
+  catch { return ''; }
+}
+/** Dieselbe Regel wie `repairCapitalizes` (repair-cost-booking) — hier ohne Import (Zyklus). */
+function repairCapitalizesAt(scope: unknown, createdAt: unknown): boolean {
+  if (String(scope ?? '') !== 'OWN') return false;
+  const since = settingMin(REPAIR_EXPENSE_SINCE_KEY);
+  if (!since) return true;
+  return String(createdAt ?? '') < since;
+}
+const inEpoch = (e: Epoch, at: string): boolean => at >= e.startedAt && (e.endedAt === null || at < e.endedAt);
+
+/** Die Einkaufszeile des Loses, das der Artikel zum Zeitpunkt `at` trug (das zuletzt angelegte Los davor). */
+function purchaseLineOfProductAt(productId: string, at: string): string | null {
+  const r = query(
+    `SELECT purchase_line_id FROM stock_lots WHERE product_id = ? AND created_at <= ? AND status != 'CANCELLED'
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    [productId, at],
+  )[0];
+  return r?.purchase_line_id ? String(r.purchase_line_id) : null;
+}
+
+export interface EpochExtraCost { source: 'ITEM_COST' | 'REPAIR'; id: string; expenseId: string | null; amountF: number; at: string }
+
+/** Die Aufwands-Zusatzkosten EINES Abschnitts (alle Beteiligten), je Quelle. */
+function epochExpenseCosts(e: Epoch): EpochExtraCost[] {
+  if (!e.productId) return [];
+  const since = settingMin(PARTNER_EXPENSE_COST_SINCE);
+  const out: EpochExtraCost[] = [];
+  const seen = new Set<string>();
+  const zaehlt = (at: string): boolean => (!since || at >= since) && inEpoch(e, at);
+  // (a) Eigene Reparaturen in Aufwandsform: alle nicht stornierten Ausgaben der Reparatur (Werkstatt, Kopf, Werkstattgold in BHD).
+  for (const r of query(
+    `SELECT id, created_at, lot_id, repair_scope FROM repairs WHERE product_id = ? AND COALESCE(repair_scope, '') = 'OWN'`,
+    [e.productId],
+  )) {
+    const at = String(r.created_at ?? '');
+    if (repairCapitalizesAt(r.repair_scope, at) || !zaehlt(at)) continue;
+    const line = r.lot_id
+      ? String(query('SELECT purchase_line_id FROM stock_lots WHERE id = ?', [r.lot_id])[0]?.purchase_line_id ?? '')
+      : purchaseLineOfProductAt(e.productId, at);
+    if (line !== e.purchaseLineId) continue;
+    for (const x of query(
+      `SELECT id, amount FROM expenses
+        WHERE status != 'CANCELLED' AND category != 'CardFees'
+          AND ((related_module = 'repair' AND related_entity_id = ?)
+            OR (related_module = 'gold_payable' AND related_entity_id IN (SELECT id FROM gold_payables WHERE source_repair_id = ?)))`,
+      [r.id, r.id],
+    )) {
+      const id = String(x.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ source: 'REPAIR', id: String(r.id), expenseId: id, amountF: F(x.amount), at });
+    }
+  }
+  // (b) „Additional Costs" am Artikel (nur Beträge, keine Notizen; Ausgabe nicht storniert).
+  let items: Array<Record<string, unknown>> = [];
+  try {
+    items = query(
+      `SELECT ice.id, ice.amount, ice.created_at, ice.expense_id FROM item_cost_entries ice
+         LEFT JOIN expenses x ON x.id = ice.expense_id
+        WHERE ice.product_id = ? AND ice.status = 'ACTIVE' AND ice.origin != 'NOTE' AND ice.amount > 0
+          AND (ice.expense_id IS NULL OR COALESCE(x.status, '') != 'CANCELLED')`,
+      [e.productId],
+    );
+  } catch { items = []; }
+  for (const c of items) {
+    const at = String(c.created_at ?? '');
+    const expenseId = c.expense_id ? String(c.expense_id) : null;
+    if (expenseId && seen.has(expenseId)) continue;   // schon über die Reparatur gezählt — nie doppelt
+    if (!zaehlt(at) || purchaseLineOfProductAt(e.productId, at) !== e.purchaseLineId) continue;
+    out.push({ source: 'ITEM_COST', id: String(c.id), expenseId, amountF: F(c.amount), at });
+  }
+  return out;
+}
+const epochExtraF = (e: Epoch): number => epochExpenseCosts(e).reduce((a, c) => a + c.amountF, 0);
 
 /** Die Einkaufszeile selbst: Brutto (an den Lieferanten) und die abziehbare Vorsteuer darin, in Fils. */
 function purchaseLineGrossVatF(plId: string): { grossF: number; vatF: number } {
@@ -284,7 +379,9 @@ export interface SaleBasis {
   costF: number;
   /** Anteil der Kartengebühr der Rechnung an dieser Zeile (siehe `cardFeeOfLineF`). */
   feeF: number;
-  /** netF − costF − feeF. */
+  /** Anteil der Aufwands-Zusatzkosten des Abschnitts an den verkauften Stücken (P6, siehe `epochExpenseCosts`). */
+  extraF: number;
+  /** netF − costF − feeF − extraF. */
   profitF: number;
   /** Eine angelegte, noch nicht entschiedene Retoure (REQUESTED) auf der Zeile. */
   pendingReturn: boolean;
@@ -343,7 +440,7 @@ export function saleBasisOf(invoiceLineId: string, branchId: string): SaleBasis 
       WHERE il.id = ? AND i.branch_id = ?`,
     [invoiceLineId, branchId],
   )[0];
-  const zero = { qty: 0, netF: 0, costF: 0, feeF: 0, profitF: 0 };
+  const zero = { qty: 0, netF: 0, costF: 0, feeF: 0, extraF: 0, profitF: 0 };
   if (!r) {
     return { invoiceLineId, exists: false, rowid: 0, invoiceId: '', invoiceNumber: '', invoiceStatus: 'MISSING', issuedAt: '',
       purchaseLineId: null, pendingReturn: false, ...zero };
@@ -371,12 +468,16 @@ export function saleBasisOf(invoiceLineId: string, branchId: string): SaleBasis 
   // Ohne Wareneinsatz im Hauptbuch (Altzeile) gilt der Einstand der Zeile für die verkaufte Menge.
   const costF = inv.rows > 0 ? inv.f - back.f : F((Number(r.purchase_price_snapshot) || 0) * qty);
   const feeF = cardFeeOfLineF(base.invoiceId, invoiceLineId);
-  return { ...base, pendingReturn: Number(ret?.pending) > 0, qty, netF, costF, feeF, profitF: netF - costF - feeF };
+  const ohneExtra: SaleBasis = { ...base, pendingReturn: Number(ret?.pending) > 0, qty, netF, costF, feeF, extraF: 0, profitF: netF - costF - feeF };
+  // P6 — die Aufwands-Zusatzkosten des Abschnitts, anteilig auf die verkauften (nicht zurückgekommenen) Stücke.
+  const e = qty > 0 ? epochOfSale(ohneExtra, branchId) : null;
+  const extraF = e && e.parties.length > 0 ? Math.round(epochExtraF(e) * qty / Math.max(1, e.qty)) : 0;
+  return { ...ohneExtra, extraF, profitF: ohneExtra.profitF - extraF };
 }
 
 interface BookedSale {
   bookedF: number;
-  latest: { qty: number; netF: number; costF: number; feeF: number } | null;
+  latest: { qty: number; netF: number; costF: number; feeF: number; extraF: number } | null;
 }
 
 /** Was für diesen Verkauf und Partner gebucht ist (Erstabrechnung + Nachabrechnungen). */
@@ -393,14 +494,15 @@ function bookedOf(invoiceLineId: string, partnerId: string): BookedSale {
     bookedF += F(r.amount);
     try {
       const b = JSON.parse(String(r.basis_json || '{}'));
-      latest = { qty: Number(b.qty) || 0, netF: F(b.net), costF: F(b.cost), feeF: F(b.fee) };
+      // Grundlagen vor P6 haben kein `extra` ⇒ 0 (unverändert, solange keine neue Zusatzkost dazukommt).
+      latest = { qty: Number(b.qty) || 0, netF: F(b.net), costF: F(b.cost), feeF: F(b.fee), extraF: F(b.extra) };
     } catch { /* ohne Grundlage */ }
   }
-  return { bookedF, latest: rows.length > 0 ? latest ?? { qty: 0, netF: 0, costF: 0, feeF: 0 } : null };
+  return { bookedF, latest: rows.length > 0 ? latest ?? { qty: 0, netF: 0, costF: 0, feeF: 0, extraF: 0 } : null };
 }
 
-const sameBasis = (a: { qty: number; netF: number; costF: number; feeF: number }, b: SaleBasis): boolean =>
-  a.qty === b.qty && a.netF === b.netF && a.costF === b.costF && a.feeF === b.feeF;
+const sameBasis = (a: { qty: number; netF: number; costF: number; feeF: number; extraF: number }, b: SaleBasis): boolean =>
+  a.qty === b.qty && a.netF === b.netF && a.costF === b.costF && a.feeF === b.feeF && a.extraF === b.extraF;
 
 /** Die Verkaufszeilen EINES Abschnitts — über Los und Zeilennummer, und abgerechnete, die es nicht mehr gibt. */
 function saleLinesOfEpoch(e: Epoch, branchId: string): string[] {
@@ -467,6 +569,8 @@ interface EpochState {
   /** Verkauft, aber noch nicht abgerechnet (Stückzahl). */
   unsettledSoldQty: number;
   soldUnsettledCostF: number;
+  /** P6 — Zusatzkosten, die abgerechnete Verkäufe (für diesen Partner) schon im Gewinn abgezogen haben. */
+  settledExtraF: number;
   correctionPending: boolean;
   pendingReturn: boolean;
   refundPending: boolean;
@@ -484,6 +588,7 @@ function epochStateOf(e: Epoch, partnerId: string, branchId: string): EpochState
   let settledQty = 0;
   let unsettledSoldQty = 0;
   let soldUnsettledCostF = 0;
+  let settledExtraF = 0;
   let correctionPending = false;
   let pendingReturn = false;
   for (const il of saleLinesOfEpoch(e, branchId)) {
@@ -491,6 +596,7 @@ function epochStateOf(e: Epoch, partnerId: string, branchId: string): EpochState
     const booked = bookedOf(il, partnerId);
     if (booked.latest) {
       settledQty += booked.latest.qty;
+      settledExtraF += booked.latest.extraF;
       if (basis.pendingReturn || !sameBasis(booked.latest, basis)) correctionPending = true;
     } else if (basis.exists && basis.invoiceStatus !== 'CANCELLED' && basis.qty > 0) {
       unsettledSoldQty += basis.qty;
@@ -510,7 +616,7 @@ function epochStateOf(e: Epoch, partnerId: string, branchId: string): EpochState
     if (m.kind === 'SUPPLIER_RETURN' && m.purchase_return_id && supplierRefundOpen(String(m.purchase_return_id))) refundPending = true;
   }
   return {
-    settledQty, unsettledQty: Math.max(0, e.qty - settledQty), unsettledSoldQty, soldUnsettledCostF,
+    settledQty, unsettledQty: Math.max(0, e.qty - settledQty), unsettledSoldQty, soldUnsettledCostF, settledExtraF,
     correctionPending, pendingReturn, refundPending,
   };
 }
@@ -606,6 +712,13 @@ function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string
       extraUnsettledF += extra;
       extraCostShareF += Math.round(extra * party.shareBp / FULL_BP);
     }
+    // P6 — Aufwands-Zusatzkosten des Abschnitts, soweit noch nicht in einem abgerechneten Verkauf abgezogen. Auch nach dem
+    // Ende des Abschnitts (Übernahme, Wechsel, Lieferantenrückgabe): was während der Beteiligung entstand, trägt der Partner mit.
+    const expenseExtraF = epochExtraF(e) - st.settledExtraF;
+    if (expenseExtraF !== 0) {
+      extraUnsettledF += expenseExtraF;
+      extraCostShareF += Math.round(expenseExtraF * party.shareBp / FULL_BP);
+    }
   }
   const state = {
     costShareF: 0, quantity: 1, settledQty: 0, contributedF: s.contributedF, paidOutF: s.paidOutF,
@@ -625,31 +738,34 @@ function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string
  * Guthaben hinaus, bevor sein Anteil daran feststeht. Ohne gewähltes Los zählt das Los, das die Reparatur per FIFO träfe.
  */
 export function pendingOwnRepairCostF(purchaseLineId: string): number {
-  const r = query(
-    `SELECT COALESCE(SUM(rl.cost_amount), 0) AS t FROM repair_lines rl
+  // Befund 2e — nur AKTIVIERENDE (Alt-)Reparaturen warten auf „ready"; eine Reparatur in Aufwandsform zählt über
+  // `epochExpenseCosts`, sobald ihre Ausgabe gebucht ist (sonst doppelt bzw. verschwände sie bei „ready").
+  const rows = query(
+    `SELECT r.id, r.repair_scope, r.created_at, COALESCE(SUM(rl.cost_amount), 0) AS t FROM repair_lines rl
        JOIN repairs r ON r.id = rl.repair_id
        JOIN purchase_lines pl ON pl.id = ? AND pl.product_id = r.product_id
       WHERE rl.status = 'OPEN' AND rl.expense_id IS NOT NULL AND COALESCE(r.repair_scope, '') = 'OWN'
         AND LOWER(COALESCE(r.status, '')) NOT IN ('ready', 'picked_up', 'delivered', 'cancelled')
         AND (r.lot_id IN (SELECT id FROM stock_lots WHERE purchase_line_id = pl.id)
              OR (r.lot_id IS NULL AND (SELECT l.purchase_line_id FROM stock_lots l WHERE l.product_id = r.product_id AND l.status = 'ACTIVE'
-                   AND l.qty_remaining > 0 ORDER BY l.acquired_at, l.id LIMIT 1) = pl.id))`,
+                   AND l.qty_remaining > 0 ORDER BY l.acquired_at, l.id LIMIT 1) = pl.id))
+      GROUP BY r.id`,
     [purchaseLineId],
-  )[0];
-  return F(r?.t);
+  );
+  return rows.filter((r) => repairCapitalizesAt(r.repair_scope, r.created_at)).reduce((a, r) => a + F(r.t), 0);
 }
 
 export function ownRepairPendingOn(purchaseLineId: string): boolean {
-  return !!query(
-    `SELECT 1 FROM repairs r
+  // Befund 2e — nur eine aktivierende Reparatur legt ihren Anteil erst bei „ready" fest; nur sie hält Auszahlungen an.
+  return query(
+    `SELECT r.repair_scope, r.created_at FROM repairs r
        JOIN purchase_lines pl ON pl.id = ? AND pl.product_id = r.product_id
       WHERE COALESCE(r.repair_scope, '') = 'OWN' AND LOWER(COALESCE(r.status, '')) NOT IN ('ready', 'picked_up', 'delivered', 'cancelled')
         AND (r.lot_id IN (SELECT id FROM stock_lots WHERE purchase_line_id = pl.id)
              OR (r.lot_id IS NULL AND (SELECT l.purchase_line_id FROM stock_lots l WHERE l.product_id = r.product_id AND l.status = 'ACTIVE'
-                   AND l.qty_remaining > 0 ORDER BY l.acquired_at, l.id LIMIT 1) = pl.id))
-      LIMIT 1`,
+                   AND l.qty_remaining > 0 ORDER BY l.acquired_at, l.id LIMIT 1) = pl.id))`,
     [purchaseLineId],
-  )[0];
+  ).some((r) => repairCapitalizesAt(r.repair_scope, r.created_at));
 }
 
 function assertParticipates(purchaseLineId: string, partnerId: string, branchId: string): string {
@@ -814,6 +930,33 @@ export interface PartnerCostDoc {
  * gilt das Los, das die Reparatur per FIFO trifft (bei gemischten Losen ist das Los Pflicht). Nur, was noch offen ist.
  */
 export function directCostDocsOf(purchaseLineId: string, branchId: string): PartnerCostDoc[] {
+  const docs = repairCostDocsOf(purchaseLineId, branchId);
+  // P6 — auch die „Additional Costs" des laufenden Abschnitts mit einem Lieferanten als Gläubiger (offene Ausgabe).
+  const laufend = epochsOf(purchaseLineId, branchId).find((e) => e.endedAt === null && e.parties.length > 0);
+  if (laufend) {
+    const ids = [...new Set(epochExpenseCosts(laufend).filter((c) => c.source === 'ITEM_COST' && c.expenseId).map((c) => c.expenseId as string))]
+      .filter((id) => !docs.some((d) => d.expenseId === id));
+    for (const id of ids) {
+      const r = query(
+        `SELECT e.id, e.expense_number, e.amount, COALESCE(e.paid_amount, 0) AS paid, e.supplier_id, e.revision, e.expense_date, s.name AS supplier_name,
+                COALESCE((SELECT SUM(ep.amount) FROM expense_payments ep WHERE ep.expense_id = e.id AND ep.method = 'credit'), 0) AS credit_paid
+           FROM expenses e JOIN suppliers s ON s.id = e.supplier_id
+          WHERE e.id = ? AND e.branch_id = ? AND e.status != 'CANCELLED'`,
+        [id, branchId],
+      )[0];
+      if (!r) continue;
+      const openF = F(r.amount) - F(r.paid) - F(r.credit_paid);
+      if (openF <= 0) continue;
+      docs.push({
+        expenseId: String(r.id), expenseNumber: String(r.expense_number ?? ''), supplierId: String(r.supplier_id), supplierName: String(r.supplier_name ?? ''),
+        date: String(r.expense_date ?? ''), amount: B(F(r.amount)), open: B(openF), revision: Number(r.revision ?? 1),
+      });
+    }
+  }
+  return docs;
+}
+
+function repairCostDocsOf(purchaseLineId: string, branchId: string): PartnerCostDoc[] {
   return query(
     `SELECT e.id, e.expense_number, e.amount, COALESCE(e.paid_amount, 0) AS paid, e.supplier_id, e.revision, e.expense_date, s.name AS supplier_name,
             COALESCE((SELECT SUM(ep.amount) FROM expense_payments ep WHERE ep.expense_id = e.id AND ep.method = 'credit'), 0) AS credit_paid
@@ -1066,7 +1209,7 @@ export function settleSaleLineInHouse(invoiceLineId: string, ctx: PartnerItemCtx
       invoiceId: basis.invoiceId || null, invoiceLineId, groupId, epochId: e.key,
       basis: {
         invoiceNumber: basis.invoiceNumber, invoiceStatus: basis.invoiceStatus, qty: basis.qty, net: B(basis.netF),
-        cost: B(basis.costF), fee: B(basis.feeF), profit: B(basis.profitF), shareBp: p.shareBp, target: B(targetF), previous: B(booked[i].bookedF),
+        cost: B(basis.costF), fee: B(basis.feeF), extra: B(basis.extraF), profit: B(basis.profitF), shareBp: p.shareBp, target: B(targetF), previous: B(booked[i].bookedF),
       },
     });
     postItemPartnerMovement({ id, partnerId: p.partnerId, kind, amount: B(deltaF), occurredAt, purchaseLineId: e.purchaseLineId, invoiceLineId });
@@ -1464,6 +1607,8 @@ export interface PartnerItemSale {
   net: number;
   cost: number;
   cardFee: number;
+  /** P6 — Aufwands-Zusatzkosten (Reparatur, Additional Costs) der verkauften Stücke. */
+  addedCosts: number;
   /** Was LATAIF von diesem Gewinn bleibt (Gewinn − Anteile aller Partner des Abschnitts). */
   lataifShare: number;
   /** Rechnerischer Anteil DIESES Partners heute. */
@@ -1684,7 +1829,7 @@ function salesView(e: Epoch, partnerId: string, branchId: string): PartnerItemSa
     out.push({
       invoiceLineId: il, invoiceId: basis.invoiceId, invoiceNumber: basis.invoiceNumber, invoiceStatus: basis.invoiceStatus,
       issuedAt: basis.issuedAt, quantity: basis.qty, profit: B(basis.profitF),
-      net: B(basis.netF), cost: B(basis.costF), cardFee: B(basis.feeF),
+      net: B(basis.netF), cost: B(basis.costF), cardFee: B(basis.feeF), addedCosts: B(basis.extraF),
       partnerShare: B(profitShareF(basis.profitF, party.shareBp)),
       lataifShare: B(basis.profitF - e.parties.reduce((t, p) => t + profitShareF(basis.profitF, p.shareBp), 0)),
       released: B(booked.bookedF),

@@ -292,7 +292,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                       {it.sales.length === 0 && <div style={{ color: '#9CA3AF', margin: '4px 0 8px' }}>Not sold yet.</div>}
                       {it.sales.map((s) => (
                         <div key={s.invoiceLineId} style={{ padding: '8px 0', borderBottom: '1px solid #F0F1F3' }} data-partner-item-sale={s.invoiceLineId} data-sale-state={s.state}
-                          data-sale-fee={s.cardFee.toFixed(3)} data-sale-profit={s.profit.toFixed(3)} data-sale-partner-share={s.partnerShare.toFixed(3)}>
+                          data-sale-fee={s.cardFee.toFixed(3)} data-sale-added-costs={s.addedCosts.toFixed(3)} data-sale-profit={s.profit.toFixed(3)} data-sale-partner-share={s.partnerShare.toFixed(3)}>
                           <div className="flex items-center justify-between" style={{ marginBottom: 6 }}>
                             <span style={{ fontSize: 12 }}>
                               <strong style={{ fontWeight: 500 }}>{s.invoiceNumber || '(deleted line)'}</strong>
@@ -307,9 +307,9 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                                 data-partner-item-settle={s.invoiceLineId}>{s.state === 'NEEDS_CORRECTION' ? 'Correct settlement' : 'Settle sale'}</Button>
                             )}
                           </div>
-                          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${s.settled ? 7 : 6}, 1fr)`, gap: 8, fontSize: 12 }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${(s.settled ? 7 : 6) + (s.addedCosts !== 0 ? 1 : 0)}, 1fr)`, gap: 8, fontSize: 12 }}>
                             {([
-                              ['Net sale', s.net], ['Cost', s.cost], ['Card fee', s.cardFee], ['Profit', s.profit],
+                              ['Net sale', s.net], ['Cost', s.cost], ['Card fee', s.cardFee], ...(s.addedCosts !== 0 ? [['Added costs', s.addedCosts] as [string, number]] : []), ['Profit', s.profit],
                               [`${p.name} ${it.sharePct} %`, s.partnerShare], ['LATAIF', s.lataifShare],
                               ...(s.settled ? [['Released', s.released] as [string, number]] : []),
                             ] as Array<[string, number]>).map(([label, v]) => (

@@ -29,6 +29,7 @@ import { repairCostDayIssue } from '@/core/repairs/repair-cost-date';
 import { payloadHash } from '@/core/bulk/bulk-math';
 import { hasLedgerEntries, reverseSource } from '@/core/ledger/posting';
 import { trackUpdate } from '@/core/sync/track';
+import { repairLotChoiceRequired } from '@/core/partners/item-participation-house';
 import { setRemoved } from './item-cost-entries';
 export { followExpenseAmount, releaseItemCostsOfExpense } from './item-cost-entries';
 
@@ -111,6 +112,20 @@ function readProducts(input: ItemCostInput, branchId: string): string[] {
   return ids;
 }
 
+/**
+ * Partner P6 — eine Kost gehört zum Los, das der Artikel gerade trägt. Mehrere Lose im Lager, eines davon gemeinsam mit einem
+ * Partner gekauft: nicht eindeutig, wem sie anteilig zusteht — dann keine stille Zuordnung (wie bei der eigenen Reparatur).
+ * Reine Notizen (ohne Betrag) sind nicht betroffen.
+ */
+function assertCostLotClear(productIds: readonly string[]): void {
+  for (const id of productIds) {
+    if (repairLotChoiceRequired(id)) {
+      throw nein('ITEM_COST_JOINT_LOT_AMBIGUOUS',
+        'this item has several pieces in stock and one of them was bought together with a partner — it is not clear which piece the cost belongs to. Nothing was saved.');
+    }
+  }
+}
+
 function entryRow(id: string): Record<string, unknown> | undefined {
   return query('SELECT * FROM item_cost_entries WHERE id = ?', [id])[0];
 }
@@ -187,6 +202,7 @@ export function changeItemCostsInHouse(input: ItemCostInput, ctx: ItemCostCtx): 
       return { action, entryIds: schon.map((r) => String(r.id)), expenseId: ex, expenseNumber: num };
     }
     const productIds = readProducts(input, ctx.branchId);
+    if (action !== 'note') assertCostLotClear(productIds);
     const category = input.category;
     if (!isItemCostCategory(category)) throw nein('ITEM_COST_CATEGORY_INVALID', 'choose a category');
     const description = txt(input.description);
