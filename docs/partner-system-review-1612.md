@@ -31,7 +31,7 @@ Legende: ✅ vollständig · 🟡 teilweise · ❌ fehlt · ⚠️ Befund (aus C
 | 2b | Berücksichtigen, wer bezahlt hat | LATAIF-Zahlung ⇒ Partner schuldet Anteil; Partner-Direktzahlung an Werkstatt ⇒ Beitrag (`recordPartnerDirectCostInHouse`) — **nur für Reparatur-/Werkstattgold-Ausgaben** | 🟡 | `directCostDocsOf` auf alle `item_costs`-Ausgaben des gemeinsamen Loses erweitern |
 | 2c | Kostenbeteiligung jederzeit einforderbar | über offenen Ausgleich (Receivable in `partner-open-balances`) — nur für aktivierte Kosten | 🟡 | folgt aus 2a |
 | 2d | Zusatzkosten erhöhen nicht den steuerlichen Einkaufspreis (Margin) | seit v0.8.134 ✅ (Aufwand, Margin-VAT nur aus Einkaufspreis). Alte aktivierende Reparaturen erhöhen weiter den Einstand ⇒ Margin-VAT niedriger | 🟡 | Owner-Entscheidung P3: Altfälle lassen (empfohlen) |
-| 2e | ⚠️ Übergang | `pendingOwnRepairCostF` / `ownRepairPendingOn` filtern **nicht** auf `repairCapitalizes`: eine neue (Aufwands-)Reparatur zählt während „in Arbeit" als Partnerkosten (und sperrt Auszahlungen) und **fällt bei „ready" weg**. Partner-Direktzahlung einer solchen Reparatur steht nach „ready" **voll** als sein Anspruch da (100 statt 50) | ⚠️ | Mit 2a vereinheitlichen; bis dahin Filter `repairCapitalizes` bzw. neue Kostenregel — **Test zur Bestätigung zuerst** |
+| 2e | ⚠️ Übergang | `pendingOwnRepairCostF` / `ownRepairPendingOn` filtern **nicht** auf `repairCapitalizes`: eine neue (Aufwands-)Reparatur zählt während „in Arbeit" als Partnerkosten (und sperrt Auszahlungen) und **fällt bei „ready" weg**. Partner-Direktzahlung einer solchen Reparatur steht nach „ready" **voll** als sein Anspruch da (100 statt 50) | ❌ **bestätigt (§5)** | Mit 2a vereinheitlichen (Filter `repairCapitalizes` + neue Kostenregel) |
 | 3a | LATAIF oder Partner verkauft und erhält den Erlös | Verkauf nur als LATAIF-Rechnung, LATAIF kassiert. Verrechnung „Partnerguthaben gegen Kundenrechnung" nur **bis zum auszahlbaren Guthaben** | 🟡 | Zahlart „collected by partner" an der Rechnung: Soll `PARTNER_ITEM_BALANCE` / Haben Forderung ohne Guthabengrenze (Partner schuldet dann LATAIF) — Erweiterung des bestehenden S4-Wegs |
 | 3b | VAT und tatsächliche Kartengebühren vor Aufteilung abziehen | Netto nach VAT/Margin-VAT, Kartengebühr anteilig nach Zeilenbrutto (gemischte Zahlungen, Amex, Refund-Rückholung) | ✅ | — |
 | 3c | Einkauf und Zusatzkosten berücksichtigen | Einkauf ✅ (Wareneinsatz aus Hauptbuch); Zusatzkosten nur Altfälle | 🟡 | folgt aus 2a: `profit = Netto − Wareneinsatz − Kartengebühr − Zusatzkosten des Stücks` |
@@ -94,13 +94,79 @@ PROFIT_CORRECTION −208,523; Stück wieder gemeinsam, Partner schuldet erneut s
 Jeder Schritt: Primary-only wie heute, PC2 über bestehende Partner-Bridge-Befehle, Tests nach `docs/ai/test-standard.md`
 (Rechenkern, Haus, Hauptbuch-Audit, E2E Partnerseite).
 
-## 5. Offene Owner-Entscheidungen
+## 5. Befund 2e — Verhaltensprobe (16.12.2026): BESTÄTIGT
 
-| # | Frage | Empfehlung |
-|---|---|---|
-| P1 | Zusatzkosten seit v0.8.134 an schon **abgerechneten** gemeinsamen Verkäufen nachträglich teilen? | nein, nur offene/neue |
-| P2 | Partner zahlt mehr als seinen Anteil (bis ganzer Einkauf): als Guthaben gegenüber LATAIF zulassen? | ja |
-| P3 | Alte aktivierte Reparaturen (Einstand, niedrigere Margin-VAT) unverändert lassen? | ja |
-| P4 | Gewinnteilung weiter erst nach Vollzahlung und per Knopf? | ja |
-| P5 | Partner-Übernahme: zum Lager-Einstand oder zu vereinbartem Preis (mit Gewinnteilung)? | vereinbarter Preis als Verkauf |
-| P6 | Welche `item_costs`-Kategorien teilen (auch Versand/Sonstiges)? | alle, die dem gemeinsamen Artikel zugeordnet sind |
+Probe `test/partner-items/partner-repair-expense-2e.probe.ts` (kein Gate, nicht im Node-Sweep; echte Häuser: Einkauf,
+Reparatur, Ausgabenzahlung, Rechnung, Abrechnung; Ergebnis 38/0). Einkauf 1.000 von LATAIF bezahlt, Partner 50/50 zahlt
+500 ein, eigene Reparatur 100 am gemeinsamen Los, Verkauf 1.500 MARGIN bar, danach „Settle sale".
+„NEU" = Reparatur nach dem Stichtag v0.8.134 (Aufwand), „ALT" = davor (Einstand). Offen: + = LATAIF schuldet Partner.
+
+| Fall | angelegt | in Arbeit | ready | SOLL ready | Gewinnanteil IST / SOLL |
+|---|---|---|---|---|---|
+| NEU, LATAIF zahlt 100 | 0 | −50 | **0** | −50 | **227,273** / 177,273 |
+| NEU, Partner zahlt 100 direkt | 0 | +50 | **+100** | +50 | 227,273 / 177,273 |
+| NEU, LATAIF 60 + Partner 40 | 0 | −10 | **+40** | −10 | 227,273 / 177,273 |
+| NEU, Zahlung erst nach ready (LATAIF / Partner / beide) | 0 | −50 | 0 / +100 / +40 | −50 / +50 / −10 | 227,273 / 177,273 |
+| ALT, LATAIF zahlt (Kontrolle) | 0 | −50 | −50 ✅ | −50 | 181,818 ✅ |
+| ALT, Partner zahlt (Kontrolle) | 0 | +50 | +50 ✅ | +50 | 181,818 ✅ |
+
+Weitere Messungen:
+- **Margin-VAT-Basis:** NEU Los und Rechnungszeile 1.000, Margin-VAT 45,455 ✅ (Reparatur erhöht den Einkaufspreis nicht).
+  ALT 1.100, Margin-VAT 36,364 (alte Regel).
+- **Keine Doppelerfassung im Hauptbuch:** in allen 8 Fällen ausgeglichen; `PARTNER_ITEM_BALANCE` und A/P Hauptbuch = Bestand.
+  Der Fehler ist eine **fehlende** Kostenteilung, keine doppelte.
+- **Sperre:** Auszahlungen sind schon ab „angelegt" bis „ready" gesperrt (`PARTNER_REPAIR_PENDING`), auch in NEU, obwohl
+  danach kein Anteil bleibt. Nach „ready" ist das volle Guthaben auszahlbar (Probe zahlte 1 BHD aus — daher 826,273 statt
+  827,273 im Endstand der Partner-Fälle).
+- **Wirkung je Reparatur (NEU, 50/50, 100):** LATAIF zahlt ⇒ LATAIF trägt 100 statt 50 und zahlt beim Verkauf 50 zu viel
+  Gewinnanteil aus; Partner zahlt ⇒ Partner bekommt die 100 voll erstattet **und** 50 zu viel Gewinn.
+
+Ursache (Code): `lineStateOf` teilt nur, was im Los-Einstand steht; `pendingOwnRepairCostF`/`ownRepairPendingOn` zählen
+Reparaturen ohne Prüfung von `repairCapitalizes`; `saleBasisOf` zieht keine Aufwands-Zusatzkosten ab.
+
+## 6. Owner-Entscheidungen P1–P6 (einzeln, mit Beispiel)
+
+Gemeinsames Beispiel: Uhr für 1.000 gekauft, LATAIF und Partner je 50 %, Partner hat seine 500 eingezahlt.
+
+### P1 — Zusatzkosten an schon abgerechneten Verkäufen nachträglich teilen?
+Seit v0.8.134 wurden Reparaturen gemeinsamer Artikel nicht geteilt (§5). Ist ein solcher Verkauf schon abgerechnet und
+ausgezahlt, hat der Partner 50 zu viel Gewinnanteil bekommen (227,273 statt 177,273).
+- **Ja:** Nachabrechnung −50 je betroffenem Verkauf; der Partner schuldet LATAIF 50 (Verrechnung oder Rückzahlung).
+- **Nein:** abgeschlossene Abrechnungen bleiben; die Regel gilt nur für noch nicht abgerechnete Artikel.
+- Empfehlung: **erst Liste der betroffenen Fälle aus der Produktion (nur lesen), dann entscheiden**; Vorgabe „nein".
+
+### P2 — Darf der Partner mehr als seinen Anteil zahlen?
+Heute: Partner kann höchstens 500 (seinen Anteil) einzahlen. Zahlt er den ganzen Einkauf 1.000 direkt an den Lieferanten,
+lässt sich das nicht erfassen.
+- **Ja:** 1.000 als Partnerzahlung; LATAIF schuldet ihm 500 (sichtbar im Partnerkonto), ausgeglichen per Auszahlung,
+  Verrechnung oder beim Verkauf (dann 1.000 + Gewinnanteil).
+- **Nein:** wie heute; LATAIF zahlt den Lieferanten, der Partner nur seinen Anteil.
+- Empfehlung: **ja**.
+
+### P3 — Alte aktivierte Reparaturen unverändert lassen?
+Reparaturen vor v0.8.134 stehen im Los-Einstand (1.000 + 100 = 1.100). Folge beim Verkauf 1.500 MARGIN: Margin-VAT
+(1.500 − 1.100)/11 = 36,364 statt 45,455 — die Reparatur senkt die VAT, entgegen der neuen Regel.
+- **Lassen:** keine Umbuchung, keine Änderung gemeldeter VAT; nur neue Kosten folgen der neuen Regel.
+- **Umstellen:** Einstand auf 1.000 zurück, Reparatur als Aufwand; Margin-VAT steigt, bei gemeldeten Quartalen gesperrt.
+- Empfehlung: **lassen** (Buchhalter bestätigen).
+
+### P4 — Gewinnteilung weiter erst nach Vollzahlung und per Knopf?
+Verkauf 1.500, Kunde zahlt 500 an, Rest später.
+- **Heute:** keine Gewinnteilung, bis die Rechnung voll bezahlt ist; dann „Settle sale" von Hand.
+- **Alternative:** sofort bei Rechnung (Gewinn steht fest, Partner hat Anspruch vor dem Geldeingang) oder automatisch bei
+  Vollzahlung (ohne Knopf).
+- Empfehlung: **wie heute** (kein Anspruch auf Geld, das noch nicht da ist; Knopf zeigt die Grundlage vor dem Buchen).
+
+### P5 — Partner übernimmt den Artikel ganz: zu welchem Wert?
+Uhr steht mit 1.100 im Lager (inkl. alter Reparatur), Marktwert 1.400, Partner will sie allein.
+- **Zum Einstand (1.100):** Partner zahlt LATAIF dessen Anteil 550; kein Gewinn.
+- **Zu vereinbartem Preis als Verkauf (1.400):** Rechnung an den Partner (als Kunde), Gewinn 300 − Margin-VAT wird geteilt;
+  die Rechnung wird mit seinem Saldo verrechnet.
+- Empfehlung: **vereinbarter Preis als Verkauf** (VAT und Bestand laufen über die normale Rechnung).
+
+### P6 — Welche Zusatzkosten werden geteilt?
+„Additional Costs" am Artikel: Versand 20, Reparatur 100, Polishing 30, Ersatzteil 50, Sonstiges 10 = 210.
+- **Alle zugeordneten:** Partner trägt 105.
+- **Nur Reparatur/Polishing/Ersatzteile:** Partner trägt 90; Versand und Sonstiges trägt LATAIF.
+- Empfehlung: **alle, die dem gemeinsamen Artikel ausdrücklich zugeordnet sind** (die Zuordnung ist die Entscheidung im
+  Einzelfall). Margin-VAT bleibt in jedem Fall unberührt.
