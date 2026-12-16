@@ -102,3 +102,8 @@ Rot und offen:
 - r7b-pp12-images, r7b-pp12-mobile-takeover; image-store-migration (s. o.).
 
 Marker `CLEAN_TEST_BASELINE_READY` erst bei 0 rot und 0 ungeklärt — Stand 15.12. noch nicht erreicht.
+
+## Nachtrag 16.12. — gezielte Regression
+
+F-SYNC-REV (Produktfehler, auch in v0.8.136) behoben in `a0eaeb25`; Einordnung aller offenen Punkte und Ergebnis
+`TARGETED_REGRESSION_GREEN` in `docs/ai/test-regression-2026-12-16.md`.
