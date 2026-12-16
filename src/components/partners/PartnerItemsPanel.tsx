@@ -40,7 +40,7 @@ const KIND_LABEL: Record<string, string> = {
   TAKEOVER: 'Pieces left the partnership',
 };
 
-interface MoveForm { item: PartnerItemView; partnerId: string; partnerName: string; kind: 'CONTRIBUTION' | 'PAYOUT' }
+interface MoveForm { item: PartnerItemView; partnerId: string; partnerName: string; kind: 'CONTRIBUTION' | 'PAYOUT'; replaces?: string }
 interface OffsetForm { partner: PartnerItemsOfPartner; from: string; to: string }
 
 export function PartnerItemsPanel({ overview, partners = [], action = null, onActionDone, focus = null }: {
@@ -129,6 +129,16 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
     if (preset?.beyond) setAmount('');
   }
 
+  // P7 — „Edit": dieselbe Maske, vorbelegt; gespeichert ersetzt sie die alte Zeile in EINER Transaktion (Storno + Neubuchung, Protokoll).
+  function openEdit(item: PartnerItemView, partnerId: string, partnerName: string, m: PartnerItemView['movements'][number]) {
+    openForm(item, partnerId, partnerName, m.kind === 'PAYOUT' ? 'PAYOUT' : 'CONTRIBUTION');
+    setForm({ item, partnerId, partnerName, kind: m.kind === 'PAYOUT' ? 'PAYOUT' : 'CONTRIBUTION', replaces: m.id });
+    setAmount(m.amount.toFixed(3)); setDate(m.occurredAt.slice(0, 10)); setNote(m.note ?? '');
+    const inv = m.invoiceNumber ? item.collectable.find((c) => c.invoiceNumber === m.invoiceNumber) : undefined;
+    setMethod((m.method === 'direct' ? 'supplier' : m.method === 'offset' ? 'collected' : (m.method ?? 'bank')) as typeof method);
+    if (inv) setCollectInvoice(inv.invoiceId);
+  }
+
   function openOffset(p: PartnerItemsOfPartner) {
     const from = p.items.find((i) => i.open > 0 && !i.correctionPending);
     const to = p.items.find((i) => i.open < 0 && !i.correctionPending);
@@ -145,6 +155,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
       amount: parseFloat(amount), method, date, note: note || undefined,
       ...(form.kind === 'CONTRIBUTION' && beyond && method !== 'supplier' ? { beyondShare: true } : {}),
       ...(form.kind === 'PAYOUT' && method === 'collected' ? { invoiceId: collectInvoice } : {}),
+      ...(form.replaces ? { replacesMovementId: form.replaces } : {}),
     });
     setBusy(false);
     if (r.kind !== 'ok') { setFehler(fehlertext(r)); return; }
@@ -364,6 +375,10 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                             <button type="button" disabled={busy} onClick={() => void cancelMove(it, m.id, m.kind)} className="cursor-pointer"
                               style={{ background: 'none', border: 'none', color: '#9CA3AF', fontSize: 11 }} data-partner-item-cancel={m.id}>reverse (entry error)</button>
                           )}
+                          {canPay && !m.cancelled && (m.kind === 'CONTRIBUTION' || m.kind === 'PAYOUT') && (m.method !== 'offset' || !!m.invoiceNumber) && (
+                            <button type="button" disabled={busy} onClick={() => openEdit(it, p.partnerId, p.name, m)} className="cursor-pointer"
+                              style={{ background: 'none', border: 'none', color: '#6B7280', fontSize: 11 }} data-partner-item-edit={m.id}>edit</button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -379,7 +394,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
       <OwnershipChangeModal mode={own?.mode ?? null} target={own?.target ?? null} partners={partners} onClose={() => setOwn(null)} />
 
       <Modal open={!!form} onClose={() => setForm(null)} width={460}
-        title={form?.kind === 'PAYOUT' ? `Pay out to ${form?.partnerName ?? ''}`
+        title={form?.replaces ? `Edit ${form.kind === 'PAYOUT' ? 'payout to' : 'payment from'} ${form.partnerName}` : form?.kind === 'PAYOUT' ? `Pay out to ${form?.partnerName ?? ''}`
           : `${form?.item.moneyAction === 'REPAYS' ? 'Repayment' : 'Payment'} from ${form?.partnerName ?? ''}`}>
         {form && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

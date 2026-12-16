@@ -285,6 +285,8 @@ export interface ItemMovementInput {
   beyondShare?: boolean;
   /** Etappe 3 — nur bei 'collected': die Rechnung, deren Erlös der Partner erhalten hat. */
   invoiceId?: string;
+  /** P7 (Owner 16.12.) — „Edit": diese Ein-/Auszahlung wird in derselben Transaktion storniert und durch die neue ersetzt. */
+  replacesMovementId?: string;
 }
 
 function isoDay(v: unknown, what: string): string {
@@ -335,8 +337,11 @@ export function itemMovementInput(raw: Record<string, unknown>): ItemMovementInp
   if (out.method === 'collected') {
     if (out.kind !== 'PAYOUT') throw nein(PARTNER_ITEM_METHOD_INVALID, 'sale money the partner received is booked as money with the partner (pay-out side)');
     out.invoiceId = idOf(raw.invoiceId, 'invoiceId');
-  } else if (raw.invoiceId !== undefined && raw.invoiceId !== null && raw.invoiceId !== '') {
+  } else if (raw.invoiceId !== undefined && raw.invoiceId !== null && raw.invoiceId !== '') {
     throw nein(PARTNER_ITEM_METHOD_INVALID, 'an invoice is named only when the partner received the sale money');
+  }
+  if (raw.replacesMovementId !== undefined && raw.replacesMovementId !== null && raw.replacesMovementId !== '') {
+    out.replacesMovementId = idOf(raw.replacesMovementId, 'replacesMovementId');
   }
   return out;
 }

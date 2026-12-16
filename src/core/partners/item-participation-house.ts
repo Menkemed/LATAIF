@@ -1647,7 +1647,7 @@ export function repriceJointLineInHouse(purchaseLineId: string, branchId: string
  * und denselben Partner schon etwas gebucht wurde. Lieferantenrückgaben, Übernahmen und
  * Partnerwechsel werden nicht hier zurückgenommen (sie gehören zu ihrem eigenen Vorgang).
  */
-export function cancelItemMovementInHouse(movementId: string, ctx: PartnerItemCtx): { cancelled: string[] } {
+export function cancelItemMovementInHouse(movementId: string, ctx: PartnerItemCtx, opts?: { forEdit?: boolean }): { cancelled: string[] } {
   assertItemBooksHere();
   const m = query(
     `SELECT rowid AS rid, id, kind, purchase_line_id, partner_id, invoice_line_id, group_id, cancelled_at
@@ -1679,7 +1679,8 @@ export function cancelItemMovementInHouse(movementId: string, ctx: PartnerItemCt
         WHERE purchase_line_id = ? AND partner_id = ? AND cancelled_at IS NULL AND rowid > ?`,
       [t.purchase_line_id, t.partner_id, t.rid],
     ).filter((x) => !ids.has(String(x.id)));
-    if (later.length > 0) {
+    // P7 — „Edit" einer Ein-/Auszahlung: spätere Zahlungen hängen nicht an ihr (die neue Fassung wird gleich wieder voll geprüft).
+    if (later.length > 0 && !(opts?.forEdit && (m.kind === 'CONTRIBUTION' || m.kind === 'PAYOUT'))) {
       throw nein(PARTNER_MOVEMENT_CANCELLED,
         'something was booked for this partner and item after this entry — it stays; changes to a settled sale are made with "Correct settlement"');
     }

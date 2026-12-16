@@ -29,7 +29,7 @@ import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { accountingOpeningDate } from '@/core/accounting/opening-date';
 import { PartnerItemRejected, itemMovementInput, type ItemMovementInput } from '@/core/partners/item-participation';
 import {
-  recordItemMovementInHouse, recordOffsetPayoutInHouse, type ItemMovementRecorded, type PartnerItemCtx,
+  cancelItemMovementInHouse, PARTNER_OFFSET_METHOD, recordItemMovementInHouse, recordOffsetPayoutInHouse, type ItemMovementRecorded, type PartnerItemCtx,
 } from '@/core/partners/item-participation-house';
 import { INVOICE_PARTNER_OFFSET_METHOD, OFFSET_PAYABLE_PARTNER_ITEM, OffsetRestoreError } from './party-offset-restore';
 import { invoiceOpenFils, OFFSET_CLOSED_INVOICE } from './party-offset-reads';
@@ -137,5 +137,47 @@ export function recordPartnerCollectedInHouse(v: ItemMovementInput, ctx: Partner
 /** Die EINE Weiche für „Partner pays in / Pay out / Paid supplier directly / Partner received the sale money". */
 export function recordAnyItemMovementInHouse(raw: ItemMovementInput, ctx: PartnerItemCtx): ItemMovementRecorded {
   const v = itemMovementInput(raw as unknown as Record<string, unknown>);
+  if (v.replacesMovementId) return editItemMovementInHouse(v, ctx);
   return v.method === 'collected' ? recordPartnerCollectedInHouse(v, ctx) : recordItemMovementInHouse(v, ctx);
+}
+
+/**
+ * P7 (Owner 16.12.2026) — „Edit" einer Partner-Ein-/Auszahlung: Betrag, Datum, Zahlart, zahlender Partner, Rechnung.
+ * Intern in EINER Transaktion: die alte Zeile auf ihrem eigenen Rückweg aufheben (Gegenbuchung; Direktzahlung → Einkaufszeile
+ * void; Erlös beim Partner → Rechnungszahlung entfernt), dann die neue Fassung über denselben Weg wie neu erfassen — mit
+ * allen Prüfungen. Scheitert die neue Fassung, bleibt alles wie vorher. Der Verlauf zeigt beide Zeilen; das Protokoll verbindet sie.
+ */
+function editItemMovementInHouse(v: ItemMovementInput, ctx: PartnerItemCtx): ItemMovementRecorded {
+  const oldId = String(v.replacesMovementId);
+  const m = query(
+    'SELECT id, kind, method, amount, occurred_at, partner_id, purchase_line_id, invoice_id, cancelled_at FROM item_partner_movements WHERE id = ? AND branch_id = ?',
+    [oldId, ctx.branchId],
+  )[0];
+  if (!m || m.cancelled_at) throw nein(PARTNER_COLLECTED_INVALID, 'this partner booking does not exist or is already cancelled');
+  if (m.kind !== 'CONTRIBUTION' && m.kind !== 'PAYOUT') {
+    throw nein(PARTNER_COLLECTED_INVALID, 'only payments in and out are edited here — a settled sale is changed with "Correct settlement"');
+  }
+  if (String(m.purchase_line_id) !== v.purchaseLineId) throw nein(PARTNER_COLLECTED_INVALID, 'the edited booking belongs to another item');
+  const link = query(
+    `SELECT id, receivable_id, receivable_payment_id FROM party_offsets WHERE payable_type = ? AND payable_payment_id = ? AND status = 'ACTIVE'`,
+    [OFFSET_PAYABLE_PARTNER_ITEM, oldId],
+  )[0];
+  if (link) {
+    // Erlös beim Partner: über die Rechnungszahlung aufheben (Gegenbuchung, Partnerzeile storniert, Verbindung REVERSED).
+    useInvoiceStore.getState().deletePayment(String(link.receivable_payment_id), String(link.receivable_id));
+  } else if (String(m.method) === PARTNER_OFFSET_METHOD) {
+    throw nein(PARTNER_COLLECTED_INVALID, 'this payout was an offset (STL) — undo the settlement instead');
+  } else {
+    cancelItemMovementInHouse(oldId, ctx, { forEdit: true });
+  }
+  const { replacesMovementId: _r, ...neu } = v;
+  void _r;
+  const r = neu.method === 'collected' ? recordPartnerCollectedInHouse(neu, ctx) : recordItemMovementInHouse(neu, ctx);
+  logAuditOrThrow({
+    module: 'Partners', entityType: 'item_partner_movements', entityId: r.movementId, action: 'UPDATE',
+    oldValue: { movementId: oldId, kind: m.kind, method: m.method, amount: Number(m.amount), date: m.occurred_at, partnerId: m.partner_id, invoiceId: m.invoice_id ?? null },
+    newValue: { movementId: r.movementId, replaces: oldId, kind: neu.kind, method: neu.method, amount: neu.amount, date: neu.date, partnerId: neu.partnerId, invoiceId: neu.invoiceId ?? null },
+    actor: { userId: ctx.userId || undefined, branchId: ctx.branchId },
+  });
+  return r;
 }
