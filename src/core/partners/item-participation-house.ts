@@ -1586,6 +1586,57 @@ export function changePartnersInHouse(raw: OwnershipChangeInput, ctx: PartnerIte
   };
 }
 
+// ── Etappe 5 (Owner 16.12.2026) — Einkaufspreiskorrektur einer gemeinsamen Zeile ─────────────
+
+/**
+ * Darf der Stückpreis dieser gemeinsamen Einkaufszeile korrigiert werden? Nur solange die Beteiligung genau die vom Einkauf ist
+ * (ein laufender Abschnitt, kein Wechsel, keine Übernahme), nichts aus der Zeile verkauft, zurückgegeben oder abgerechnet ist
+ * und am Partnerartikel nur Ein-/Auszahlungen stehen. Dann folgen Kostenanteile und Abschnittswert dem neuen Einstand
+ * (`repriceJointLineInHouse`), der Saldo des Partners ändert sich um seinen Anteil an der Differenz. Sonst: Begründung.
+ */
+export function jointLinePriceLock(purchaseLineId: string, branchId: string): string | null {
+  const epochs = epochsOf(purchaseLineId, branchId);
+  if (epochs.length === 0) return null;
+  const e = epochs[0];
+  if (epochs.length !== 1 || e.endedAt !== null || e.key !== purchaseLineId || e.fromRowid !== 0) {
+    return 'This item was bought together with a partner and its partnership changed since (takeover or new partners) — its price stays.';
+  }
+  if (saleLinesOfEpoch(e, branchId).length > 0) {
+    return 'This item was bought together with a partner and a piece of it is already sold — its price stays (correct the settlement instead).';
+  }
+  const fremd = query(
+    `SELECT 1 FROM item_partner_movements WHERE purchase_line_id = ? AND cancelled_at IS NULL AND kind NOT IN ('CONTRIBUTION','PAYOUT') LIMIT 1`,
+    [purchaseLineId],
+  ).length > 0;
+  if (fremd) return 'This item was bought together with a partner and has partner bookings beyond payments (offset, return, takeover) — its price stays.';
+  const lots = query(`SELECT qty_total, qty_remaining FROM stock_lots WHERE purchase_line_id = ? AND status != 'CANCELLED'`, [purchaseLineId]);
+  if (lots.some((l) => Number(l.qty_remaining) !== Number(l.qty_total))) {
+    return 'This item was bought together with a partner and not all pieces are in stock — its price stays.';
+  }
+  return null;
+}
+
+/** Nach der Preiskorrektur (in derselben Transaktion): Abschnittswert, Stück-Einstand und Kostenanteile neu aus der Zeile. */
+export function repriceJointLineInHouse(purchaseLineId: string, branchId: string): void {
+  const epochs = epochsOf(purchaseLineId, branchId);
+  if (epochs.length === 0) return;
+  const lock = jointLinePriceLock(purchaseLineId, branchId);
+  if (lock) throw nein(PARTNER_ITEM_JOINT_BLOCKED, lock);
+  const e = epochs[0];
+  const pl = query('SELECT line_total, vat_amount, quantity FROM purchase_lines WHERE id = ?', [purchaseLineId])[0];
+  const basisF = F(capitalizedLineCost(Number(pl?.line_total ?? 0), Number(pl?.vat_amount ?? 0)));
+  const qty = Math.max(1, Number(pl?.quantity) || e.qty);
+  const plan = planLineParticipation(e.parties.map((p) => ({ partnerId: p.partnerId, sharePct: p.shareBp / 100 })), basisF);
+  const db = getDatabase();
+  for (const p of plan) {
+    db.run(
+      `UPDATE item_participations SET cost_share = ?, line_total = ?, unit_cost = ?
+        WHERE purchase_line_id = ? AND branch_id = ? AND party = ? AND COALESCE(partner_id, '') = ?`,
+      [B(p.costShareF), B(basisF), B(Math.round(basisF / qty)), purchaseLineId, branchId, p.party, p.partnerId ?? ''],
+    );
+  }
+}
+
 // ── Storno ──────────────────────────────────────────────────────────────────
 
 /**

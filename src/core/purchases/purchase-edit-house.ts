@@ -64,6 +64,7 @@ import {
 } from '@/core/identity/identity-media';
 import type { Product, Purchase, PurchaseIdentityReference, PurchasePayment, PurchaseStatus, SupplierSnapshot } from '@/core/models/types';
 import { purchaseLineConsumption, type PurchaseLineConsumption } from './purchase-consumption';
+import { jointLinePriceLock, repriceJointLineInHouse } from '@/core/partners/item-participation-house';
 import { planSoldLineCostCorrection, applySoldLineCostCorrection } from '@/core/invoices/sold-line-cost-correction';
 import {
   restoreSupplierCreditUsage, supplierCreditRestoreIssue, SUPPLIER_CREDIT_RESTORE_MISMATCH,
@@ -375,7 +376,10 @@ function preisSperre(k: Kontext, line: Record<string, unknown>): EditLock {
   if (!v.allowed) return v;
   const lineId = String(line.id);
   if (k.partnerLines.has(lineId)) {
-    return zu('PURCHASE_EDIT_PARTNER_LINE', 'This item was bought together with a partner. Its amounts stay as they are until the accountant settles the gross/net basis.');
+    // Partner Etappe 5 (Owner 16.12.2026) — korrigierbar, solange die Beteiligung die vom Einkauf ist und nichts verkauft,
+    // zurückgegeben oder abgerechnet wurde; Kostenanteile folgen dem neuen Einstand (`repriceJointLineInHouse`).
+    const lock = jointLinePriceLock(lineId, String(k.p.branch_id ?? ''));
+    if (lock) return zu('PURCHASE_EDIT_PARTNER_LINE', lock);
   }
   const c = k.consumption.get(lineId);
   if (c) {
@@ -984,6 +988,8 @@ export function editPurchaseInHouse(
       }
     }
     if (l.product_id) touchedProducts.add(String(l.product_id));
+    // Partner Etappe 5 — gemeinsame Zeile: Abschnittswert und Kostenanteile folgen dem neuen Einstand (gleiche Transaktion).
+    if (c.priceChanged && !c.qtyChanged && k.partnerLines.has(lineId)) repriceJointLineInHouse(lineId, ctx.branchId);
   }
 
   // a2) Teil 3 — Positionen entfernen. Entschieden wird VOR dem ersten Löschen (dieselbe Regel wie die Auskunft):

@@ -467,8 +467,10 @@ const purchaseLive = (db: Db, pid: string, account: string, dir: string): number
   db.run(`INSERT INTO partners (id, branch_id, name, active, created_at, updated_at) VALUES ('par-1','branch-main','Partner',1,?,?)`, [NOW, NOW]);
   db.run(`INSERT INTO item_participations (id, branch_id, purchase_id, purchase_line_id, product_id, party, partner_id, share_bp, cost_share, line_total, quantity, created_at)
           VALUES ('ip1','branch-main',?,?,?,'PARTNER','par-1',5000,200,400,1,?)`, [k.pid, k.lineId, k.productId, NOW]);
-  ok(code(meldung(() => editIt(db, { purchaseId: k.pid, reason: 'x', lines: [{ lineId: k.lineId, unitPrice: 300 }], correctionKind: 'ENTRY_ERROR' })))
-    === 'PURCHASE_EDIT_PARTNER_LINE', 'G Partnerzeile: Preis gesperrt (D9)');
+  // Partner Etappe 5 (Owner 16.12.2026) — D9 aufgehoben für unberührte gemeinsame Zeilen: der Preis folgt, der Kostenanteil mit.
+  ok(editIt(db, { purchaseId: k.pid, reason: 'x', lines: [{ lineId: k.lineId, unitPrice: 300 }], correctionKind: 'ENTRY_ERROR' }).kinds.includes('PRICE'),
+    'G Partnerzeile unberührt: Preis korrigierbar (Etappe 5)');
+  ok(n(db, "SELECT cost_share FROM item_participations WHERE id = 'ip1'") === 150, 'G …Kostenanteil folgt 200 → 150');
   ok(code(meldung(() => editIt(db, { purchaseId: k.pid, reason: '   ', notes: 'x' }))) === 'PURCHASE_EDIT_REASON_REQUIRED', 'G ohne Grund: Nein');
   ok(code(meldung(() => editIt(db, { purchaseId: k.pid, reason: 'x' }))) === 'PURCHASE_EDIT_NOTHING', 'G nichts geändert: Nein');
   const alt = meldung(() => imHaus(() => edit.editPurchaseInHouse({ purchaseId: k.pid, reason: 'x', notes: 'y' } as never, CTX, rev(db, k.pid) - 1)));
