@@ -3,7 +3,7 @@
 Stand 16.12.2026, Basis `fix/kleine-korrekturen-0136` (= v0.8.137 + lokale Korrekturen). **Nur Plan — nichts umgesetzt.**
 
 Owner-Vorgabe: beide Abzüge wie bei Approval, je Kommission beim Einliefern wählbar, vor dem Verkauf änderbar, unabhängig,
-Vorgabe aus. Percentage und Cost + Split rechnen auf Basis der Abzüge, Agreed + Excess bleibt unverändert. Tatsächliche
+Vorgabe aus. Gilt für alle drei Modelle (Präzisierung 16.12.: auch Agreed + Excess, Abzug direkt vom vereinbarten Preis). Tatsächliche
 Kartengebühren aller Zahlungen (auch spätere Teilzahlungen). Bereits ausgezahlte Einlieferer → bestehende Rückforderung.
 Bestand und historische Abrechnungen bleiben unverändert.
 
@@ -61,20 +61,80 @@ Bestand und historische Abrechnungen bleiben unverändert.
 Bezeichnungen: S = Kundenpreis der Zeile inkl. VAT, V = VAT der Zeile (Margin: interne VAT, VAT 10 %: ausgewiesene,
 Zero: 0), F = Kartengebühr-Anteil der Zeile, r = Provision %, c = Kost (cost_split), s = Shop-% (cost_split).
 
+**Owner-Präzisierung 16.12.:** beide Abzüge gelten für **alle drei Modelle**, auch Agreed + Excess. Barzahlung ⇒ keine
+Kartengebühr (F entsteht nur aus tatsächlich gebuchten CardFees-Ausgaben); spätere tatsächliche Gebühren zählen mit.
+
 | Modell | ohne Abzug (heute) | mit Abzügen (neu) |
 |---|---|---|
-| Percentage | P = S·(1−r) | Basis B = max(0, S − V? − F?); P = B·(1−r) |
-| Cost + Split | P = c + (S−c)·(1−s), unter c: P = c (Unterdeckung) | Gewinn G = max(0, S − c − V? − F?); P = c + G·(1−s); unter c unverändert (P = c) |
-| Agreed + Excess | P = Agreed | **unverändert** (Flags wirkungslos, in der Maske ausgegraut) |
+| Percentage | P = S·(1−r) | erst abziehen, dann teilen: P = (S − V? − F?)·(1−r) |
+| Agreed + Excess | P = A | direkt vom vereinbarten Preis: P = max(0, A − V? − F?) |
+| Cost + Split | P = c + (S−c)·(1−s), unter c: P = c | siehe §2.1 |
+
+Owner-Referenz (normale VAT 10 %, S = 1.100, V = 100, F = 25): Percentage 20 % ⇒ (1.100 − 100 − 25) × 0,8 = **780**;
+Agreed 800 ⇒ 800 − 100 − 25 = **675**. Beide vom Plan exakt so gerechnet.
 
 Umsetzung in zwei Teilen (siehe §3):
 - **P_VAT** = Auszahlung mit VAT-Abzug, ohne Kartengebühr ⇒ steht im **Einkauf** (Einstand) ab Record Sale.
-- **Weiterbelastung W = P_VAT − P_VAT+F** ⇒ eigene Bewegung, laufend nach tatsächlichen Gebühren abgeglichen.
-  Percentage: W = (1−r)·F. Cost + Split: W = (1−s)·(min(F, G_VAT)) (nie unter Kost). Agreed: W = 0.
+- **Weiterbelastung W** = Kartengebühr-Anteil des Einlieferers ⇒ eigene Bewegung, laufend nach tatsächlichen Gebühren
+  abgeglichen. Percentage: W = (1−r)·F. Agreed: W = min(F, P_VAT) (voll). Cost + Split: §2.1.
 
-Margin-Zirkel (Einlieferer ohne VAT, Zeile MARGIN): V = (S − P)/11.
-- Percentage: P = 10·k·S / (11 − k), k = 1−r.
-- Cost + Split: P = c + k·(S − c − (S−P)/11), k = 1−s ⇒ P = (c·(1−k) + k·S − k·S/11) / (1 − k/11).
+### 2.1 Cost + Split (Erklärung, Owner-Entscheidung E3)
+Der Einlieferer bekommt seinen Kost c plus seinen Anteil (1−s) am Gewinn. Die Abzüge mindern den **Gewinn** (wie bei
+Percentage „erst abziehen, dann teilen"), der Kost bleibt geschützt:
+
+  G = S − V? − F? − c  ·  G ≥ 0 ⇒ P = c + G·(1−s)  ·  G < 0 ⇒ Variante **A1** P = c (LATAIF trägt den Rest, wie heute
+  unter Kost) oder **A2** P = c + G (Einlieferer trägt Abzüge bis zum Kost hinunter, wie bei Agreed).
+
+Beispiel VAT 10 %, S = 1.100, V = 100, F = 25, c = 600, s = 50 %: G = 375 ⇒ P = 600 + 187,5 = **787,500**
+(davon P_VAT = 800, W = 12,5). LATAIF: 1.100 − 787,5 − 100 − 25 = 187,500 = 50 % von 375.
+Empfehlung A1 (Kost = Boden, wie die heutige Unterdeckungsregel). Alternative B (Abzüge voll vom Einliefereranteil wie
+bei Agreed: P = c + (S−c−V)·(1−s) − F) nur falls der Owner das will.
+
+### 2.2 Profit Margin Scheme (MARGIN) — gesondert
+Bei MARGIN ist die VAT **nicht** fest, sondern hängt vom Einstand ab: V = (S − Einstand)·10/110. Der Einstand ist die
+Auszahlung (der Einkauf beim Einlieferer). Mindert der VAT-Abzug die Auszahlung, steigt die Marge und damit die VAT —
+ein Zirkel, der exakt aufgelöst wird (Einlieferer ohne VAT, Kartengebühr als Weiterbelastung, also nicht im Einstand):
+- Percentage: P_VAT = 10·k·S / (11 − k), k = 1−r.
+- Agreed: P_VAT = (11·A − S) / 10.
+- Cost + Split: P_VAT = (c·(1−k) + k·S − k·S/11) / (1 − k/11), k = 1−s.
+
+Beispiele MARGIN, S = 1.100, F = 25 (Karte):
+| Modell | ohne Abzug: P / VAT | nur VAT: P_VAT / VAT | beide: Einlieferer netto (W) | LATAIF nach VAT + Gebühr (beide) |
+|---|---|---|---|---|
+| Percentage 20 % | 880 / 20,000 | 862,745 / 21,569 | 842,745 (W 20) | 210,686 = 20 % × 1.053,431 |
+| Agreed 800 | 800 / 27,273 | 770,000 / 30,000 | 745,000 (W 25) | 300,000 = S − A |
+| Cost 600, 50 % | 850 / 22,727 | 838,095 / 23,810 | 825,595 (W 12,5) | 225,595 = 50 % × 451,190 |
+
+Prüfungen: Agreed 800 − 30 = 770 ✓; Percentage (1.100 − 21,569 − 25) × 0,8 = 842,745 ✓.
+Folge: Unter MARGIN ist die abgezogene VAT kleiner als unter VAT 10 % (nur Marge besteuert), aber sie steigt durch den
+Abzug selbst leicht (Agreed: 27,273 → 30,000). Die Rechnung weist dann genau diese VAT aus — keine Doppelerfassung.
+
+### 2.3 Buchhalterische Auswirkungen
+Buchungen (Beispiel VAT 10 %, Agreed 800, beide Abzüge, S = 1.100 Karte, F = 25):
+| Vorgang | Buchung | Betrag |
+|---|---|---|
+| Einkauf beim Einlieferer (Record Sale) | Lager an Verbindlichkeit Einlieferer | 700 (P_VAT) |
+| Rechnung | Forderung an Erlös 1.000 + VAT 100; Wareneinsatz an Lager 700 | 1.100 |
+| Kartenzahlung | Karten-Clearing an Forderung; Kartengebühr-Aufwand an Karten-Clearing (bestehend) | 1.100 / 25 |
+| Weiterbelastung (neu) | Verbindlichkeit Einlieferer an Kartengebühr-Aufwand (Erstattung) | 25 |
+| Auszahlung | Verbindlichkeit Einlieferer an Kasse/Bank | 675 |
+Ergebnis LATAIF: Erlös 1.000 − Wareneinsatz 700 − Gebühr 25 + Erstattung 25 = 300 (= S − A); VAT-Schuld 100 unverändert.
+
+- **VAT-Abzug ist keine eigene Buchung**: er senkt nur Einkaufsbetrag (Verbindlichkeit) und Wareneinsatz. Die VAT-Schuld
+  bleibt die der Rechnung — nichts wird zweimal gebucht. Rohertrag steigt um den Abzug.
+- **VAT 10 % (Standard):** VAT = S/11 fest, unabhängig vom Einstand ⇒ der VAT-Abzug ändert die Steuer nicht, nur die
+  Aufteilung zwischen LATAIF und Einlieferer. NBR-Export: Ausgangs-VAT unverändert.
+- **MARGIN:** Der Einkaufspreis ist Bemessungsgrundlage. VAT-Abzug ⇒ niedrigerer Einkauf ⇒ höhere Marge ⇒ höhere
+  Margin-VAT (§2.2, exakt gelöst). NBR-Export zeigt den niedrigeren Einstand und die höhere Margin-VAT.
+  Kartengebühr-Weiterbelastung (E1-Empfehlung) ändert den Einstand **nicht** ⇒ Margin-VAT bleibt stabil, auch bei
+  späteren Kartenzahlungen. Strenger wäre: auch die Gebühr mindert den Einkaufspreis ⇒ Margin-VAT steigt zusätzlich um
+  W/11 und ändert sich nachträglich bei jeder Kartenzahlung (Neubuchung der Rechnung, VAT-Sperre) — **Buchhalter (E1)**.
+- **Einlieferer mit Steuerrechnung (Einkauf VAT 10 %):** Vorsteuer = Einkauf/11; ein geringerer Einkauf senkt auch die
+  Vorsteuer. Der Einlieferer muss seine Rechnung über den geminderten Betrag ausstellen — **Buchhalter (E11)**.
+- **Kartengebühr:** CardFees-Aufwand bleibt voll gebucht (Bank-/Clearing-Abgleich unverändert); die Erstattung des
+  Einlieferers mindert den Aufwand ⇒ Netto-Aufwand = LATAIF-Anteil. Barzahlung ⇒ keine Gebühr ⇒ keine Weiterbelastung.
+- **Schon ausgezahlter Einlieferer:** spätere Weiterbelastung ⇒ Lieferanten-Guthaben (Einlieferer schuldet), verrechnet
+  mit der nächsten Auszahlung oder zurückgefordert (bestehende Guthaben-Erstattung).
 - Implementierung generisch per Fixpunkt über die vorhandenen Funktionen (`consignorLotCost` → `consignmentLineAmounts`),
   bis |ΔP| < 0,0005, Abbruch nach 10 Schritten mit Fehler; danach Prüfung `B = S − V(P)` exakt. VAT 10 %: V = S/11 fest,
   kein Zirkel. Zero: V = 0. Einlieferer mit VAT 10 % (Einkauf netto): gleiche Iteration (Einstand = P·10/11).
@@ -98,7 +158,7 @@ Margin-Zirkel (Einlieferer ohne VAT, Zeile MARGIN): V = (S − P)/11.
 
 ### 3.2 Einliefern / Bearbeiten vor Verkauf
 - Maske Neu/Bearbeiten (`src/pages/consignments/*`, `consignment-create.ts`): zwei Checkboxen „Deduct VAT", „Deduct card
-  fees", Vorgabe aus; bei Agreed + Excess ausgegraut mit Hinweis.
+  fees", Vorgabe aus; für alle drei Modelle wählbar, mit Vorschau der Auszahlung (Kartengebühr: „hängt von der Zahlart ab").
 - Bridge: `consignments.create` / `consignments.update` um optionale `deductVat`/`deductCardFees` (bool) erweitern
   (`onlyKnownFields`-Liste, Rechte-Tabelle). PC2/Mobile ohne Felder ⇒ aus (rückwärtskompatibel). Mobile-UI optional
   später (Stufe 3).
@@ -176,8 +236,18 @@ Consignor payout · Our commission", Bewegungsliste der Weiterbelastung (Datum, 
 
 ## 4. Berechnungsbeispiele
 
-Annahmen: S = 1.000,000 BHD, Zeile MARGIN, Einlieferer ohne VAT, Kartengebühr 2 % (Beispielsatz; real je Marke aus
-Settings), Werte gerundet auf 3 Stellen.
+### 4.0 Normale VAT 10 % (Owner-Beispiel: S = 1.100, V = 100, F = 25 bei Kartenzahlung)
+| Modell | ohne Abzug | nur VAT | nur Karte | beide | LATAIF bei „beide" (nach VAT + Gebühr) |
+|---|---|---|---|---|---|
+| Percentage 20 % | 880 | 800 | 860 | **780** | 195 = 20 % × 975 |
+| Agreed 800 | 800 | 700 | 775 | **675** | 300 = S − A |
+| Cost 600, 50 % (A1) | 850 | 800 | 837,5 | **787,5** | 187,5 = 50 % × 375 |
+
+Barzahlung: F = 0 ⇒ „nur Karte" = „ohne Abzug", „beide" = „nur VAT". Aufteilung im System bei „beide": Percentage
+Einkauf 800 (P_VAT) + Weiterbelastung 20; Agreed 700 + 25; Cost 800 + 12,5.
+
+Beispiele 4.1–4.5: S = 1.000,000 BHD, Zeile MARGIN, Einlieferer ohne VAT, Kartengebühr 2 % (Beispielsatz; real je
+Marke aus Settings), Werte gerundet auf 3 Stellen.
 
 ### 4.1 Percentage 20 %
 | Fall | Einkauf (P_VAT) | Margin-VAT | Weiterbelastung | Einlieferer netto | LATAIF nach VAT+Gebühr |
@@ -198,7 +268,9 @@ Prüfung „beide": (1000 − 19,608 − 20) × 0,8 = 768,314 ✓.
 | Grenzfall S = 610, beide, F = 12,2 | 604,762 | 0,476 | 4,762 (Gewinn nach VAT 9,524 < F ⇒ nur bis Kost) | 600,000 |
 
 ### 4.3 Agreed + Excess (Agreed 800)
-Einkauf 800,000 in jedem Fall; Flags ohne Wirkung; VAT 18,182 und Gebühren trägt LATAIF.
+MARGIN, F = 20: ohne 800,000 (VAT 18,182) · nur VAT P_VAT = (8.800 − 1.000)/10 = 780,000 (VAT 20,000) · nur Karte
+780,000 (Einkauf 800 + W 20) · beide 760,000 (Einkauf 780 + W 20). LATAIF bei „beide": 200 = S − A.
+Untergrenze: Abzüge > A ⇒ Auszahlung 0, den Rest trägt LATAIF.
 
 ### 4.4 Teilzahlung mit Karte später (Percentage 20 %, beide Flags)
 1. Record Sale: Einkauf 784,314, Kunde zahlt 400 bar ⇒ keine Gebühr, W = 0.
@@ -221,15 +293,16 @@ Einkauf 800,000 in jedem Fall; Flags ohne Wirkung; VAT 18,182 und Gebühren trä
 | # | Frage | Empfehlung |
 |---|---|---|
 | E1 | Kartengebühr-Anteil des Einlieferers: **eigene Weiterbelastung** (Margin-VAT bleibt, Einstand fix) oder **Minderung des Einkaufs** (Einstand und Margin-VAT ändern sich bei jeder späteren Kartenzahlung)? Steuerliche Frage → Buchhalter. | Weiterbelastung (stabil, VAT-Sperre unberührt, wie beim Agenten) |
-| E2 | Percentage: Abzüge **anteilig** (Basis mindern, Einlieferer trägt (1−r)) oder **voll** vom Einlieferer? | anteilig (wie Approval-Split) |
-| E3 | Cost + Split: dürfen Abzüge die Auszahlung **unter den Kost** drücken? | nein, Boden = Kost (wie Agent: Anteil ≥ 0) |
+| E2 | ~~Percentage anteilig oder voll~~ — **entschieden 16.12.: erst abziehen, dann teilen.** | — |
+| E3 | Cost + Split (§2.1): Abzüge mindern den Gewinn vor der Teilung — bestätigen? Unter Kost: A1 Kost = Boden oder A2 Einlieferer trägt bis unter Kost? | Gewinn mindern + A1 |
 | E4 | Margin-VAT-Zirkel: VAT nach Abzug exakt (Fixpunkt, Einstand sinkt ⇒ VAT etwas höher) akzeptiert? | ja, exakt |
 | E5 | Spätere Gebühr bei schon bezahltem Einlieferer: automatisch **Guthaben** (Verrechnung) — Rückforderung bar nur auf Knopfdruck? | ja |
 | E6 | Aufteilung der Gebühr auf mehrere Zeilen: nach Bruttoanteil? | ja |
 | E7 | Correct VAT bei Kommissionszeile mit VAT-Abzug: abweisen (Stufe 1) oder Einliefererbetrag mitkorrigieren? | abweisen, Korrektur über Rechnungskorrektur |
-| E8 | Agreed + Excess: Checkboxen ausgegraut (nicht wählbar)? | ja |
+| E8 | ~~Agreed ausgegraut~~ — **entschieden 16.12.: wirksam, direkt vom vereinbarten Preis.** Offen: Untergrenze 0 (Abzüge > Agreed ⇒ Rest trägt LATAIF)? | ja, Untergrenze 0 |
 | E9 | Flags nach dem Verkauf änderbar (z. B. vergessen)? | nein in Stufe 1; später nur ADMIN über Rechnungskorrektur |
 | E10 | PC2-Pflichtupdate vor erster Nutzung akzeptiert? | ja (wie bisher) |
+| E11 | Einlieferer mit eigener Steuerrechnung (Einkauf VAT 10 %) + VAT-Abzug: zulässig, Rechnung des Einlieferers über den geminderten Betrag? | Buchhalter; bis dahin Kombination sperren |
 
 ---
 
