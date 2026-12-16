@@ -516,6 +516,10 @@ try {
     let da = await warteAuf(async () => dbQ(BIZ_DB, MAIN_THUMB, [ent]).length > 0, 20000);
     if (!da) { await primary.ev('location.reload(); return 1;').catch(() => null); await sleep(4000); primary.close(); primary = await attachOnly(APP_CDP); await waitFor(primary, SHELL, 90000); da = await warteAuf(async () => dbQ(BIZ_DB, MAIN_THUMB, [ent]).length > 0, 60000); }
     neu.mobile = { id: ent };
+    if (!da) {   // Diagnose: wo steht der Handy-Eingang (Server-Eingang, Anspruch, Wiederholung, Produkt)?
+      const q = (sql) => { try { return dbQ(SERVER_DB, sql, [ent]); } catch (e) { return String(e).slice(0, 120); } };
+      console.log('      [diag] A Mobile: inbox=' + S(q('SELECT upload_event_id, state, product_id, error_code, created_at, updated_at FROM mobile_upload_inbox WHERE entity_id = ?')).slice(0, 600) + ' claim=' + S(q('SELECT * FROM mobile_upload_claim WHERE upload_event_id IN (SELECT upload_event_id FROM mobile_upload_inbox WHERE entity_id = ?)')).slice(0, 300) + ' retry=' + S(q('SELECT * FROM mobile_upload_retry WHERE upload_event_id IN (SELECT upload_event_id FROM mobile_upload_inbox WHERE entity_id = ?)')).slice(0, 300) + ' produkt=' + S(dbQ(BIZ_DB, 'SELECT id, name FROM products WHERE name = ?', ['IM Mobile Schmuck'])) + ' konsole=' + S(await primary.ev('return (window.__e2eKonsole || []).slice(-5)').catch(() => null)).slice(0, 400));
+    }
     ok(da, 'A Mobile: am Primary übernommen');
   }
   await sleep(2500);
