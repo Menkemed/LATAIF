@@ -25,6 +25,7 @@ import { savePartnerTx } from '@/core/finance/money-save';
 import { PartnerItemsPanel } from '@/components/partners/PartnerItemsPanel';
 import { PartnerClientLink } from '@/components/partners/PartnerClientLink';
 import { PartnerCardItems, type PartnerItemAction } from '@/components/partners/PartnerCardItems';
+import { PartnerAccountBox } from '@/components/partners/PartnerAccountBox';
 import { useListState } from '@/hooks/useListNav';
 
 function fmt(v: number): string {
@@ -175,6 +176,9 @@ export function PartnersPage() {
                   <div className="font-mono" style={{ fontSize: 14, color: (p.balance || 0) >= 0 ? '#0F0F10' : '#DC2626' }}><Bhd v={p.balance || 0}/></div>
                 </div>
               </div>
+
+              {/* Partner Etappe 6 — Partnerkonto: Kapital und Artikel getrennt, Gesamtsaldo darunter. */}
+              <PartnerAccountBox capital={p.balance || 0} items={itemOverview.find(o => o.partnerId === p.id)} partnerName={p.name} />
 
               {/* PARTNER-ITEMS — gemeinsam gekaufte Artikel dieses Partners (getrennt vom Kapital oben). */}
               {(() => {
