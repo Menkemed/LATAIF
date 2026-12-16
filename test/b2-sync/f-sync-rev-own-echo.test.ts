@@ -74,6 +74,22 @@ console.log('F-SYNC-REV: eigenes Echo senkt die Fassung nicht');
   ok(rev(db) === 24 && rev(db2) === 24, `6 wiederholtes Echo und nach Neustart: weiter 24 (${u2}/${u3}, ${rev(db)}/${rev(db2)})`);
 }
 {
+  // Feldwerte: eine spätere eigene Feldänderung (Kennung cid-25) überholt das alte Echo 21 — es wird übersprungen, der neuere
+  // Wert bleibt; das Echo der neuesten Änderung trägt denselben Inhalt und senkt die Fassung nicht.
+  const db = lage();
+  db.run(`UPDATE orders SET notes = 'b' WHERE id = 'o1'`);   // Trigger → 25
+  log(db, 'orders', 'o1', 'update', { id: 'o1', notes: 'b', revision: 25 }, 'cid-25');
+  db.run(`UPDATE order_lines SET cost = 3 WHERE id = 'l1'`);   // Position → 26
+  const notesJetzt = () => String(db.exec(`SELECT notes FROM orders WHERE id = 'o1'`)[0]?.values?.[0]?.[0]);
+  const u1 = pull(db, echo21);
+  ok(u1 === 'own-superseded' && notesJetzt() === 'b' && rev(db) === 26, `Feld: altes eigenes Echo 21 überschreibt den neueren Wert nicht (${u1}, ${notesJetzt()}, ${rev(db)})`);
+  const u2 = pull(db, { table_name: 'orders', record_id: 'o1', action: 'update', data: JSON.stringify({ id: 'o1', notes: 'b', revision: 25 }), change_id: 'cid-25' });
+  ok(u2 === 'own-current' && notesJetzt() === 'b' && rev(db) === 26, `Feld: Echo der neuesten eigenen Änderung — Wert gleich, Fassung bleibt 26 (${u2}, ${notesJetzt()}, ${rev(db)})`);
+  const u3 = pull(db, echo21); const db2 = neueDb(db.export()); const u4 = pull(db2, echo21);
+  const n2 = String(db2.exec(`SELECT notes FROM orders WHERE id = 'o1'`)[0]?.values?.[0]?.[0]);
+  ok(u3 === 'own-superseded' && u4 === 'own-superseded' && notesJetzt() === 'b' && n2 === 'b' && rev(db2) === 26, `Feld: altes Echo erneut und nach Neustart weiter übersprungen (${u3}/${u4}, ${n2}, ${rev(db2)})`);
+}
+{
   const db = lage();
   db.run(`UPDATE orders SET revision = 21 WHERE id = 'o1'`);   // gleiche Fassung wie das Echo
   const u = pull(db, echo21);
