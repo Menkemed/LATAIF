@@ -188,3 +188,27 @@ Uhr steht mit 1.100 im Lager (inkl. alter Reparatur), Marktwert 1.400, Partner w
 - Gemischte Lose (eigen + gemeinsam im Lager): Kost mit Betrag abgewiesen (`ITEM_COST_JOINT_LOT_AMBIGUOUS`), Notiz erlaubt.
 - Eigene Arbeitszeit ohne Ausgabe wird nicht geteilt (keine Kostenzeile).
 - Regressionstest `test/partner-items/partner-expense-costs.test.ts` (ersetzt die Probe 2e).
+
+### Etappe 2 — Direktzahlung an den Lieferanten, Vorfinanzierung (P2) — `ad6ad4ef`
+- „Paid supplier directly": Einlage mit Methode `supplier` → Partnerbewegung CONTRIBUTION/`direct`, Einkaufszeile `offset` mit Referenz `PARTNER-DIRECT` (kein Geld bei LATAIF), Buchung Verbindlichkeit Lieferant / Partnerkonto. Höchstens offener Einkaufsrest.
+- „Partner pre-finances more" (`beyondShare`): Einzahlung über den eigenen Anteil hinaus bis zum Anteil der anderen + Vorsteuer.
+- Storno/Einkaufs-Storno/-Retoure/-Bearbeitung gesperrt, solange eine PARTNER-DIRECT-Zeile lebt (Rücknahme zuerst am Partnerartikel). Test `partner-direct-purchase` 31/0.
+
+### Etappe 3 — Verkaufserlös durch den Partner erhalten — `2b5ca7d0`
+- Methode `collected` (PAYOUT mit Rechnung): Rechnungszahlung `partner_offset` (Partnerkonto / Forderung Kunde), höchstens Rechnungsrest, kein Höchstbetrag aus dem Saldo (kassiert er mehr, schuldet er LATAIF die Differenz). Aufheben über die Rechnungszahlung. Test `partner-collected` 28/0.
+
+### Etappe 4 — Übernahme zum frei vereinbarten Preis (P5) — `2c8105d7`
+- LATAIF: `agreedPrice` → TAKEOVER je Partner = Anteil × (Preis − Einstand), gebucht wie Gewinnanteil; keine Neubewertung, kein Verkauf.
+- Partner: normale Rechnung an seinen verknüpften Kunden (Steuerart des Artikels), bezahlt gegen sein Partnerkonto, sofort abgerechnet; Voraussetzung „Link to client". Rücknahme über die Rechnung (Zahlung entfernen / stornieren) und „Correct settlement". Test `partner-takeover-price` 22/0.
+
+### Etappe 5 — Einkaufspreiskorrektur gemeinsamer Zeilen — `053b114c`
+- Erlaubt, solange die Beteiligung die vom Einkauf ist, nichts verkauft/zurückgegeben und nur Ein-/Auszahlungen gebucht sind; Kostenanteile, Abschnittswert und Stück-Einstand folgen in derselben Transaktion. Sonst `PURCHASE_EDIT_PARTNER_LINE` mit Begründung. Pin `purchase-edit` G (D9) umgestellt. Test `partner-joint-price` 14/0.
+
+### Etappe 6 — Partnerkonto — `1bca1138`
+- Block PARTNER ACCOUNT in der Partnerkarte: Kapital und gemeinsame Artikel getrennt, Artikelseite aufgeschlüsselt, Gesamt = Kapital + Artikel. Gebuchter Teil = Hauptbuch PARTNER_ITEM_BALANCE; Kosten- und Zusatzkostenanteil unverkaufter Stücke sind (wie bisher) noch nicht gebucht. Test `partner-account` 20/0.
+
+### P1 — Altfälle (Kopie der Sicherung `2026-12-16_nach-v0.8.137`, nur gelesen, danach gelöscht)
+- 3 gemeinsame Zeilen (PUR-34 Rolex Datejust 36, PUR-37 Omega Constellation, PUR-66 Rolex Datejust 31; je Dr Khalid 50 %), alle unverkauft, ohne Partnerbewegungen, ohne Abrechnung, ohne Zusatzkosten, ohne eigene Reparatur. **Kein Altfall betroffen**; P3 (alte aktivierte Reparaturen) ebenfalls ohne Fall.
+
+### P7 — Korrigierbarkeit
+- Jede neue Bewegung: Storno + Neuerfassung mit Verlauf (Bewegung bleibt als storniert sichtbar, `party_offsets` REVERSED, Einkaufszeile `voided_at`). Betrag/Datum/Methode/Zuordnung/zahlende Person werden so korrigiert; Rechnung/Einkauf über ihre bestehenden Korrekturwege, abhängige Salden folgen aus den Bewegungen.
