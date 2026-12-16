@@ -246,7 +246,9 @@ export const ITEM_MOVEMENT_KINDS = ['CONTRIBUTION', 'PAYOUT'] as const;
 export type ItemMovementKind = typeof ITEM_MOVEMENT_KINDS[number];
 // Partner Etappe 2 (Owner P2, 16.12.2026) — 'supplier': der Partner hat den Lieferanten dieses Einkaufs DIREKT bezahlt
 // (kein Geld von LATAIF; Soll A/P Lieferant / Haben Partnerkonto; am Einkauf eine Begleichung ohne Geld).
-export const ITEM_MOVEMENT_METHODS = ['cash', 'bank', 'benefit', 'supplier'] as const;
+// Partner Etappe 3 (Owner 16.12.2026) — 'collected': der Partner hat den Verkaufserlös (ganz/teilweise) SELBST vom Kunden
+// erhalten (Auszahlung mit Bezug Rechnung; Soll Partnerkonto / Haben Forderung Kunde; kein Geld bei LATAIF).
+export const ITEM_MOVEMENT_METHODS = ['cash', 'bank', 'benefit', 'supplier', 'collected'] as const;
 export type ItemMovementMethod = typeof ITEM_MOVEMENT_METHODS[number];
 
 /** „Beitrag erfassen" / „Auszahlen": was die Maske und der Fernbefehl schicken dürfen. */
@@ -261,6 +263,8 @@ export interface ItemMovementInput {
   note?: string;
   /** P2 — der Partner finanziert mehr als seinen Anteil vor (höchstens den Anteil der anderen am Einstand). */
   beyondShare?: boolean;
+  /** Etappe 3 — nur bei 'collected': die Rechnung, deren Erlös der Partner erhalten hat. */
+  invoiceId?: string;
 }
 
 function isoDay(v: unknown, what: string): string {
@@ -307,6 +311,12 @@ export function itemMovementInput(raw: Record<string, unknown>): ItemMovementInp
   }
   if (out.method === 'supplier' && out.kind !== 'CONTRIBUTION') {
     throw nein(PARTNER_ITEM_METHOD_INVALID, 'only a payment BY the partner can go directly to the supplier');
+  }
+  if (out.method === 'collected') {
+    if (out.kind !== 'PAYOUT') throw nein(PARTNER_ITEM_METHOD_INVALID, 'sale money the partner received is booked as money with the partner (pay-out side)');
+    out.invoiceId = idOf(raw.invoiceId, 'invoiceId');
+  } else if (raw.invoiceId !== undefined && raw.invoiceId !== null && raw.invoiceId !== '') {
+    throw nein(PARTNER_ITEM_METHOD_INVALID, 'an invoice is named only when the partner received the sale money');
   }
   return out;
 }

@@ -19,10 +19,11 @@ import {
   type ItemMovementInput, type ItemOffsetInput, type OwnershipChangeInput,
 } from './item-participation';
 import {
-  cancelItemMovementInHouse, changePartnersInHouse, offsetItemsInHouse, recordItemMovementInHouse, settleSaleLineInHouse,
+  cancelItemMovementInHouse, changePartnersInHouse, offsetItemsInHouse, settleSaleLineInHouse,
   takeOverInHouse,
   type ItemMovementRecorded, type ItemOffsetRecorded, type OwnershipChanged, type PartnerItemCtx, type SaleSettled,
 } from './item-participation-house';
+import { recordAnyItemMovementInHouse } from '@/core/offsets/partner-collected';
 
 // Die Namen der geprüften Fernbefehle (`bridge/partner-item-commands.ts`) — als Wert: die Oberfläche
 // lädt die Befehlsdatei nicht (sie meldet beim Laden ihre Handler an).
@@ -73,7 +74,7 @@ function rumpf(input: object): Record<string, unknown> {
 // ── Am Primary: die Hausfolge in der Schreibreihenfolge ─────────────────────
 
 export function recordItemMovementOnPrimary(input: ItemMovementInput): Promise<ItemMovementRecorded> {
-  return runOnPrimary(() => recordItemMovementInHouse(input, localCtx()), neuLesen);
+  return runOnPrimary(() => recordAnyItemMovementInHouse(input, localCtx()), neuLesen);
 }
 export function settleSaleOnPrimary(invoiceLineId: string): Promise<SaleSettled> {
   return runOnPrimary(() => settleSaleLineInHouse(invoiceLineId, localCtx()), neuLesen);

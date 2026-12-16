@@ -44,6 +44,7 @@ import { capitalizedLineCost } from '@/core/lots/lot-cost';
 import { productDisplayName } from '../products/display-name.ts';
 import { PURCHASE_OFFSET_METHOD, purchaseSettlementOf, refreshPurchaseSettlementRow } from '@/core/purchases/purchase-settled';
 import { accountingOpeningDate } from '@/core/accounting/opening-date';
+import { invoiceOpenFils, OFFSET_CLOSED_INVOICE } from '@/core/offsets/party-offset-reads';
 import {
   B, F, FULL_BP, PartnerItemRejected, itemMovementInput, itemOffsetInput, openBalanceF, owedCostF, ownershipChangeInput,
   planLineParticipation, profitShareF,
@@ -833,15 +834,26 @@ export function partnerPayableNow(purchaseLineId: string, partnerId: string, bra
  * Dieselben Prüfungen wie „Pay out", gegen den frischen Stand in der Transaktion des Aufrufers.
  */
 export function recordOffsetPayoutInHouse(
-  v: { purchaseLineId: string; partnerId: string; amountF: number; date: string; invoiceId: string; offsetNumber: string; invoiceLabel: string },
+  v: { purchaseLineId: string; partnerId: string; amountF: number; date: string; invoiceId: string; offsetNumber: string; invoiceLabel: string;
+    /** Etappe 3 — der Partner hat den Erlös selbst erhalten: Geld LATAIFs beim Partner, KEIN Auszahlen (kein Höchstbetrag, keine Sperre). */
+    collected?: { partnerName: string; note?: string } },
   ctx: PartnerItemCtx,
 ): { movementId: string; openAfterF: number } {
   assertItemBooksHere();
   const purchaseId = assertParticipates(v.purchaseLineId, v.partnerId, ctx.branchId);
   const st = lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId);
+  if (!Number.isInteger(v.amountF) || v.amountF <= 0) throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'the offset amount must be above 0');
+  if (v.collected) {
+    const movementId = insertMovement(ctx, {
+      purchaseId, purchaseLineId: v.purchaseLineId, partnerId: v.partnerId, kind: 'PAYOUT', amountF: v.amountF,
+      method: PARTNER_OFFSET_METHOD, occurredAt: v.date, invoiceId: v.invoiceId,
+      basis: { offsetNumber: v.offsetNumber, invoiceNumber: v.invoiceLabel, noCash: true, collectedByPartner: true },
+      note: v.collected.note || `Sale money of invoice ${v.invoiceLabel} received by ${v.collected.partnerName} · ${v.offsetNumber} · no cash at LATAIF`,
+    });
+    return { movementId, openAfterF: lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId).openF };
+  }
   const b = payoutBlocker(st);
   if (b) throw nein(b.code, b.message);
-  if (!Number.isInteger(v.amountF) || v.amountF <= 0) throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'the offset amount must be above 0');
   if (v.amountF > st.openF) {
     throw nein(PARTNER_ITEM_PAYOUT_EXCEEDS_OPEN,
       st.openF > 0 ? `LATAIF owes this partner ${bhd(st.openF)} BHD on this item — offset at most that` : 'LATAIF owes this partner nothing on this item');
@@ -1101,6 +1113,8 @@ export function recordItemMovementInHouse(raw: ItemMovementInput, ctx: PartnerIt
   const st = lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId);
   const amountF = F(v.amount);
   const toSupplier = v.method === PARTNER_SUPPLIER_PAY_INPUT;
+  // Etappe 3 — „Partner received the sale money" bucht an der Rechnung (`recordPartnerCollectedInHouse`), nie hier allein.
+  if (v.method === 'collected') throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'sale money received by the partner is recorded together with the invoice payment');
   if (v.kind === 'CONTRIBUTION') {
     // Ein Beitrag bezahlt, was der Partner an DIESEM Artikel schuldet — seinen offenen Kostenanteil oder
     // eine Rückforderung — und nie mehr. Schuldet er nichts (erledigt, von LATAIF übernommen, oder LATAIF
@@ -1144,6 +1158,20 @@ export function recordItemMovementInHouse(raw: ItemMovementInput, ctx: PartnerIt
     id, partnerId: v.partnerId, kind: v.kind, amount: B(amountF), method: v.method as Exclude<typeof v.method, 'supplier'>, occurredAt: v.date, purchaseLineId: v.purchaseLineId,
   });
   return { movementId: id, kind: v.kind, amount: B(amountF), open: B(lineStateOf(v.purchaseLineId, v.partnerId, ctx.branchId).openF) };
+}
+
+
+/** Die offenen Rechnungen mit einem Verkauf aus dieser Einkaufszeile (Auswahl „Partner received the sale money"). */
+export function collectableInvoicesOf(purchaseLineId: string, branchId: string): Array<{ invoiceId: string; invoiceNumber: string; open: number }> {
+  return query(
+    `SELECT DISTINCT i.id, i.invoice_number, i.status FROM invoice_lines il
+       JOIN stock_lots sl ON sl.id = il.lot_id
+       JOIN invoices i ON i.id = il.invoice_id
+      WHERE sl.purchase_line_id = ? AND i.branch_id = ?`,
+    [purchaseLineId, branchId],
+  ).filter((r) => !OFFSET_CLOSED_INVOICE.includes(String(r.status)))
+    .map((r) => ({ invoiceId: String(r.id), invoiceNumber: String(r.invoice_number ?? ''), open: B(invoiceOpenFils(String(r.id))) }))
+    .filter((r) => r.open > 0.005);
 }
 
 /** Partner Etappe 2 — die Eingabe „direkt an den Lieferanten" (gespeichert wird die Bewegung mit Methode 'direct'). */
@@ -1759,6 +1787,8 @@ export interface PartnerItemView {
   prefinanceMax: number;
   /** Offener Rest des Einkaufs beim Lieferanten (für „Paid supplier directly“). */
   supplierOpen: number;
+  /** Partner Etappe 3 — offene Rechnungen mit einem Verkauf dieses Artikels (der Partner kann den Erlös selbst erhalten haben). */
+  collectable: Array<{ invoiceId: string; invoiceNumber: string; open: number }>;
   /** v0.8.101 S3 — offene Werkstattkosten dieses Artikels, die der (beteiligte) Partner direkt bezahlen darf. */
   costDocs: PartnerCostDoc[];
   ownership: OwnershipView;
@@ -1869,6 +1899,7 @@ export function partnerItemsOverview(branchId: string, onlyPartnerId?: string): 
       open: B(st.openF), correctionPending: st.correctionPending, refundPending: st.refundPending,
       repairPending: st.repairPending, vatAllowance: B(st.vatAllowanceF),
       prefinanceMax: B(current ? Math.max(0, st.vatAllowanceF + st.othersCostF - st.openF) : 0),
+      collectable: current || sales.length > 0 ? collectableInvoicesOf(purchaseLineId, branchId) : [],
       supplierOpen: B(current && !purchaseCancelled(String(r.purchase_id)) ? purchaseSettlementOf(String(r.purchase_id)).openF : 0),
       costDocs: current ? directCostDocsOf(purchaseLineId, branchId) : [],
       ownership: ownershipViewOf(purchaseLineId, branchId),

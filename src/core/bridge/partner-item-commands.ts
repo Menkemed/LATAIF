@@ -23,9 +23,10 @@ import {
   type ItemMovementInput, type ItemOffsetInput, type OwnershipChangeInput,
 } from '@/core/partners/item-participation';
 import {
-  cancelItemMovementInHouse, changePartnersInHouse, offsetItemsInHouse, recordItemMovementInHouse, settleSaleLineInHouse,
+  cancelItemMovementInHouse, changePartnersInHouse, offsetItemsInHouse, settleSaleLineInHouse,
   takeOverInHouse, type PartnerItemCtx,
 } from '@/core/partners/item-participation-house';
+import { recordAnyItemMovementInHouse } from '@/core/offsets/partner-collected';
 
 export const OP_PARTNER_ITEMS_RECORD_MOVEMENT = 'partner_items.record_movement';
 export const OP_PARTNER_ITEMS_SETTLE_SALE = 'partner_items.settle_sale';
@@ -86,7 +87,7 @@ const ctxOf = (identity: CommandIdentity): PartnerItemCtx => ({
 // ── Die Rümpfe ──────────────────────────────────────────────────────────────
 
 export function parseItemMovement(raw: unknown): ItemMovementInput {
-  const r = strict(raw, ['purchaseLineId', 'partnerId', 'kind', 'amount', 'method', 'date', 'note', 'beyondShare']);
+  const r = strict(raw, ['purchaseLineId', 'partnerId', 'kind', 'amount', 'method', 'date', 'note', 'beyondShare', 'invoiceId']);
   return rule(() => itemMovementInput(r));
 }
 export function parseSettleSale(raw: unknown): { invoiceLineId: string } {
@@ -128,7 +129,8 @@ export function runItemMovement(deps: EngineDeps, identity: CommandIdentity, raw
   const input = parseItemMovement(raw);
   return runRemoteCommand(deps, identity, () => {
     assertHouseBranch(identity);
-    const r = urteil(() => recordItemMovementInHouse(input, ctxOf(identity)));
+    // Partner Etappe 3 — dieselbe Weiche wie am Primary (auch „Partner received the sale money").
+    const r = urteil(() => recordAnyItemMovementInHouse(input, ctxOf(identity)));
     return { movementId: r.movementId, kind: r.kind, amount: r.amount, open: r.open };
   });
 }

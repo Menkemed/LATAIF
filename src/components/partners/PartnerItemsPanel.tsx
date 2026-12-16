@@ -58,7 +58,9 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
   const [form, setForm] = useState<MoveForm | null>(null);
   const [offset, setOffset] = useState<OffsetForm | null>(null);
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<'cash' | 'bank' | 'benefit' | 'supplier'>('bank');
+  const [method, setMethod] = useState<'cash' | 'bank' | 'benefit' | 'supplier' | 'collected'>('bank');
+  // Partner Etappe 3 — die Rechnung, deren Erlös der Partner selbst erhalten hat.
+  const [collectInvoice, setCollectInvoice] = useState('');
   // Partner Etappe 2 (P2) — mehr als den eigenen Anteil vorfinanzieren.
   const [beyond, setBeyond] = useState(false);
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
@@ -116,11 +118,15 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
   }
   const today = () => new Date().toISOString().split('T')[0];
 
-  function openForm(item: PartnerItemView, partnerId: string, partnerName: string, kind: MoveForm['kind']) {
+  function openForm(item: PartnerItemView, partnerId: string, partnerName: string, kind: MoveForm['kind'],
+    preset?: { method?: 'supplier' | 'collected'; beyond?: boolean }) {
     setForm({ item, partnerId, partnerName, kind });
     const suggestion = kind === 'CONTRIBUTION' ? Math.max(0, -item.open) : Math.max(0, item.open);
     setAmount(suggestion > 0 ? suggestion.toFixed(3) : '');
-    setMethod('bank'); setBeyond(false); setDate(today()); setNote(''); setFehler('');
+    setMethod(preset?.method ?? 'bank'); setBeyond(!!preset?.beyond); setCollectInvoice(item.collectable[0]?.invoiceId ?? ''); setDate(today()); setNote(''); setFehler('');
+    if (preset?.method === 'supplier') setAmount(Math.min(item.prefinanceMax, item.supplierOpen).toFixed(3));
+    if (preset?.method === 'collected') setAmount((item.collectable[0]?.open ?? 0).toFixed(3));
+    if (preset?.beyond) setAmount('');
   }
 
   function openOffset(p: PartnerItemsOfPartner) {
@@ -138,6 +144,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
       purchaseLineId: form.item.purchaseLineId, partnerId: form.partnerId, kind: form.kind,
       amount: parseFloat(amount), method, date, note: note || undefined,
       ...(form.kind === 'CONTRIBUTION' && beyond && method !== 'supplier' ? { beyondShare: true } : {}),
+      ...(form.kind === 'PAYOUT' && method === 'collected' ? { invoiceId: collectInvoice } : {}),
     });
     setBusy(false);
     if (r.kind !== 'ok') { setFehler(fehlertext(r)); return; }
@@ -267,6 +274,25 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                             Pay out
                           </Button>
                         )}
+                        {/* Partner Etappen 2/3 — Geld, das NICHT über LATAIF lief. */}
+                        {canPay && it.participating && it.supplierOpen > 0 && it.prefinanceMax > 0 && (
+                          <Button variant="ghost" disabled={busy}
+                            onClick={() => openForm(it, p.partnerId, p.name, 'CONTRIBUTION', { method: 'supplier' })} data-partner-item-supplier-direct={it.purchaseLineId}>
+                            Paid supplier directly
+                          </Button>
+                        )}
+                        {canPay && it.participating && it.moneyAction !== 'PAYS_IN' && it.prefinanceMax > Math.max(0, -it.open) && (
+                          <Button variant="ghost" disabled={busy}
+                            onClick={() => openForm(it, p.partnerId, p.name, 'CONTRIBUTION', { beyond: true })} data-partner-item-prefinance={it.purchaseLineId}>
+                            Partner pre-finances more
+                          </Button>
+                        )}
+                        {canPay && it.collectable.length > 0 && (
+                          <Button variant="ghost" disabled={busy}
+                            onClick={() => openForm(it, p.partnerId, p.name, 'PAYOUT', { method: 'collected' })} data-partner-item-collected={it.purchaseLineId}>
+                            Partner received sale money
+                          </Button>
+                        )}
                         {it.moneyAction === 'NONE' && (
                           <span className="flex items-center" style={{ fontSize: 12, color: it.moneyStatus === 'NOTHING_OPEN' ? '#6B7280' : '#16A34A' }}
                             data-partner-item-money-status={it.moneyStatus}>
@@ -370,6 +396,8 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
             <p style={{ fontSize: 11, color: '#9CA3AF', marginTop: -8 }} data-partner-item-max>
               {form.kind === 'CONTRIBUTION' && method === 'supplier'
                 ? `At most ${fmt(Math.min(form.item.prefinanceMax, form.item.supplierOpen))} BHD — still unpaid to the supplier: ${fmt(form.item.supplierOpen)} BHD`
+                : form.kind === 'PAYOUT' && method === 'collected'
+                  ? `At most ${fmt(form.item.collectable.find((c) => c.invoiceId === collectInvoice)?.open ?? 0)} BHD — still open on the invoice`
                 : form.kind === 'CONTRIBUTION' && beyond
                   ? `At most ${fmt(form.item.prefinanceMax)} BHD (his share and the share of the others)`
                   : `At most ${fmt(Math.abs(form.item.open))} BHD`}
@@ -378,13 +406,26 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
             <div>
               <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>METHOD</span>
               <div className="flex gap-2">
-                {(form.kind === 'CONTRIBUTION' && form.item.supplierOpen > 0 ? ['cash', 'bank', 'benefit', 'supplier'] as const : ['cash', 'bank', 'benefit'] as const).map((m) => (
+                {(form.kind === 'CONTRIBUTION' && form.item.supplierOpen > 0 ? ['cash', 'bank', 'benefit', 'supplier'] as const
+                  : form.kind === 'PAYOUT' && form.item.collectable.length > 0 ? ['cash', 'bank', 'benefit', 'collected'] as const
+                  : ['cash', 'bank', 'benefit'] as const).map((m) => (
                   <button key={m} type="button" onClick={() => setMethod(m)} className="cursor-pointer rounded" data-partner-item-method={m}
                     style={{ padding: '8px 14px', fontSize: 13, border: `1px solid ${method === m ? '#0F0F10' : '#D5D9DE'}`, color: method === m ? '#0F0F10' : '#6B7280', background: method === m ? 'rgba(15,15,16,0.06)' : 'transparent' }}>
-                    {m === 'cash' ? 'Cash' : m === 'bank' ? 'Bank' : m === 'benefit' ? 'Benefit' : 'Paid supplier directly'}
+                    {m === 'cash' ? 'Cash' : m === 'bank' ? 'Bank' : m === 'benefit' ? 'Benefit' : m === 'supplier' ? 'Paid supplier directly' : 'Partner received sale money'}
                   </button>
                 ))}
               </div>
+              {method === 'collected' && (
+                <div style={{ marginTop: 8 }}>
+                  <select value={collectInvoice} onChange={(e) => setCollectInvoice(e.target.value)} data-partner-item-collect-invoice
+                    style={{ width: '100%', padding: '8px 6px', border: '1px solid #D5D9DE', borderRadius: 6 }}>
+                    {form.item.collectable.map((c) => <option key={c.invoiceId} value={c.invoiceId}>{c.invoiceNumber} · open {fmt(c.open)}</option>)}
+                  </select>
+                  <p style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }}>
+                    The client paid this amount to the partner, not to LATAIF. The invoice is paid by it; the partner now holds LATAIF's money — it is set against what LATAIF owes him (if he holds more, he owes LATAIF the difference). No cash or bank of LATAIF moves.
+                  </p>
+                </div>
+              )}
               {method === 'supplier' && (
                 <p style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }} data-partner-item-supplier-hint>
                   The partner paid the supplier of {form.item.purchaseNumber} himself. The supplier debt goes down, LATAIF owes the partner this amount less his own share — no cash or bank of LATAIF moves.
