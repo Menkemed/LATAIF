@@ -18,7 +18,7 @@ import {
   PARTNER_OWNERSHIP_VALUE_MISMATCH, type OwnershipChangeInput,
 } from '@/core/partners/item-participation';
 import {
-  ownershipInfo, settleSaleLineInHouse, takeOverInHouse, type OwnershipChanged, type PartnerItemCtx,
+  lineStateOf, ownershipInfo, partnerItemsOverview, settleSaleLineInHouse, takeOverInHouse, type OwnershipChanged, type PartnerItemCtx,
 } from '@/core/partners/item-participation-house';
 import { resolveLineScheme, toInvoiceLine, unitNetKeepingGross, vatRateFor } from '@/core/invoices/line-derivation';
 import { createInvoiceInHouse } from '@/core/invoices/invoice-create-house';
@@ -86,16 +86,25 @@ function partnerTakeoverInHouse(v: OwnershipChangeInput, ctx: PartnerItemCtx): O
     customerId, lines, issuedDate: date, specialMark: false,
     notes: `Takeover by partner ${partnerName} · ${String(pl.purchase_number ?? '')} · agreed price ${B(priceF).toFixed(3)} BHD`,
   }, ctx.branchId);
-  const gross = Number(query('SELECT gross_amount FROM invoices WHERE id = ?', [created.invoiceId])[0]?.gross_amount ?? 0);
-  recordPartnerCollectedInHouse({
-    purchaseLineId: v.purchaseLineId, partnerId, kind: 'PAYOUT', amount: gross, method: 'collected', invoiceId: created.invoiceId, date,
-    note: `Takeover by ${partnerName}: invoice set against his partner balance · no cash`,
-  }, ctx);
-  for (const il of query('SELECT id FROM invoice_lines WHERE invoice_id = ? ORDER BY rowid', [created.invoiceId])) {
-    settleSaleLineInHouse(String(il.id), ctx);
+  const grossF = F(query('SELECT gross_amount FROM invoices WHERE id = ?', [created.invoiceId])[0]?.gross_amount ?? 0);
+  // Owner 16.12. — keine künstliche Vollzahlung: gegen sein Konto nur, was ihm nach der Abrechnung zustünde (Saldo + frei
+  // werdender Kostenanteil inkl. Zusatzkosten + sein Gewinn-/Verlustanteil). Reicht das nicht, bleibt der Rest auf der Rechnung
+  // offen (zahlbar bar/Karte wie jede Rechnung), „Settle sale" folgt nach Vollzahlung (P4). Überschuss bleibt sein Guthaben.
+  const st = lineStateOf(v.purchaseLineId, partnerId, ctx.branchId);
+  const ilIds = query('SELECT id FROM invoice_lines WHERE invoice_id = ? ORDER BY rowid', [created.invoiceId]).map((r) => String(r.id));
+  const shareF = (partnerItemsOverview(ctx.branchId, partnerId)[0]?.items.find((i) => i.purchaseLineId === v.purchaseLineId)?.sales ?? [])
+    .filter((s) => ilIds.includes(s.invoiceLineId)).reduce((a, s) => a + F(s.partnerShare), 0);
+  const payF = Math.max(0, Math.min(grossF, st.openF + st.owedCostF + shareF));
+  if (payF > 0) {
+    recordPartnerCollectedInHouse({
+      purchaseLineId: v.purchaseLineId, partnerId, kind: 'PAYOUT', amount: B(payF), method: 'collected', invoiceId: created.invoiceId, date,
+      note: `Takeover by ${partnerName}: set against his partner balance · no cash`,
+    }, ctx);
   }
+  if (payF === grossF) for (const il of ilIds) settleSaleLineInHouse(il, ctx);
   return {
     purchaseLineId: v.purchaseLineId, mode: 'TAKEOVER', qty, value: B(info.valueF), epochId: null, invoiceId: created.invoiceId,
+    invoiceOpen: B(grossF - payF),
     released: info.epoch.parties.map((p) => ({ partnerId: p.partnerId, open: 0 })),
   };
 }

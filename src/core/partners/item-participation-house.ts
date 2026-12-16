@@ -662,7 +662,7 @@ export interface LineState {
  * Verkauf — was davon auf noch nicht abgerechnete Stücke des laufenden Abschnitts fällt, trägt der
  * Partner nach seinem Anteil mit.
  */
-function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string): LineState {
+export function lineStateOf(purchaseLineId: string, partnerId: string, branchId: string): LineState {
   const rows = query(
     `SELECT kind, amount FROM item_partner_movements WHERE purchase_line_id = ? AND partner_id = ? AND cancelled_at IS NULL`,
     [purchaseLineId, partnerId],
@@ -1484,8 +1484,9 @@ export function ownershipInfo(purchaseLineId: string, branchId: string): Ownersh
 export interface OwnershipChanged {
   purchaseLineId: string;
   mode: 'TAKEOVER' | 'CHANGE';
-  /** Etappe 4 — Übernahme durch einen Partner: die Rechnung an ihn. */
+  /** Etappe 4 — Übernahme durch einen Partner: die Rechnung an ihn und ihr offener Rest (zahlt er wie jede Rechnung). */
   invoiceId?: string;
+  invoiceOpen?: number;
   qty: number;
   value: number;
   epochId: string | null;

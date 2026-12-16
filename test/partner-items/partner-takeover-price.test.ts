@@ -314,14 +314,28 @@ const inv = (tag: string): void => {
   const invId = String(r.invoiceId ?? '');
   ok(!!invId && s(DB, 'SELECT customer_id FROM invoices WHERE id = ?', [invId]) === 'cust-1', 'T4 Rechnung an den verknüpften Kunden');
   ok(r3(n(DB, 'SELECT gross_amount FROM invoices WHERE id = ?', [invId])) === 1300, 'T4 Rechnungsbetrag = vereinbarter Preis');
-  ok(['FINAL', 'PAID'].includes(s(DB, 'SELECT status FROM invoices WHERE id = ?', [invId])), 'T4 Rechnung bezahlt (gegen Partnerkonto)');
   ok(n(DB, 'SELECT qty_remaining FROM stock_lots WHERE purchase_line_id = ?', [a.line]) === 0, 'T4 Stück verlässt das Lager');
-  // 500 Einlage − 1300 Preis + 150 Gewinnanteil (300/2) = −650: der Partner schuldet LATAIF 650
-  ok(open(a.line) === -650 && geld() === geldVor, `T4 Partner schuldet LATAIF 650, kein Geld bewegt (${open(a.line)})`);
-  ok(view(a.line)!.sales.every((x) => x.state === 'SETTLED'), 'T4 Verkauf sofort abgerechnet');
-  inv('T4');
-  await move(a.line, 'CONTRIBUTION', 650);
-  ok(open(a.line) === 0, 'T4 Partner zahlt 650 → ausgeglichen');
+  // Guthaben nach Abrechnung wäre 500 + 150 Gewinnanteil = 650 → nur 650 gegen sein Konto, 650 bleiben auf der Rechnung (keine künstliche Vollzahlung)
+  ok(r3(n(DB, 'SELECT paid_amount FROM invoices WHERE id = ?', [invId])) === 650 && s(DB, 'SELECT status FROM invoices WHERE id = ?', [invId]) === 'PARTIAL', 'T4 nur 650 verrechnet, Rechnung teilbezahlt');
+  ok(geld() === geldVor && view(a.line)!.sales.every((x) => x.state !== 'SETTLED'), 'T4 kein Geld bewegt, noch nicht abgerechnet (P4)');
+  inv('T4a');
+  imHaus(() => useInvoiceStore.getState().recordPayment(invId, 650, 'card'));
+  reload();
+  await save.settleSaleOnPrimary(s(DB, 'SELECT id FROM invoice_lines WHERE invoice_id = ?', [invId]));
+  ok(open(a.line) === -7.15, `T4 Rest per Karte + abgerechnet → nur sein Anteil an der Kartengebühr bleibt (${open(a.line)})`);
+  inv('T4b');
+}
+
+// ── T6 Überschuss: Partner hat 1000 vorfinanziert, übernimmt zu 600 (Verlust 400, sein Anteil 200): Guthaben 800 ≥ 600 ──
+{
+  const a = await kauf('pw25', 1000, PB50, 1, 1000);
+  await save.recordItemMovementOnPrimary({ purchaseLineId: a.line, partnerId: 'pa-b', kind: 'CONTRIBUTION', amount: 1000, method: 'bank', beyondShare: true, date: '2026-09-21' } as never);
+  const r = await uebernahme(a.line, { agreedPrice: 600, byPartnerId: 'pa-b' }) as { invoiceId?: string };
+  reload();
+  ok(['FINAL', 'PAID'].includes(s(DB, 'SELECT status FROM invoices WHERE id = ?', [String(r.invoiceId)])), 'T6 Rechnung voll gegen Konto');
+  ok(view(a.line)!.sales.every((x) => x.state === 'SETTLED'), 'T6 sofort abgerechnet');
+  ok(open(a.line) === 200, `T6 1000 − 600 − 200 Verlust = LATAIF schuldet 200 (${open(a.line)})`);
+  inv('T6');
 }
 
 // ── T5 Eingabeprüfung ──
