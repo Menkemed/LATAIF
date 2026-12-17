@@ -1875,9 +1875,6 @@ export interface PartnerItemView {
   prefinanceMax: number;
   /** Offener Rest des Einkaufs beim Lieferanten (für „Paid supplier directly“). */
   supplierOpen: number;
-  /** Nur Anzeige: Summe und Beglichenes des ganzen Einkaufs (für den Anteil dieser Zeile am offenen Einkauf). */
-  purchaseTotal: number;
-  purchaseSettled: number;
   /** Partner Etappe 3 — offene Rechnungen mit einem Verkauf dieses Artikels (der Partner kann den Erlös selbst erhalten haben). */
   collectable: Array<{ invoiceId: string; invoiceNumber: string; open: number }>;
   /** v0.8.101 S3 — offene Werkstattkosten dieses Artikels, die der (beteiligte) Partner direkt bezahlen darf. */
@@ -1998,10 +1995,7 @@ export function partnerItemsOverview(branchId: string, onlyPartnerId?: string): 
       repairPending: st.repairPending, vatAllowance: B(st.vatAllowanceF),
       prefinanceMax: B(current ? Math.max(0, st.vatAllowanceF + st.othersCostF - st.openF) : 0),
       collectable: current || sales.length > 0 ? collectableInvoicesOf(purchaseLineId, branchId) : [],
-      ...(() => {
-        const ps = current && !purchaseCancelled(String(r.purchase_id)) ? purchaseSettlementOf(String(r.purchase_id)) : null;
-        return { supplierOpen: B(ps ? ps.openF : 0), purchaseTotal: B(ps ? ps.totalF : 0), purchaseSettled: B(ps ? ps.settledF : 0) };
-      })(),
+      supplierOpen: B(current && !purchaseCancelled(String(r.purchase_id)) ? purchaseSettlementOf(String(r.purchase_id)).openF : 0),
       costDocs: current ? directCostDocsOf(purchaseLineId, branchId) : [],
       ownership: ownershipViewOf(purchaseLineId, branchId),
       ...moneyStateOf(st, !!current, current ? null : (last?.endedReason ?? null), sales, last?.qty ?? 0),
