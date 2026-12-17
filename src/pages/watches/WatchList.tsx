@@ -28,6 +28,8 @@ import { resolvePrimaryImageForExport } from '@/core/media/product-image-export'
 import { buildCollectionWorkbookBuffer } from '@/core/media/collection-workbook';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import { ModelCard } from '@/components/products/models/ModelCard';
+import { PartnerTag, usePartnerTags } from '@/components/partners/PartnerTag';
+import { matchesPartnerFilter, type PartnerFilter } from '@/core/partners/partner-tags';
 import { GroupItemsModal } from '@/components/products/models/GroupItemsModal';
 import { modelMembers, summarizeModel, variantImageSegments } from '@/core/products/product-models-view';
 import { useProductImageKeys } from '@/hooks/useProductImageKeys';
@@ -173,6 +175,15 @@ export function WatchList() {
   const [searchQuery, setSearchQuery] = useListState('searchQuery', '');
   const [filterCategory, setFilterCategory] = useListState('filterCategory', '');
   const [filterStatus, setFilterStatus] = useListState<StockStatus | ''>('filterStatus', '');
+  // PARTNER-INTEGRATION — All / Own (ohne Partner) / Partner items, optional ein Partner.
+  const [filterPartner, setFilterPartner] = useListState<PartnerFilter>('filterPartner', 'all');
+  const [filterPartnerId, setFilterPartnerId] = useListState('filterPartnerId', '');
+  const partnerTags = usePartnerTags();
+  const partnerNames = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const list of partnerTags.values()) for (const t of list) m.set(t.partnerId, t.name);
+    return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [partnerTags]);
   // MOBILE-04B2A10 — authorised media scope for the collection thumbnails,
   // derived ONCE (not per card). Same derivation as ProductDetail: branchId from
   // the session, tenantId = branches.tenant_id (DB-authoritative). Missing either
@@ -342,6 +353,7 @@ export function WatchList() {
       r = r.filter(p => matchesDeepAllWords(p, searchQuery, [categories.find(c => c.id === p.categoryId), productDisplayName(p), ...karatSearchTerms(p)]));
     }
     if (filterCategory) r = r.filter(p => p.categoryId === filterCategory);
+    if (filterPartner !== 'all' || filterPartnerId) r = r.filter(p => matchesPartnerFilter(partnerTags.get(p.id), filterPartner, filterPartnerId));
     // Plan §Production-History (2026-05-18): Consumed-Items haben Sonderbehandlung.
     // - Default (filterStatus = ''): NICHT zeigen, damit Inventar nicht aufgeblaeht wirkt.
     // - Explizit (filterStatus = 'consumed'): NUR consumed zeigen.
@@ -360,7 +372,7 @@ export function WatchList() {
       name: (p) => productDisplayName(p),
       price: (p) => p.plannedSalePrice ?? null,
     });
-  }, [products, searchQuery, filterCategory, filterStatus, filterOwnership, categories, collectionSort]);
+  }, [products, searchQuery, filterCategory, filterStatus, filterOwnership, categories, collectionSort, filterPartner, filterPartnerId, partnerTags]);
 
   // Phase 7 — Lot-Aggregat einmal pro Render fuer alle sichtbaren Produkte.
   // CENTRAL-UI-PARITY R4A — die Losezahlen kommen aus der gemeinsamen Kernauskunft; die
@@ -767,6 +779,26 @@ export function WatchList() {
               }}>{o === 'own' ? 'Own' : o === 'consignment' ? 'Consignment' : 'All'}</button>
           ))}
         </FilterGroup>
+        <FilterGroup label="Partner">
+          {(['all', 'own', 'partner'] as const).map(o => (
+            <button key={o} onClick={() => { setFilterPartner(o); if (o === 'own') setFilterPartnerId(''); }} data-collection-partner-filter={o}
+              className="cursor-pointer transition-all duration-200"
+              style={{
+                padding: '6px 12px', borderRadius: 999, fontSize: 12,
+                border: `1px solid ${filterPartner === o ? (o === 'partner' ? '#534AB7' : '#0F0F10') : '#D5D9DE'}`,
+                color: filterPartner === o ? (o === 'partner' ? '#534AB7' : '#0F0F10') : '#6B7280',
+                background: filterPartner === o ? (o === 'partner' ? '#EEEDFE' : 'rgba(15,15,16,0.06)') : '#FFFFFF',
+              }}>{o === 'all' ? 'All items' : o === 'own' ? 'Own items' : 'Partner items'}</button>
+          ))}
+          {partnerNames.length > 0 && filterPartner !== 'own' && (
+            <select value={filterPartnerId} onChange={e => { setFilterPartnerId(e.target.value); if (e.target.value) setFilterPartner('partner'); }}
+              data-collection-partner-name aria-label="Partner"
+              style={{ padding: '6px 10px', fontSize: 12, borderRadius: 999, border: '1px solid #D5D9DE', background: '#FFFFFF', color: '#4B5563' }}>
+              <option value="">Any partner</option>
+              {partnerNames.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          )}
+        </FilterGroup>
         <FilterGroup label="View">
           {(['grouped', 'single'] as const).map(v => (
             <button key={v} onClick={() => setCollectionView(v)} data-collection-view={v}
@@ -823,8 +855,8 @@ export function WatchList() {
               }}>{s === '' ? 'Any' : s === 'in_stock' ? 'In Stock' : s === 'sold' ? 'Sold' : 'Consumed'}</button>
           ))}
         </FilterGroup>
-        {(filterOwnership !== 'own' || filterCategory || filterStatus !== '') && (
-          <button onClick={() => { setFilterOwnership('own'); setFilterCategory(''); setFilterStatus(''); }}
+        {(filterOwnership !== 'own' || filterCategory || filterStatus !== '' || filterPartner !== 'all' || filterPartnerId) && (
+          <button onClick={() => { setFilterOwnership('own'); setFilterCategory(''); setFilterStatus(''); setFilterPartner('all'); setFilterPartnerId(''); }}
             className="cursor-pointer"
             style={{
               padding: '6px 12px', borderRadius: 999, fontSize: 12,
@@ -851,7 +883,12 @@ export function WatchList() {
                   category={getCat(sm.representative.categoryId)} tenantId={mediaTenantId} branchId={sessionBranchId}
                   onOpen={() => navigate(`/collection/${sm.representative.id}`)}
                   segments={variantImageSegments(sm, imageKeyOf)}
-                  onOpenVariant={(id) => navigate(`/collection/${id}`)} />
+                  onOpenVariant={(id) => navigate(`/collection/${id}`)}
+                  titleExtra={(() => {
+                    const all = sm.members.flatMap((m) => partnerTags.get(m.id) ?? []);
+                    const tags = all.filter((t, i) => all.findIndex((x) => x.partnerId === t.partnerId && x.sharePct === t.sharePct) === i);
+                    return tags.length > 0 ? <PartnerTag tags={tags} /> : null;
+                  })()} />
               );
             }
             const p = entry.p;
@@ -943,7 +980,7 @@ export function WatchList() {
                 </div>
                 <div style={{ padding: '18px 22px 22px' }}>
                   <span className="text-overline">{productDisplayLines(p).overline}</span>
-                  <h3 className="font-display" style={{ fontSize: 18, color: '#0F0F10', marginTop: 4, lineHeight: 1.25 }}>{productDisplayLines(p).title}</h3>
+                  <h3 className="font-display" style={{ fontSize: 18, color: '#0F0F10', marginTop: 4, lineHeight: 1.25 }}>{productDisplayLines(p).title}{partnerTags.has(p.id) && <> <PartnerTag tags={partnerTags.get(p.id)} /></>}</h3>
                   {p.sku && <span className="font-mono" style={{ fontSize: 11, color: '#4B5563', display: 'block', marginTop: 3 }}>{p.sku}</span>}
                   {attrText && <span style={{ fontSize: 11, color: '#6B7280', display: 'block', marginTop: 4 }}>{attrText}</span>}
                   <div className="flex items-center justify-between" style={{ marginTop: 16, gap: 8 }}>

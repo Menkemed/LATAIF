@@ -1,6 +1,6 @@
 // ARTIKELVARIANTEN — eine Karte je Modell in der Collection: gemeinsames Bild, verfügbare Größen mit Stückzahl,
 // verkaufte Größen durchgestrichen (sichtbar, nicht im Bestand), Preisspanne der verfügbaren Stücke.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Layers } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Bhd } from '@/components/ui/Bhd';
@@ -17,9 +17,11 @@ interface Props {
   /** v0.8.128 — je verschiedenem Foto ein Mini-Bild (weniger als zwei = ein Bild wie bisher); Klick öffnet genau dieses Stück. */
   segments?: VariantImageSegment[];
   onOpenVariant?: (productId: string) => void;
+  /** PARTNER-INTEGRATION — z. B. die Partner-Kennzeichnung neben dem Modellnamen. */
+  titleExtra?: ReactNode;
 }
 
-export function ModelCard({ summary, category, tenantId, branchId, onOpen, segments = [], onOpenVariant }: Props) {
+export function ModelCard({ summary, category, tenantId, branchId, onOpen, segments = [], onOpenVariant, titleExtra }: Props) {
   const s = summary;
   const consignment = s.members.some((m) => m.sourceType === 'CONSIGNMENT');
   return (
@@ -47,7 +49,7 @@ export function ModelCard({ summary, category, tenantId, branchId, onOpen, segme
         </div>
         <div style={{ padding: '18px 22px 22px' }}>
           <span className="text-overline">{s.brand ? `${s.brand} · MODEL` : 'MODEL'}</span>
-          <h3 className="font-display" style={{ fontSize: 18, color: '#0F0F10', marginTop: 4, lineHeight: 1.25 }}>{s.name || '—'}</h3>
+          <h3 className="font-display" style={{ fontSize: 18, color: '#0F0F10', marginTop: 4, lineHeight: 1.25 }}>{s.name || '—'}{titleExtra ? <> {titleExtra}</> : null}</h3>
           <div data-model-sizes style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 10 }}>
             {s.sizes.map((z) => (
               <span key={'a' + z.size} className="font-mono" title="available"
