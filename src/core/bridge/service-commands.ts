@@ -165,12 +165,17 @@ const OWN_HAS_NO = [
   'itemBrand', 'itemModel', 'itemReference', 'itemSerial', 'itemDescription',
 ] as const;
 
-/** Eine flache Merkmalsliste: Text, Zahl oder Ja/Nein — geprüft, BEVOR etwas bewertet wird. */
+/**
+ * Eine flache Merkmalsliste: Text, Zahl oder Ja/Nein — geprüft, BEVOR etwas bewertet wird. Einzige Ausnahme (REPAIR-STONES,
+ * Owner 17.12.): die Steinliste unter `stones` als Liste von Zeilen-Objekten; Inhalt und Kategorie prüft die Regel des
+ * Hauses (repair-rules `attributes` → normalizeStoneAttributes) — dieselbe wie am Primary.
+ */
 function plainAttributes(v: unknown, name: string): void {
   if (!isPlain(v)) throw new ServicePayloadError(`${name} must be an object`);
   for (const [k, x] of Object.entries(v)) {
     const flach = typeof x === 'string' || typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x));
-    if (!flach) throw new ServicePayloadError(`${name}.${k} must be text, a number or yes/no`);
+    const steine = k === 'stones' && Array.isArray(x) && x.every((r) => isPlain(r));
+    if (!flach && !steine) throw new ServicePayloadError(`${name}.${k} must be text, a number or yes/no`);
   }
 }
 

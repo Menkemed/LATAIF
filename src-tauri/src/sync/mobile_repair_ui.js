@@ -83,22 +83,11 @@
       if (row) row.classList.toggle('hidden', !rpAttrSichtbar(f));
     }
   }
-  /** Gespeicherte Merkmale mit einer Steinliste (oder anderem Nicht-Flachen) nimmt der Primary vom Telefon nicht an. */
-  function rpHatNichtFlach(werte) {
-    return Object.values(werte || {}).some((x) => x !== null && typeof x === 'object');
-  }
-  /** Bearbeiten derselben Kategorie, deren gespeicherte Merkmale eine Steinliste tragen: Merkmale nur lesen, nie senden. */
-  function rpAttrsGesperrt(catId) {
-    return RP.mode !== 'create' && !!RP.repair && String(RP.repair.itemCategoryId || '') === catId
-      && rpHatNichtFlach(RP.repair.itemAttributes);
-  }
   function rpRenderAttrs(catId, werte) {
     const host = $('rpAttrs');
     if (!host) return;
     host.innerHTML = '';
     const v = werte || {};
-    const gesperrt = rpAttrsGesperrt(catId);
-    if (gesperrt) host.appendChild(el('div', { class: 'hint', 'data-rp-attrs-locked': '1' }, 'This item has a stone list — item details can be changed on the desktop.'));
     for (const f of rpRepairFields(catId)) {
       const row = el('div', { class: 'row', id: 'rparow_' + f.key });
       const lbl = el('label');
@@ -122,7 +111,6 @@
         if (f.type === 'number') { c.setAttribute('inputmode', 'decimal'); c.setAttribute('step', 'any'); c.setAttribute('min', '0'); }
         c.value = jetzt === undefined || jetzt === null ? '' : String(jetzt);
       }
-      if (gesperrt) c.disabled = true;
       row.appendChild(c);
       host.appendChild(row);
     }
@@ -134,8 +122,8 @@
     const gleich = RP.mode !== 'create' && RP.repair && String(RP.repair.itemCategoryId || '') === catId;
     const out = Object.assign({}, gleich ? (RP.repair.itemAttributes || {}) : {});
     RP.attrFehler = '';
-    // Steinliste gespeichert: das Gelesene unverändert zurück — dann reist kein Merkmal, und nichts geht verloren.
-    if (rpAttrsGesperrt(catId)) return out;
+    // REPAIR-STONES — die gespeicherte Steinliste (und jedes nicht gezeigte Merkmal) kommt aus dem Gelesenen unverändert mit;
+    // bearbeitet wird sie am Telefon nicht (kein Feld dafür). Der Primary prüft sie mit derselben Steinregel.
     for (const f of rpRepairFields(catId)) {
       const e = $('rpa_' + f.key);
       if (!e) continue;

@@ -29,9 +29,34 @@ Gezielte Tests ohne Build, alle grün:
 | `test/preg5/mobile-repair.test.ts` | 152/0 |
 | `test/mobile-fields/field-schema.test.ts` | 112/0 |
 
-## Offener Befund (vorbestehend, nicht behoben, Owner-Entscheidung)
+## Repair mit Steinliste (INVALID_ITEM_ATTRIBUTES behoben, Nachtrag 17.12.)
 
-- Der Reparatur-Kern (`repair-rules.ts` `attributes()`) nimmt keine Steinliste an. Das betrifft Anlegen und Ändern, am Desktop wie vom Telefon.
-- Folge: Desktop New Repair bei Gold-Diamond Jewellery mit eingetragenen Steinzeilen wird beim Speichern mit `INVALID_ITEM_ATTRIBUTES` abgewiesen.
-- Eine Zeile mit Steinliste, etwa aus Altdaten, lässt sich nicht ändern. Die Daten bleiben dabei unverändert.
-- Die Steinliste auf Mobile ist vom Owner zurückgestellt.
+Der Reparatur-Kern nimmt die Steinliste jetzt an. Das gilt nur unter `stones` und nur bei Gold-Diamond Jewellery. Geprüft wird mit derselben Steinregel wie beim Artikel (`normalizeStoneAttributes`). Jedes andere nicht flache Merkmal bleibt verboten. Die Bridge (zweiter Rechner und Telefon) lässt nur `stones` als Liste von Zeilen durch. Die Mobile-Sperre aus 04e56cea ist aufgehoben: Das Telefon schickt die gespeicherte Steinliste unverändert zurück und bietet sie nicht zur Bearbeitung an.
+
+Nachweis am gebauten Primary und PC2 (nach dem PC2-Update):
+
+1. **Primary:** Gold-Diamond Repair mit 2 Steinzeilen anlegen, speichern, erneut öffnen, Steine ändern und speichern.
+2. **PC2:** Dasselbe als Auftrag an den Primary. Erwartet: gleiche Steinliste, Diamond Weight aus den Zeilen.
+3. **Telefon:** Diese Reparatur öffnen.
+   - Keine Steinfelder sichtbar.
+   - Karat und Problem ändern. Die Steinliste am Desktop ist unverändert.
+4. **Kategorie-Wechsel Gold → Watch:**
+   - Am Desktop setzt der Wechsel die Merkmale zurück.
+   - Gespeichert sind danach nur die Watch-Merkmale.
+   - Steine auf Watch werden abgewiesen (`STONES_INVALID`).
+5. **Ungültige Steinzeile** (Menge negativ, Steine als Text): abgewiesen, nichts geändert.
+
+Gezielte Tests ohne Build, alle grün:
+
+| Test | Ergebnis |
+|---|---|
+| `repair-mobile-parity` | 23/0 |
+| `stones` | 148/0 |
+| `r5c/repair-parity` | 336/0 |
+| `repair-redesign` | 133/0 |
+| `repair-workflow` | 99/0 |
+| `preg5/mobile-repair` | 152/0 |
+| `preg5/mobile-repair-ui` | 121/0 |
+| `hotfix-f3` | 3/0 |
+
+Preview Desktop: Anlegen mit Steinliste über `createRepairOnPrimary`. Die Detailseite zeigt beim erneuten Öffnen „Diamond · Qty 2 · 0.50 ct“ und Diamond Weight 0,5 ct.

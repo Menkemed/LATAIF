@@ -24,7 +24,7 @@ import {
 import { CARD_BRANDS } from '@/core/finance/card-fees';
 import { REPAIR_FIELDS } from '@/core/models/repair-fields';
 import { REPAIR_COST_AS_LINE, internalCostOnCreate, internalCostOnEdit, repairMargin } from './repair-cost';
-import { normalizeStoneAttributes } from '@/core/products/stones';
+import { normalizeStoneAttributes, STONES_KEY, type StoneRow } from '@/core/products/stones';
 import { businessDateIssue, businessTimestamp, todayIso } from '@/core/utils/business-date';
 
 /** Höchstens so viele Fotos je Reparatur — dieselbe Zahl, die die Bildauswahl beider Masken zeigt. */
@@ -43,7 +43,8 @@ export class RepairActionRejected extends Error {
 }
 
 type RepairKind = typeof REPAIR_TYPES[number];
-type Attrs = Record<string, string | number | boolean>;
+// STONES — die EINE Steinliste (src/core/products/stones.ts) ist das einzige nicht flache Merkmal; nur unter `stones`.
+type Attrs = Record<string, string | number | boolean | StoneRow[]>;
 
 const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T =>
   typeof v === 'string' && (list as readonly string[]).includes(v);
@@ -66,7 +67,7 @@ function money(v: unknown, name: string): number | undefined {
 }
 
 /** Die Merkmale einer Kategorie: ein flaches Objekt aus Text, Zahl oder Ja/Nein — sonst nichts. */
-function attributes(v: unknown): Attrs {
+function attributes(v: unknown, categoryId?: string | null): Attrs {
   if (v === undefined || v === null) return {};
   if (typeof v !== 'object' || Array.isArray(v)) {
     throw new RepairActionRejected('INVALID_ITEM_ATTRIBUTES', 'item attributes must be an object');
@@ -78,6 +79,13 @@ function attributes(v: unknown): Attrs {
     }
     if (typeof x === 'string' || typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x))) {
       out[k] = x;
+    } else if (k === STONES_KEY && (Array.isArray(x) || x === null)) {
+      // REPAIR-STONES (Owner 17.12.) — die Steinliste wie beim Artikel: geprüft und normalisiert über dieselbe Regel,
+      // nur bei Gold-Diamond Jewellery (sonst STONES_NOT_FOR_CATEGORY). Jedes andere nicht flache Merkmal bleibt verboten.
+      const n = normalizeStoneAttributes(categoryId, { [STONES_KEY]: x });
+      if (n.issues[0]) throw new RepairActionRejected('STONES_INVALID', n.issues[0].message);
+      const rows = n.attributes[STONES_KEY];
+      if (Array.isArray(rows) && rows.length > 0) out[k] = rows as StoneRow[];
     } else {
       throw new RepairActionRejected('INVALID_ITEM_ATTRIBUTES', `item attribute ${k} must be text, a number or yes/no`);
     }
@@ -219,7 +227,7 @@ export function normalizeRepairCreate(form: Partial<Repair> & RepairCreateWorkIn
     productId: own ? repairText(form.productId) : undefined,
     lotId: own ? repairText(form.lotId) : undefined,
     itemCategoryId: item(form.itemCategoryId),
-    itemAttributes: own ? {} : attributes(form.itemAttributes),
+    itemAttributes: own ? {} : attributes(form.itemAttributes, repairText(form.itemCategoryId)),
     itemBrand: item(form.itemBrand),
     itemModel: item(form.itemModel),
     itemReference: item(form.itemReference),
@@ -314,7 +322,8 @@ export function planRepairCreate(input: RepairCreateInput, port: RepairHousePort
     if (input.itemCategoryId && !port.categoryExists(input.itemCategoryId)) {
       throw new RepairActionRejected('CATEGORY_NOT_FOUND', 'no such item category');
     }
-    const missing = missingRepairItemFields(input);
+    // Repair.itemAttributes ist im Modell flach getypt; die Steinliste lebt dort zur Laufzeit wie beim Artikel (StonesEditor).
+    const missing = missingRepairItemFields(input as Parameters<typeof missingRepairItemFields>[0]);
     if (missing.length > 0) {
       throw new RepairActionRejected('REQUIRED_FIELDS_MISSING', `Please fill in the required fields: ${missing.join(', ')}`);
     }
@@ -323,7 +332,7 @@ export function planRepairCreate(input: RepairCreateInput, port: RepairHousePort
     if (stein) throw new RepairActionRejected('STONES_INVALID', stein.message);
     customerId = input.customerId;
     item = {
-      itemCategoryId: input.itemCategoryId, itemAttributes: input.itemAttributes,
+      itemCategoryId: input.itemCategoryId, itemAttributes: input.itemAttributes as Repair['itemAttributes'],
       itemBrand: input.itemBrand, itemModel: input.itemModel, itemReference: input.itemReference,
       itemSerial: input.itemSerial, itemDescription: input.itemDescription,
     };
@@ -455,7 +464,7 @@ export function repairEditInputs(e: Partial<Repair>): Record<RepairEditInput, un
     estimatedReady: t(e.estimatedReady),
     notes: t(e.notes),
     itemCategoryId: t(e.itemCategoryId),
-    itemAttributes: attributes(e.itemAttributes),
+    itemAttributes: attributes(e.itemAttributes, t(e.itemCategoryId)),
     itemBrand: t(e.itemBrand),
     itemModel: t(e.itemModel),
     itemReference: t(e.itemReference),
@@ -501,7 +510,7 @@ export function buildRepairEditPatch(e: Partial<Repair>, openLineTotal = 0): Par
     estimatedReady: u(i.estimatedReady),
     notes: u(i.notes),
     itemCategoryId: u(i.itemCategoryId),
-    itemAttributes: i.itemAttributes as Attrs,
+    itemAttributes: i.itemAttributes as Repair['itemAttributes'],
     itemBrand: u(i.itemBrand),
     itemModel: u(i.itemModel),
     itemReference: u(i.itemReference),
