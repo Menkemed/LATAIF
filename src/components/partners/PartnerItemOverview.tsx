@@ -1,7 +1,8 @@
 // PARTNER-ÜBERSICHT (Anzeige) — Kacheln, Suche/Filter/Sortierung und die farbige Kopfzeile je Artikel in
 // „Jointly bought items". Rechnet nichts neu: alle Beträge kommen unverändert aus PartnerItemView
-// (dieselben Werte wie bisher), hier nur zusammengestellt. Wichtig: „Partner paid supplier" (Direktzahlung,
-// method 'direct') und „Partner paid in" (Geld an LATAIF) werden getrennt gezeigt.
+// (dieselben Werte wie bisher), hier nur zusammengestellt. Nur die Partnerabrechnung — Lieferantenschulden stehen unter
+// Purchases. Der Balken zeigt den Partneranteil: an LATAIF gezahlt, direkt an den Lieferanten gezahlt (angerechnet),
+// noch offen; mehr als der Anteil ist Partnerguthaben. Eigene LATAIF-Ware und Lieferantenzahlungen spielen keine Rolle.
 import type { CSSProperties, ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -11,14 +12,14 @@ import type { PartnerItemView, PartnerItemsOfPartner } from '@/core/partners/ite
 import type { PartnerItemAction } from './PartnerCardItems';
 
 export const C = {
-  lataif: '#378ADD', partner: '#7F77DD', supplier: '#EF9F27',
+  paidIn: '#534AB7', direct: '#AFA9EC', shareOpen: '#F09595', credit: '#97C459',
   green: '#3B6D11', greenBg: '#EAF3DE', red: '#A32D2D', redBg: '#FCEBEB',
   amber: '#854F0B', amberBg: '#FAEEDA', blue: '#0C447C', blueBg: '#E6F1FB', grey: '#6B7280', greyBg: '#F2F4F6',
 };
 const EPS = 0.0005;
 
-export type ItemFilter = 'ALL' | 'LATAIF_OWES' | 'PARTNER_OWES' | 'SUPPLIER_OPEN' | 'TO_SETTLE' | 'IN_STOCK' | 'SOLD' | 'SETTLED';
-export type ItemSort = 'OPEN' | 'NEWEST' | 'SUPPLIER';
+export type ItemFilter = 'ALL' | 'LATAIF_OWES' | 'PARTNER_OWES' | 'TO_SETTLE' | 'IN_STOCK' | 'SOLD' | 'SETTLED';
+export type ItemSort = 'OPEN' | 'NEWEST';
 
 /** Abgeleitete Anzeigewerte eines Artikels — nur aus der View, keine eigene Buchungslogik. */
 export function itemFacts(it: PartnerItemView) {
@@ -26,8 +27,10 @@ export function itemFacts(it: PartnerItemView) {
   const partnerDirect = live.filter((m) => m.kind === 'CONTRIBUTION' && m.method === 'direct').reduce((a, m) => a + m.amount, 0);
   const partnerPaidIn = Math.max(0, it.contributed - partnerDirect);
   const gross = it.purchaseGross || it.lineTotal;
-  const supplierOpen = Math.min(Math.max(0, it.supplierOpen), Math.max(0, gross - partnerDirect));
-  const lataifPaid = Math.max(0, gross - partnerDirect - supplierOpen);
+  // Partneranteil = sein Kostenanteil + sein Anteil an Additional Costs (dieselben Werte wie die Abrechnung).
+  const share = Math.round((it.costShare + it.extraCostShare) * 1000) / 1000;
+  const shareOpen = Math.max(0, Math.round((share - it.contributed) * 1000) / 1000);
+  const overpaid = Math.max(0, Math.round((it.contributed - share) * 1000) / 1000);
   const sales = it.sales;
   const salePrice = sales.reduce((a, s) => a + s.net, 0);
   const profit = sales.reduce((a, s) => a + s.profit, 0);
@@ -44,7 +47,7 @@ export function itemFacts(it: PartnerItemView) {
   else if (it.participating && it.ownership.qty > 0) { status = ['In stock', C.greyBg, C.grey]; stage = 'IN_STOCK'; }
   else if (sales.length > 0) { status = ['Sold', C.blueBg, C.blue]; stage = 'SOLD'; }
   else { status = ['Running', C.greyBg, C.grey]; stage = 'OTHER'; }
-  return { partnerDirect, partnerPaidIn, gross, supplierOpen, lataifPaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
+  return { partnerDirect, partnerPaidIn, gross, share, shareOpen, overpaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
 }
 
 export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort: ItemSort, text: string): PartnerItemView[] {
@@ -53,7 +56,6 @@ export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort
     const f = itemFacts(it);
     if (filter === 'LATAIF_OWES' && !(it.open > EPS)) return false;
     if (filter === 'PARTNER_OWES' && !(it.open < -EPS)) return false;
-    if (filter === 'SUPPLIER_OPEN' && !(f.supplierOpen > EPS)) return false;
     if (filter === 'TO_SETTLE' && !f.toSettle) return false;
     if ((filter === 'IN_STOCK' || filter === 'SOLD' || filter === 'SETTLED') && f.stage !== filter) return false;
     if (!q) return true;
@@ -62,19 +64,8 @@ export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort
   const by = {
     OPEN: (a: PartnerItemView, b: PartnerItemView) => Math.abs(b.open) - Math.abs(a.open),
     NEWEST: (a: PartnerItemView, b: PartnerItemView) => (b.purchaseDate || '').localeCompare(a.purchaseDate || '') || b.purchaseNumber.localeCompare(a.purchaseNumber),
-    SUPPLIER: (a: PartnerItemView, b: PartnerItemView) => itemFacts(b).supplierOpen - itemFacts(a).supplierOpen,
   }[sort];
   return [...rows].sort(by);
-}
-
-function supplierOpenTotal(items: PartnerItemView[]): { sum: number; count: number } {
-  const seen = new Set<string>();
-  let sum = 0;
-  for (const it of items) {
-    const o = itemFacts(it).supplierOpen;
-    if (o > EPS && !seen.has(it.purchaseId)) { seen.add(it.purchaseId); sum += o; }
-  }
-  return { sum, count: seen.size };
 }
 
 function Tile({ label, value, sub, bg, fg, active, onClick, attr }: {
@@ -96,7 +87,6 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
 }) {
   const latOwes = p.items.filter((i) => i.open > EPS).length;
   const pOwes = p.items.filter((i) => i.open < -EPS).length;
-  const sup = supplierOpenTotal(p.items);
   const toSettle = p.items.filter((i) => i.sales.some((s) => s.settleable)).length;
   const net = p.openTotal;
   const toggle = (f: ItemFilter) => setFilter(filter === f ? 'ALL' : f);
@@ -107,13 +97,11 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
   );
   return (
     <div data-partner-overview={p.partnerId}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 10, marginBottom: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 10, marginBottom: 12 }}>
         <Tile label="LATAIF owes partner" value={p.owedToPartner} sub={`${latOwes} item${latOwes === 1 ? '' : 's'}`} bg={C.greenBg} fg={C.green}
           active={filter === 'LATAIF_OWES'} onClick={() => toggle('LATAIF_OWES')} attr={{ 'data-partner-tile': 'LATAIF_OWES' }} />
         <Tile label="Partner owes LATAIF" value={p.owedByPartner} sub={`${pOwes} item${pOwes === 1 ? '' : 's'}`} bg={C.redBg} fg={C.red}
           active={filter === 'PARTNER_OWES'} onClick={() => toggle('PARTNER_OWES')} attr={{ 'data-partner-tile': 'PARTNER_OWES' }} />
-        <Tile label="Supplier still unpaid" value={sup.sum} sub={`${sup.count} purchase${sup.count === 1 ? '' : 's'} · separate`} bg={C.amberBg} fg={C.amber}
-          active={filter === 'SUPPLIER_OPEN'} onClick={() => toggle('SUPPLIER_OPEN')} attr={{ 'data-partner-tile': 'SUPPLIER_OPEN' }} />
         <Tile label="Net joint items balance" value={Math.abs(net)}
           sub={Math.abs(net) < EPS ? 'Balanced' : net > 0 ? 'LATAIF owes partner' : 'Partner owes LATAIF'}
           bg={Math.abs(net) < EPS ? C.greyBg : C.blueBg} fg={Math.abs(net) < EPS ? C.grey : C.blue}
@@ -128,7 +116,6 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
           {chip('TO_SETTLE', `Ready to settle ${toSettle}`)}
           {chip('PARTNER_OWES', 'Partner owes')}
           {chip('LATAIF_OWES', 'LATAIF owes')}
-          {chip('SUPPLIER_OPEN', 'Supplier open')}
         </div>
         <div className="flex items-center" style={{ gap: 8 }}>
           <span className="flex items-center" style={{ gap: 4, border: '1px solid #D5D9DE', borderRadius: 8, padding: '3px 8px', background: '#FFFFFF' }}>
@@ -140,12 +127,11 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
             style={{ fontSize: 12, padding: '3px 6px', border: '1px solid #D5D9DE', borderRadius: 8, background: '#FFFFFF' }}>
             <option value="OPEN">Largest open amount</option>
             <option value="NEWEST">Newest first</option>
-            <option value="SUPPLIER">Supplier debt</option>
           </select>
         </div>
       </div>
       <div className="flex" style={{ gap: 12, fontSize: 11, color: C.grey, marginBottom: 6, flexWrap: 'wrap' }}>
-        {legend(C.lataif, 'LATAIF paid supplier')}{legend(C.partner, 'Partner paid supplier')}{legend(C.supplier, 'Supplier open')}
+        {legend(C.paidIn, 'Partner paid LATAIF')}{legend(C.direct, 'Partner paid supplier directly')}{legend(C.shareOpen, 'Partner share still open')}{legend(C.credit, 'Overpaid (partner credit)')}
         {legend(C.green, 'LATAIF owes')}{legend(C.red, 'Partner owes')}{legend('#B4B2A9', 'Balanced')}
       </div>
     </div>
@@ -191,14 +177,15 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
           <RefLink to={`/purchases/${it.purchaseId}`} text={it.purchaseNumber} attr={{ 'data-partner-item-pur-link': it.purchaseId }} />{it.sku ? ` · ${it.sku}` : ''} · {it.sharePct} %{it.quantity > 1 ? ` · ${it.quantity} pcs` : ''}{it.supplierName ? ` · Supplier: ${it.supplierName}` : ''}
         </div>
         <div style={{ display: 'flex', height: 14, borderRadius: 4, overflow: 'hidden', background: '#EEEEEE' }} data-partner-item-bar>
-          {seg(f.lataifPaid, C.lataif, 'LATAIF paid supplier')}{seg(f.partnerDirect, C.partner, `${partnerName} paid supplier directly`)}{seg(f.supplierOpen, C.supplier, 'Supplier still open')}
+          {seg(Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, `${partnerName} paid LATAIF`)}{seg(Math.min(f.partnerDirect, f.share), C.direct, `${partnerName} paid supplier directly`)}{seg(f.shareOpen, C.shareOpen, 'Partner share still open')}{seg(f.overpaid, C.credit, 'Overpaid — partner credit')}
         </div>
         <div className="flex" style={{ gap: 12, fontSize: 12.5, marginTop: 5, flexWrap: 'wrap', color: '#374151' }}>
-          {num('Purchase', f.gross, undefined, { 'data-partner-item-cost': (it.costShare + it.extraCostShare).toFixed(3) })}
-          {num('LATAIF paid', f.lataifPaid, '#185FA5')}
-          {f.partnerDirect > EPS && num('Partner paid supplier', f.partnerDirect, '#534AB7')}
-          {f.supplierOpen > EPS && num('Supplier open', f.supplierOpen, C.amber)}
-          {f.partnerPaidIn > EPS && num('Partner paid in to LATAIF', f.partnerPaidIn, '#534AB7')}
+          {num('Purchase', f.gross)}
+          {num(`Partner share ${it.sharePct} %`, f.share, undefined, { 'data-partner-item-cost': f.share.toFixed(3) })}
+          {f.partnerPaidIn > EPS && num('Paid to LATAIF', f.partnerPaidIn, C.paidIn)}
+          {f.partnerDirect > EPS && num('Paid supplier directly', f.partnerDirect, C.paidIn)}
+          {f.shareOpen > EPS && num('Share still open', f.shareOpen, C.red)}
+          {f.overpaid > EPS && num('Overpaid (credit)', f.overpaid, C.green)}
           {it.extraCosts > EPS && num('Additional costs', it.extraCosts)}
         </div>
         {f.hasSale && (
