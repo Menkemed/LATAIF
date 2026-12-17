@@ -136,7 +136,7 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
         </div>
       </div>
       <div className="flex" style={{ gap: 12, fontSize: 11, color: C.grey, marginBottom: 6, flexWrap: 'wrap' }}>
-        {legend(C.paidIn, 'Partner paid LATAIF')}{legend(C.direct, 'Partner paid supplier directly')}{legend(C.shareOpen, 'Partner share still open')}{legend(C.credit, 'Overpaid (partner credit)')}{legend('#D3D1C7', 'Credit paid back')}
+        {legend(C.paidIn, 'To LATAIF')}{legend(C.direct, 'To supplier (direct)')}{legend(C.shareOpen, 'Remaining')}{legend(C.credit, 'Credit (overpaid)')}
         {legend(C.green, 'LATAIF owes')}{legend(C.red, 'Partner owes')}{legend('#B4B2A9', 'Balanced')}
       </div>
     </div>
@@ -158,9 +158,15 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
     : it.moneyAction === 'PAYS_IN' ? ['Partner pays in', 'PAYS_IN']
       : it.moneyAction === 'REPAYS' ? ['Partner repays', 'REPAYS']
         : it.moneyAction === 'PAY_OUT' ? ['Pay out to partner', 'PAY_OUT'] : null;
-  const seg = (v: number, c: string, title: string) => v > EPS
-    ? <div title={title} style={{ flex: v, background: c, color: '#FFFFFF', fontSize: 10, lineHeight: '14px', textAlign: 'center', whiteSpace: 'nowrap', overflow: 'hidden' }}>{v.toLocaleString('en-US', { maximumFractionDigits: 3 })}</div>
-    : null;
+  // Balken = Partneranteil; darunter je Teil eine kurze Bezeichnung. Schmale Teile (< 18 %) tragen den Betrag in der Bezeichnung.
+  const segs = ([
+    [Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, 'To LATAIF', `${partnerName} paid LATAIF`, '#3C3489'],
+    [Math.min(f.partnerDirect, f.share), C.direct, 'To supplier', `${partnerName} paid supplier directly`, '#534AB7'],
+    [f.shareOpen, C.shareOpen, 'Remaining', 'Partner share still open', C.red],
+    [f.overpaid, C.credit, 'Credit', 'Overpaid — partner credit', C.green],
+  ] as [number, string, string, string, string][]).filter(([v]) => v > EPS);
+  const segTotal = segs.reduce((a, [v]) => a + v, 0) || 1;
+  const fmtV = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: 3 });
   const [w, c] = it.open > EPS ? [`LATAIF owes ${partnerName}`, C.green] : it.open < -EPS ? [`${partnerName} owes LATAIF`, C.red] : ['Balanced', C.grey];
   const thumb: CSSProperties = { width: 52, height: 52, borderRadius: 8, background: '#F2F4F6', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 };
   return (
@@ -181,18 +187,22 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
         <div style={{ fontSize: 12, color: C.grey, margin: '2px 0 6px' }}>
           <RefLink to={`/purchases/${it.purchaseId}`} text={it.purchaseNumber} attr={{ 'data-partner-item-pur-link': it.purchaseId }} />{it.sku ? ` · ${it.sku}` : ''} · {it.sharePct} %{it.quantity > 1 ? ` · ${it.quantity} pcs` : ''}{it.supplierName ? ` · Supplier: ${it.supplierName}` : ''}
         </div>
-        <div style={{ display: 'flex', height: 14, borderRadius: 4, overflow: 'hidden', background: '#EEEEEE' }} data-partner-item-bar>
-          {seg(Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, `${partnerName} paid LATAIF`)}{seg(Math.min(f.partnerDirect, f.share), C.direct, `${partnerName} paid supplier directly`)}{seg(f.shareOpen, C.shareOpen, 'Partner share still open')}{seg(f.overpaid, C.credit, 'Overpaid — partner credit')}{seg(f.creditPaidBack, '#D3D1C7', 'Credit paid back')}
-        </div>
-        <div className="flex" style={{ gap: 12, fontSize: 12.5, marginTop: 5, flexWrap: 'wrap', color: '#374151' }}>
+        <div className="flex" style={{ gap: 12, fontSize: 12.5, margin: '0 0 5px', flexWrap: 'wrap', color: '#374151' }}>
           {num('Purchase', f.gross)}
           {num(`Partner share ${it.sharePct} %`, f.share, undefined, { 'data-partner-item-cost': f.share.toFixed(3) })}
-          {f.partnerPaidIn > EPS && num('Paid to LATAIF', f.partnerPaidIn, C.paidIn)}
-          {f.partnerDirect > EPS && num('Paid supplier directly', f.partnerDirect, C.paidIn)}
-          {f.shareOpen > EPS && num('Share still open', f.shareOpen, C.red)}
-          {f.overpaid > EPS && num('Overpaid (credit)', f.overpaid, C.green)}
-          {f.creditPaidBack > EPS && num('Credit paid back', f.creditPaidBack, C.grey)}
           {it.extraCosts > EPS && num('Additional costs', it.extraCosts)}
+        </div>
+        <div style={{ display: 'flex', height: 16, borderRadius: 4, overflow: 'hidden', background: '#EEEEEE' }} data-partner-item-bar>
+          {segs.map(([v, col, , title]) => (
+            <div key={title} title={title} style={{ flex: v, background: col, color: '#FFFFFF', fontSize: 10.5, fontWeight: 600, lineHeight: '16px', textAlign: 'center', whiteSpace: 'nowrap', overflow: 'hidden' }}>{v / segTotal >= 0.18 ? fmtV(v) : ''}</div>
+          ))}
+        </div>
+        <div style={{ display: 'flex', fontSize: 11.5, marginTop: 3 }} data-partner-item-bar-labels>
+          {segs.map(([v, col, label, title, fg]) => (
+            <div key={title} style={{ flex: v, minWidth: 0, color: fg, whiteSpace: 'nowrap' }} data-partner-bar-label={label}>
+              <span style={{ color: col }}>●</span> {label}{v / segTotal < 0.18 ? ` ${fmtV(v)}` : ''}
+            </div>
+          ))}
         </div>
         {f.hasSale && (
           <div className="flex" style={{ gap: 12, fontSize: 12.5, marginTop: 4, flexWrap: 'wrap', color: '#374151' }} data-partner-item-sale-summary>
