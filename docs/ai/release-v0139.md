@@ -104,3 +104,20 @@ gezielte Node-Regression aller Konsumenten 172/172 Suiten rc=0; TS-Gate grün. P
 Item Details, Purchase Details (Einlage + Storno), New Purchase mit Zahlung 600 → Guthaben 100 geprüft.
 **Offen vor Release:** Owner-Abnahme der Preview; E2E am gemeinsamen Build (Primary + PC2) für New Purchase mit Partnerzahlung
 und Item/Purchase Details; danach Release-Prüfung v0.8.139 auf neuem Kopf aktualisieren.
+
+### E2E-Regression Partner-Integration (17.12., Owner-Abnahme der Preview erteilt)
+Gemeinsamer E2E-Build auf 3ff570c7: Client 3e6e483975c09f37, Primary 513dbf3d399342a3 (kein Rust-Code geändert).
+| Suite | Ergebnis |
+|---|---|
+| `partner-integration` (neu) | 26/0 PROVED — PC2 Collection Kennzeichnung/Filter; Item Details (Kostenanteile, Links, Saldo); Zahlung aus Item Details erfassen 200, bearbeiten → 250 (alte storniert), Storno aus Purchase Details; gleicher Saldo PC2 Purchase Details = Primary Partnerseite; gemischter Einkauf über PC2 (eigene Zeile + Bashir 50 % Überzahlung 600 → Guthaben +100 + Zeile mit zwei Partnern, Chalid direkt an Lieferant 400, Bashir bank 600) genau einmal, Wiederholung derselben Kennung ohne zweite Wirkung; Abweisungen (über Zeilenwert, Direktzahlung > Lieferantenrest) ohne Einkauf/Bewegung; Storno der Direktzahlung → Lieferant wieder voll offen; Sales-Auswahl Badge; Hauptbuch ausgeglichen, PARTNER_ITEM_BALANCE = Bewegungen; PC2 ohne DB |
+| `partner-items-pc2` | 29/0 |
+| `partner-settle-confirm` | 37/0 |
+| `mobile-purchase` | PASS (purchases.create vom Telefon unverändert) |
+
+Berechtigung (SALES ohne Zahlungsrecht → PERMISSION_DENIED beim Einkauf mit Partnerzahlung) über denselben Befehlsweg in
+`partner-purchase-create-payment` (Node) und `partner-permissions` nachgewiesen. **Übernommen ohne Wiederholung:** alle übrigen
+v0.8.139-Nachweise (Repair/Mobile/Steinliste/Schema, Rust 28/0 + 130/0, Retouren/PAID/VAT/NBR, Einkaufsliste, Kompatibilität) —
+seit 764b4953 keine Datei dieser Bereiche geändert (Diff: nur Partner-UI, Collection/Item/Purchase/Invoice-Seiten, purchases.create
+Partnerzahlung, Zahlungsrecht-Erkennung). Status: **TARGETED_REGRESSION_GREEN auf 3ff570c7 (+ E2E-Datei)**, nicht gebumpt/gepusht.
+Bestätigt: (1) E2E Primary/PC2 jetzt erbracht; (2) Release-Prüfung auf neuem Kopf hiermit nachgezogen; (3) Einkaufs-Artikelauswahl
+bewusst ohne Partner-Badge (nur Sales verlangt).
