@@ -71,3 +71,25 @@ gezielte Regression aller berührten Pfade (Partner, Einkauf, Verrechnung, Zusat
 - PC2 läuft noch alte Version; Partner-Neuerungen am PC2 erst nach dessen Update (Primary-Befehle abwärtskompatibel).
 - `image-store-migration` „A Mobile" (einmal verzögert, v0.8.137) weiter dokumentiert; Handy-Eingang nicht berührt.
 - `CLEAN_TEST_BASELINE_READY` nicht gesetzt; gültig ist `TARGETED_REGRESSION_GREEN`.
+
+## Klärungen vor dem Build (Owner 17.12.)
+
+- Node-Zählung: 190 Treffer der Modulsuche, davon 2 Hilfsdateien in `test/v0125` (keine Suiten) → **188 Suiten**, alle grün.
+- Migrationsprobe: beide Abweichungen betreffen nur `media_ingest_jobs`, genau 1 Zeile entfernt
+  (`job-photo-repair-gallery-…`, Zustand `ready`, abgeschlossen 16.11.2026 > 30 Tage → C1). Medientabellen gleich
+  (Links 853, Objekte 846, Varianten 846, Blobs 1686, Generationen 2555).
+- PC2-Abwärtskompatibilität (Werkzeug `v0138/pc2-compat.cjs`): alle 6 Partner-Operationen von v0.8.101 und v0.8.137 im neuen
+  Stand gleich benannt, alte Felder jeweils Teilmenge der neuen; ohne neue Felder nimmt der Primary den bisherigen Weg
+  (`takeOverInHouse`, `recordItemMovementInHouse`). Gespiegelte Partnerzeilen: `TAKEOVER` im Schema seit v0.8.61, `method` frei.
+
+## Release-Build (Staging `E:\software\lataif\release-staging\v0.8.138`)
+
+- Build-Commit `8a14c8be` „v0.8.138: Version + Release Notes" (package.json/-lock, tauri.conf.json, Cargo.toml/.lock,
+  `RELEASE_NOTES_v0.8.138.md`).
+- Setup `LATAIF_0.8.138_x64-setup.exe` 18 273 884 Byte, SHA-256 `bef37f777b7c7bac83850fb06070f3cafa99981deb302c7eb43c65d493066cf1`;
+  `.sig` `4f9306dc…`; `latest.json` `57c57c0d…` (ohne BOM, Signatur = .sig, URL → v0.8.138); `SHA256SUMS.txt`, `BUILD-INFO.txt`.
+- Updater-Signatur gültig (Schlüssel 6C3EE2144C0C6F91), Gegenprobe abgelehnt; Setup- und Programmversion 0.8.138.
+- `lataif.exe` SHA-256 `172ece3c…`; keine E2E-Werkzeuge; Frontend 310/310 eingebettet, dist direkt davor gebaut.
+- Programm nicht gestartet. Nicht veröffentlicht, kein Push, kein Tag, nicht installiert.
+
+**V0138_RELEASE_READY** (17.12.2026) — wartet auf Owner-Freigabe für Push/Veröffentlichung/Installation.
