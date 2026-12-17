@@ -38,7 +38,7 @@ import { saveSupplierCreate } from '@/core/masterdata/masterdata-save';
 import { UseCustomerAsSupplier } from '@/components/suppliers/UseCustomerAsSupplier';
 // PARTNER-ITEMS — gemeinsamer Einkauf (optional, nur mit aktiven Partnern sichtbar).
 import { usePartnerStore } from '@/stores/partnerStore';
-import { PurchasePartnerSection } from '@/components/purchases/PurchasePartnerSection';
+import { PurchasePartnerSection, partnerPaymentsOf, type PartnerPaymentDraft } from '@/components/purchases/PurchasePartnerSection';
 import { capitalizedLineCost } from '@/core/lots/lot-cost';
 import type { PartnerShareInput } from '@/core/partners/item-participation';
 import { productDisplayName, productDisplayLines } from '@/core/products/display-name';
@@ -73,6 +73,8 @@ interface DraftLine {
   sourceOrderLineId?: string;
   // PARTNER-ITEMS — gemeinsam gekauft: Partner und Anteile (LATAIF haelt den Rest). Leer = allein.
   partnerShares?: PartnerShareInput[];
+  // PARTNER-INTEGRATION — optionale Zahlung je Partner (Entwurf: Beträge als Text).
+  partnerPayments?: PartnerPaymentDraft[];
   // PURCHASE ADD VARIANT — „Variant of existing": ein NEUER Artikel (mode 'new') als Variante eines bestehenden.
   // photo: 'auto' = Bild des Originals übernehmen, solange Karat & Color gleich ist; 'yes'/'no' = ausdrücklich gewählt.
   variant?: VariantDraft;
@@ -415,6 +417,7 @@ export function PurchaseCreate() {
         sku: l.sku, categoryId: l.categoryId, quantity: l.quantity, unitPrice: l.unitPrice,
         sourceOrderLineId: l.sourceOrderLineId,
         partnerShares: l.partnerShares && l.partnerShares.length > 0 ? l.partnerShares : undefined,
+        ...(partnerPaymentsOf(l).length > 0 ? { partnerPayments: partnerPaymentsOf(l) } : {}),
         ...(variantIntents[idx] ? { variant: variantIntents[idx] } : {}),
       })),
       paymentAmount: 0, paymentMethod: 'bank', notes, staffId,
@@ -747,9 +750,12 @@ export function PurchaseCreate() {
             const lineTotal = (l.quantity || 0) * (l.unitPrice || 0);
             // v0.8.101 S1 — dieselbe Zerlegung wie createPurchase: Vorsteuer = Brutto × Satz / (100 + Satz).
             const vat = inputVatRate > 0 ? lineTotal * inputVatRate / (100 + inputVatRate) : 0;
-            return { label: productDisplayName(l), lineTotal, costBasis: capitalizedLineCost(lineTotal, vat), partnerShares: l.partnerShares };
+            return { label: productDisplayName(l), lineTotal, costBasis: capitalizedLineCost(lineTotal, vat), partnerShares: l.partnerShares, partnerPayments: l.partnerPayments };
           })}
-          onApply={(idx, shares) => setLines((prev) => prev.map((l, i) => (idx.includes(i) ? { ...l, partnerShares: shares } : l)))}
+          onApply={(idx, shares) => setLines((prev) => prev.map((l, i) => (idx.includes(i)
+            ? { ...l, partnerShares: shares, partnerPayments: (l.partnerPayments ?? []).filter((p) => (shares ?? []).some((s) => s.partnerId === p.partnerId)) } : l)))}
+          purchaseDate={purchaseDate}
+          onPayments={(i, pays) => setLines((prev) => prev.map((l, k) => (k === i ? { ...l, partnerPayments: pays } : l)))}
         />
 
         {/* 3. PRICING — inkl. Vorsteuer-Scheme (Plan §Purchase §Tax) */}

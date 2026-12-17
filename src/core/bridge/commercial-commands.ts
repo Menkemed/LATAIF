@@ -64,6 +64,7 @@ import { updateOrderDatesInHouse } from '@/core/orders/order-dates';
 import { CARD_BRANDS, CardFeeNotConfigured } from '@/core/finance/card-fees';
 import {
   PURCHASE_PAYMENT_METHODS, PURCHASE_TAX_SCHEMES, PurchaseActionRejected, purchaseCreateIssue, type PurchaseCreateInput,
+  PARTNER_PAYMENT_TARGETS, PARTNER_PAYMENT_METHODS, type PurchasePartnerPaymentInput,
 } from '@/core/purchases/purchase-create';
 import { createPurchaseDetailedInHouse } from '@/core/purchases/purchase-house';
 import { parseCustomerCreate, ingestStagedIdentity } from './customer-commands';
@@ -327,6 +328,23 @@ function parsePartnerShares(v: unknown, i: number): Array<{ partnerId: string; s
   });
 }
 
+/** PARTNER-INTEGRATION — je Zeile die Partnerzahlungen beim Anlegen (nur die Form; die Regel prüft purchaseCreateIssue). */
+function parsePartnerPayments(v: unknown, i: number): PurchasePartnerPaymentInput[] {
+  if (!Array.isArray(v)) throw new CommercialPayloadError(`line ${i + 1}: partnerPayments must be a list`);
+  if (v.length > 20) throw new CommercialPayloadError(`line ${i + 1}: too many partner payments`);
+  return v.map((p, k) => {
+    if (!isPlain(p)) throw new CommercialPayloadError(`line ${i + 1}: partner payment ${k + 1} must be an object`);
+    onlyKnownFields(p, ['partnerId', 'to', 'method', 'amount', 'date']);
+    return {
+      partnerId: reqString(p.partnerId, `line ${i + 1}: partner payment partnerId`),
+      to: oneOf(p.to, PARTNER_PAYMENT_TARGETS, 'LATAIF', `line ${i + 1}: partner payment target`),
+      ...(p.method !== undefined && p.method !== null ? { method: oneOf(p.method, PARTNER_PAYMENT_METHODS, 'bank', `line ${i + 1}: partner payment method`) } : {}),
+      amount: money(p.amount, `line ${i + 1}: partner payment amount`, { min: 0.001 }),
+      date: reqString(p.date, `line ${i + 1}: partner payment date`),
+    };
+  });
+}
+
 export interface PurchaseCreateRequest extends PurchaseCreateInput {
   /** Je Zeile der Entwurf mit den Kennungen seiner Fotos. */
   specs: Array<{ spec: Partial<Product>; stagingIds?: string[] } | undefined>;
@@ -358,7 +376,7 @@ export function parsePurchaseCreate(raw: unknown): PurchaseCreateRequest {
   const lines = raw.lines.map((l, i) => {
     if (!isPlain(l)) throw new CommercialPayloadError(`line ${i + 1} must be an object`);
     // PURCHASE ADD VARIANT — `variant` additiv; ein PC2 bis v0.8.110 schickt das Feld nie.
-    onlyKnownFields(l, ['mode', 'productId', 'newProduct', 'brand', 'name', 'sku', 'categoryId', 'quantity', 'unitPrice', 'sourceOrderLineId', 'partnerShares', 'bulk', 'variant']);
+    onlyKnownFields(l, ['mode', 'productId', 'newProduct', 'brand', 'name', 'sku', 'categoryId', 'quantity', 'unitPrice', 'sourceOrderLineId', 'partnerShares', 'partnerPayments', 'bulk', 'variant']);
     const variant = l.variant !== undefined && l.variant !== null
       ? parseVariantShape(l.variant, (m) => new CommercialPayloadError(`line ${i + 1}: ${m}`)) : undefined;
     const productId = optString(l.productId, `line ${i + 1}: productId`);
@@ -386,6 +404,7 @@ export function parsePurchaseCreate(raw: unknown): PurchaseCreateRequest {
       unitPrice: money(l.unitPrice, `line ${i + 1}: unitPrice`),
       sourceOrderLineId: optString(l.sourceOrderLineId, `line ${i + 1}: sourceOrderLineId`),
       partnerShares: parsePartnerShares(l.partnerShares, i),
+      ...(l.partnerPayments !== undefined && l.partnerPayments !== null ? { partnerPayments: parsePartnerPayments(l.partnerPayments, i) } : {}),
       ...(variant ? { variant } : {}),
     };
   });

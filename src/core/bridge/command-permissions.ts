@@ -81,7 +81,10 @@ export function paymentOpForPayload(op: string, body: unknown): string | null {
     case 'purchases.create': {
       const init = b.initialPayment && typeof b.initialPayment === 'object' ? (b.initialPayment as Record<string, unknown>).amount : undefined;
       const viele = Array.isArray(b.payments) && b.payments.some((p) => p && typeof p === 'object' && pos((p as Record<string, unknown>).amount));
-      return pos(b.paymentAmount) || pos(init) || viele ? 'purchases.record_payment' : null;
+      // PARTNER-INTEGRATION — eine Partnerzahlung beim Anlegen ist Geld wie „Partner pays in“ (dasselbe Recht payments.*).
+      const partner = Array.isArray(b.lines) && b.lines.some((l) => l && typeof l === 'object' && Array.isArray((l as Record<string, unknown>).partnerPayments)
+        && ((l as Record<string, unknown>).partnerPayments as unknown[]).some((p) => p && typeof p === 'object' && pos((p as Record<string, unknown>).amount)));
+      return pos(b.paymentAmount) || pos(init) || viele || partner ? 'purchases.record_payment' : null;
     }
     case 'expenses.create':
       return b.timing === 'now' || b.timing === 'partial' ? 'expenses.record_payment' : null;

@@ -1,7 +1,7 @@
 // PARTNER-ITEMS — „Add partner" im Einkauf: optional, standardmäßig geschlossen, und nur sichtbar,
 // wenn es aktive Partner gibt. Eine Beteiligung (Partner + Anteile) lässt sich auf ausgewählte Zeilen
 // anwenden; jede Zeile trägt danach ihre eigene. LATAIF hält immer den Rest bis 100 %.
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Plus, Trash2, Users, X } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -9,6 +9,7 @@ import type { Partner } from '@/core/models/types';
 import {
   PartnerItemRejected, planLineParticipation, suggestedPartnerPcts, type PartnerShareInput,
 } from '@/core/partners/item-participation';
+import type { PurchasePartnerPaymentInput } from '@/core/purchases/purchase-create';
 
 export interface PartnerSectionLine {
   label: string;
@@ -16,12 +17,34 @@ export interface PartnerSectionLine {
   /** v0.8.101 S1 — wirtschaftliche Kostenbasis (Brutto − abziehbare Vorsteuer); ohne Vorsteuer = lineTotal. */
   costBasis?: number;
   partnerShares?: PartnerShareInput[];
+  partnerPayments?: PartnerPaymentDraft[];
+}
+
+/** PARTNER-INTEGRATION (17.12.2026) — Entwurf einer Partnerzahlung beim Anlegen (je Partner und Zeile höchstens eine). */
+export interface PartnerPaymentDraft {
+  partnerId: string;
+  to: 'NONE' | 'LATAIF' | 'SUPPLIER';
+  method: 'cash' | 'bank' | 'benefit';
+  amount: string;
+  date: string;
+}
+
+/** Was gesendet wird: nur gewählte Zahlungen der Partner dieser Zeile; ein leerer Betrag bleibt drin und wird abgewiesen. */
+export function partnerPaymentsOf(l: { partnerShares?: PartnerShareInput[]; partnerPayments?: PartnerPaymentDraft[] }): PurchasePartnerPaymentInput[] {
+  const ids = new Set((l.partnerShares ?? []).map((s) => s.partnerId));
+  return (l.partnerPayments ?? []).filter((p) => p.to !== 'NONE' && ids.has(p.partnerId)).map((p) => ({
+    partnerId: p.partnerId, to: p.to as 'LATAIF' | 'SUPPLIER', amount: p.amount.trim() === '' ? NaN : Number(p.amount), date: p.date,
+    ...(p.to === 'LATAIF' ? { method: p.method } : {}),
+  }));
 }
 
 interface Props {
   partners: Partner[];
   lines: PartnerSectionLine[];
   onApply: (lineIndexes: number[], shares: PartnerShareInput[] | undefined) => void;
+  /** PARTNER-INTEGRATION — optionale Zahlung je Partner und Zeile; ohne diese Props wie bisher. */
+  purchaseDate?: string;
+  onPayments?: (lineIndex: number, payments: PartnerPaymentDraft[]) => void;
 }
 
 const pct = (v: number): string => `${Number(v.toFixed(2))} %`;
@@ -32,7 +55,7 @@ const pctOfAmount = (amount: number, total: number): string =>
 
 type Row = { partnerId: string; sharePct: string; amount?: string };
 
-export function PurchasePartnerSection({ partners, lines, onApply }: Props) {
+export function PurchasePartnerSection({ partners, lines, onApply, purchaseDate, onPayments }: Props) {
   const active = useMemo(() => partners.filter((p) => p.active), [partners]);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
@@ -186,7 +209,8 @@ export function PurchasePartnerSection({ partners, lines, onApply }: Props) {
               const basis = l.costBasis ?? l.lineTotal;
               try { plan = planLineParticipation(l.partnerShares, Math.round(basis * 1000)); } catch { plan = []; }
               return (
-                <div key={i} className="flex items-center justify-between" style={{ fontSize: 12, padding: '6px 0', borderTop: '1px solid #F0F1F3' }}>
+                <Fragment key={i}>
+                <div className="flex items-center justify-between" style={{ fontSize: 12, padding: '6px 0', borderTop: '1px solid #F0F1F3' }}>
                   <span data-purchase-partner-line-plan={i}>
                     <strong>Line {i + 1}</strong> · {l.label || 'Item'} —{' '}
                     {plan.map((p) => `${nameOf(p.partnerId)} ${pct(p.shareBp / 100)} (${(p.costShareF / 1000).toFixed(3)} BHD)`).join(' · ')}
@@ -199,6 +223,49 @@ export function PurchasePartnerSection({ partners, lines, onApply }: Props) {
                     remove
                   </button>
                 </div>
+                {onPayments && plan.filter((pp) => pp.partnerId).map((pp) => {
+                  const cur = (l.partnerPayments ?? []).find((x) => x.partnerId === pp.partnerId)
+                    ?? { partnerId: pp.partnerId as string, to: 'NONE' as const, method: 'bank' as const, amount: '', date: purchaseDate ?? '' };
+                  const put = (patch: Partial<PartnerPaymentDraft>) => onPayments(i, [
+                    ...(l.partnerPayments ?? []).filter((x) => x.partnerId !== pp.partnerId), { ...cur, ...patch },
+                  ]);
+                  const share = pp.costShareF / 1000;
+                  const paid = cur.to === 'NONE' ? 0 : (parseFloat(cur.amount) || 0);
+                  const rest = Math.round((share - paid) * 1000) / 1000;
+                  const sel: React.CSSProperties = { fontSize: 12, padding: '3px 6px', borderRadius: 6, border: '1px solid #D5D9DE', background: '#FFFFFF' };
+                  return (
+                    <div key={`pay-${pp.partnerId}`} className="flex items-center" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12, padding: '2px 0 8px 14px', color: '#4B5563' }}
+                      data-purchase-partner-payment={`${i}:${pp.partnerId}`}>
+                      <span style={{ minWidth: 120 }}>{nameOf(pp.partnerId)} paid:</span>
+                      <select value={cur.to} onChange={(e) => put({ to: e.target.value as PartnerPaymentDraft['to'], amount: cur.amount || (e.target.value !== 'NONE' ? share.toFixed(3) : '') })}
+                        style={sel} data-purchase-partner-pay-to={`${i}:${pp.partnerId}`} aria-label="Partner payment">
+                        <option value="NONE">Not paid yet</option>
+                        <option value="LATAIF">Paid to LATAIF</option>
+                        <option value="SUPPLIER">Paid directly to supplier</option>
+                      </select>
+                      {cur.to !== 'NONE' && (<>
+                        <input type="number" min="0" step="0.001" value={cur.amount} onChange={(e) => put({ amount: e.target.value })} placeholder="Amount"
+                          style={{ ...sel, width: 110 }} data-purchase-partner-pay-amount={`${i}:${pp.partnerId}`} aria-label="Partner payment amount" />
+                        <input type="date" value={cur.date || purchaseDate || ''} onChange={(e) => put({ date: e.target.value })}
+                          style={sel} data-purchase-partner-pay-date={`${i}:${pp.partnerId}`} aria-label="Partner payment date" />
+                        {cur.to === 'LATAIF' && (
+                          <select value={cur.method} onChange={(e) => put({ method: e.target.value as PartnerPaymentDraft['method'] })} style={sel}
+                            data-purchase-partner-pay-method={`${i}:${pp.partnerId}`} aria-label="Partner payment method">
+                            <option value="cash">Cash</option>
+                            <option value="bank">Bank</option>
+                            <option value="benefit">Benefit</option>
+                          </select>
+                        )}
+                        {cur.to === 'SUPPLIER' && <span style={{ color: '#9CA3AF' }}>no cash from LATAIF</span>}
+                      </>)}
+                      <span style={{ marginLeft: 'auto', color: rest > 0.0005 ? '#A32D2D' : rest < -0.0005 ? '#3B6D11' : '#6B7280' }}
+                        data-purchase-partner-pay-open={`${i}:${pp.partnerId}`} data-open={rest.toFixed(3)}>
+                        {rest > 0.0005 ? `Partner share open ${rest.toFixed(3)} BHD` : rest < -0.0005 ? `Partner credit ${(-rest).toFixed(3)} BHD` : 'Partner share paid'}
+                      </span>
+                    </div>
+                  );
+                })}
+                </Fragment>
               );
             })}
           </div>

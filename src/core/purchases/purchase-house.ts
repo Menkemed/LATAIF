@@ -25,6 +25,8 @@ import { useCustomerStore } from '@/stores/customerStore';
 import { useAuthStore } from '@/stores/authStore';
 import { paymentOpForPayload, requiredPermissionLabel, roleMayRunOp } from '@/core/bridge/command-permissions';
 import { MasterdataInputError } from '@/core/masterdata/masterdata-rules';
+import { lineStateOf, recordItemMovementInHouse } from '@/core/partners/item-participation-house';
+import { PartnerItemRejected } from '@/core/partners/item-participation';
 import { prepareNewItemSpec } from '@/core/media/new-item-photos';
 import { adoptInboxPhotosToProduct } from './inbox-media';
 import { housePurchasePort, withAllocatedSkus, PURCHASE_LINE_OPS } from './purchase-lines';
@@ -170,6 +172,32 @@ export function createPurchaseDetailedInHouse(input: PurchaseCreateInput, branch
       alsEinkaufsNein(() => recordPurchasePaymentInHouse(purchase0.id, p.amount, p.method, ctx,
         { reference: p.reference || undefined, paidAt: p.paidDate || input.purchaseDate }));
     }
+    store.loadPurchases();
+  }
+  // PARTNER-INTEGRATION (17.12.2026) — Partnerzahlungen beim Anlegen: je Zeile über DIESELBE Partnerbewegung wie
+  // „Partner pays in" / „Paid supplier directly" (Prüfungen, Buchung, Einkaufsrest), in DIESER Transaktion. Ein Nein nimmt
+  // den ganzen Einkauf zurück — keine halbe Buchung, kein Doppel bei Wiederholung (der Fernbefehl ist idempotent).
+  if (input.lines.some((l) => l.partnerPayments && l.partnerPayments.length > 0)) {
+    const zeilen = [...(store.getPurchase(purchase0.id)?.lines ?? purchase0.lines ?? [])].sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0));
+    const pctx = { branchId, userId, now: new Date().toISOString() };
+    input.lines.forEach((l, i) => {
+      for (const p of l.partnerPayments ?? []) {
+        const lineId = zeilen[i]?.id;
+        if (!lineId) throw new PurchaseActionRejected('PURCHASE_PARTNER_LINE_MISSING', `Line ${i + 1}: the line was not created — nothing was saved`);
+        try {
+          const st = lineStateOf(lineId, p.partnerId, branchId);
+          const ownF = Math.max(0, st.vatAllowanceF - st.openF);
+          recordItemMovementInHouse({
+            purchaseLineId: lineId, partnerId: p.partnerId, kind: 'CONTRIBUTION', amount: p.amount, date: p.date,
+            method: p.to === 'SUPPLIER' ? 'supplier' : p.method!,
+            ...(p.to === 'LATAIF' && Math.round(p.amount * 1000) > ownF ? { beyondShare: true } : {}),
+          }, pctx);
+        } catch (e) {
+          if (e instanceof PartnerItemRejected) throw new PurchaseActionRejected(e.code, `Line ${i + 1}: partner payment — ${e.message} (nothing was saved)`);
+          throw e;
+        }
+      }
+    });
     store.loadPurchases();
   }
   const purchase = store.getPurchase(purchase0.id) ?? purchase0;

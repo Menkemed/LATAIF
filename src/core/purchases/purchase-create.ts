@@ -50,12 +50,33 @@ export interface PurchaseDraftLine {
   /** PARTNER-ITEMS — gemeinsam gekauft: Partner und Anteile; LATAIF hält den Rest. Leer = allein. */
   partnerShares?: PartnerShareInput[];
   /**
+   * PARTNER-INTEGRATION (17.12.2026) — optional: was ein beteiligter Partner für DIESE Zeile schon bezahlt hat, gebucht in
+   * DERSELBEN Transaktion wie der Einkauf über die bestehende Partnerbewegung (`recordItemMovementInHouse`): an LATAIF
+   * (Einlage, Bar/Bank/Benefit) oder direkt an den Lieferanten (Begleichung ohne Geld von LATAIF). Scheitert sie, gibt es
+   * den Einkauf nicht. Höchstens eine Zahlung je Partner und Zeile; „Not paid yet" = keine.
+   */
+  partnerPayments?: PurchasePartnerPaymentInput[];
+  /**
    * PURCHASE ADD VARIANT (Owner 25.11.2026) — „Variant of existing": nur an einer Zeile mit NEUEM Artikel. Der Artikel
    * entsteht wie bei „New Item" (Los, Kosten, Vorsteuer, Verbindlichkeit, Buchung unverändert); danach tritt er in
    * DERSELBEN Transaktion dem Modell des Ausgangsartikels bei (oder bildet mit ihm ein neues) und verweist auf Wunsch
    * auf ein bestehendes Bild. Keine eigene Buchung.
    */
   variant?: VariantIntent;
+}
+
+/** PARTNER-INTEGRATION — Zahlung eines Partners für eine gemeinsam gekaufte Zeile (beim Anlegen). */
+export const PARTNER_PAYMENT_TARGETS = ['LATAIF', 'SUPPLIER'] as const;
+export const PARTNER_PAYMENT_METHODS = ['cash', 'bank', 'benefit'] as const;
+export interface PurchasePartnerPaymentInput {
+  partnerId: string;
+  /** LATAIF = an LATAIF gezahlt (Einlage); SUPPLIER = direkt an den Lieferanten dieses Einkaufs. */
+  to: typeof PARTNER_PAYMENT_TARGETS[number];
+  /** Nur bei LATAIF: wie das Geld bei LATAIF ankam. */
+  method?: typeof PARTNER_PAYMENT_METHODS[number];
+  amount: number;
+  /** JJJJ-MM-TT, nicht vor dem Einkauf, nicht in der Zukunft. */
+  date: string;
 }
 
 /** MOBILE-PURCHASE — eine von mehreren Zahlungen, die zusammen mit dem Einkauf erfasst werden. */
@@ -163,6 +184,34 @@ export function purchaseCreateIssue(input: PurchaseCreateInput): { code: string;
     catch (e) {
       if (e instanceof PartnerItemRejected) return { code: e.code, message: `Line ${i + 1}: ${e.message}` };
       throw e;
+    }
+  }
+  // PARTNER-INTEGRATION — Partnerzahlungen beim Anlegen: nur an der Zeile des beteiligten Partners, eindeutig je Partner.
+  // Höchstbeträge (Anteil, offener Einkaufsrest) prüft die bestehende Partnerbewegung in der Klammer.
+  for (let i = 0; i < input.lines.length; i++) {
+    const l = input.lines[i];
+    const pays = l.partnerPayments ?? [];
+    if (pays.length === 0) continue;
+    const beteiligt = new Set((l.partnerShares ?? []).map((s) => s.partnerId));
+    const gesehen = new Set<string>();
+    for (const p of pays) {
+      const wo = `Line ${i + 1}: partner payment`;
+      if (!p || typeof p.partnerId !== 'string' || !beteiligt.has(p.partnerId)) {
+        return { code: 'PARTNER_PAYMENT_NOT_PARTNER', message: `${wo} — only a partner of this line can pay for it` };
+      }
+      if (gesehen.has(p.partnerId)) return { code: 'PARTNER_PAYMENT_DUPLICATE', message: `${wo} — one payment per partner and line` };
+      gesehen.add(p.partnerId);
+      if (!(PARTNER_PAYMENT_TARGETS as readonly string[]).includes(p.to)) return { code: 'PARTNER_PAYMENT_TARGET_INVALID', message: `${wo} — paid to LATAIF or directly to the supplier` };
+      if (p.to === 'LATAIF' && !(PARTNER_PAYMENT_METHODS as readonly string[]).includes(String(p.method))) {
+        return { code: 'PARTNER_PAYMENT_METHOD_INVALID', message: `${wo} — choose cash, bank or Benefit` };
+      }
+      if (p.to === 'SUPPLIER' && p.method !== undefined) return { code: 'PARTNER_PAYMENT_METHOD_INVALID', message: `${wo} — a direct supplier payment has no LATAIF payment method` };
+      if (typeof p.amount !== 'number' || !Number.isFinite(p.amount) || F(p.amount) <= 0) {
+        return { code: 'PARTNER_PAYMENT_AMOUNT_INVALID', message: `${wo} — amount must be greater than zero` };
+      }
+      const issue = typeof p.date === 'string' && p.date !== '' ? businessDateIssue(p.date, `${wo} date`) : `${wo} date is not a valid date`;
+      if (issue) return { code: 'PARTNER_PAYMENT_DATE_INVALID', message: issue };
+      if (p.date < input.purchaseDate) return { code: 'PARTNER_PAYMENT_DATE_INVALID', message: `${wo} — the date cannot be before the purchase date (${input.purchaseDate})` };
     }
   }
   const total = purchaseTotal(input.lines);
@@ -329,6 +378,11 @@ export async function purchaseCreateBody(
     if (l.variant) line.variant = { ...l.variant };
     if (l.partnerShares && l.partnerShares.length > 0) {
       line.partnerShares = l.partnerShares.map((s) => ({ partnerId: s.partnerId, sharePct: s.sharePct }));
+    }
+    if (l.partnerPayments && l.partnerPayments.length > 0) {
+      line.partnerPayments = l.partnerPayments.map((p) => ({
+        partnerId: p.partnerId, to: p.to, amount: p.amount, date: p.date, ...(p.method ? { method: p.method } : {}),
+      }));
     }
     lines.push(line);
   }
