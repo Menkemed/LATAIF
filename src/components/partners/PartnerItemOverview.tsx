@@ -29,8 +29,13 @@ export function itemFacts(it: PartnerItemView) {
   const gross = it.purchaseGross || it.lineTotal;
   // Partneranteil = sein Kostenanteil + sein Anteil an Additional Costs (dieselben Werte wie die Abrechnung).
   const share = Math.round((it.costShare + it.extraCostShare) * 1000) / 1000;
-  const shareOpen = Math.max(0, Math.round((share - it.contributed) * 1000) / 1000);
-  const overpaid = Math.max(0, Math.round((it.contributed - share) * 1000) / 1000);
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  // Immer der AKTUELLE Stand (aus dem offenen Saldo): offener Anteil nur, solange der Partner wirklich schuldet;
+  // Guthaben nur, solange LATAIF es noch schuldet — Zurückgezahltes getrennt.
+  const shareOpen = it.open < -EPS ? Math.max(0, r3(Math.min(share - it.contributed, -it.open))) : 0;
+  const overpaidTotal = Math.max(0, r3(it.contributed - share));
+  const overpaid = it.open > EPS ? Math.max(0, r3(Math.min(overpaidTotal, it.open))) : 0;
+  const creditPaidBack = Math.max(0, r3(overpaidTotal - overpaid));
   const sales = it.sales;
   const salePrice = sales.reduce((a, s) => a + s.net, 0);
   const profit = sales.reduce((a, s) => a + s.profit, 0);
@@ -47,7 +52,7 @@ export function itemFacts(it: PartnerItemView) {
   else if (it.participating && it.ownership.qty > 0) { status = ['In stock', C.greyBg, C.grey]; stage = 'IN_STOCK'; }
   else if (sales.length > 0) { status = ['Sold', C.blueBg, C.blue]; stage = 'SOLD'; }
   else { status = ['Running', C.greyBg, C.grey]; stage = 'OTHER'; }
-  return { partnerDirect, partnerPaidIn, gross, share, shareOpen, overpaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
+  return { partnerDirect, partnerPaidIn, gross, share, shareOpen, overpaid, creditPaidBack, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
 }
 
 export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort: ItemSort, text: string): PartnerItemView[] {
@@ -125,13 +130,13 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
           </span>
           <select value={sort} onChange={(e) => setSort(e.target.value as ItemSort)} data-partner-sort
             style={{ fontSize: 12, padding: '3px 6px', border: '1px solid #D5D9DE', borderRadius: 8, background: '#FFFFFF' }}>
-            <option value="OPEN">Largest open amount</option>
             <option value="NEWEST">Newest first</option>
+            <option value="OPEN">Largest open amount</option>
           </select>
         </div>
       </div>
       <div className="flex" style={{ gap: 12, fontSize: 11, color: C.grey, marginBottom: 6, flexWrap: 'wrap' }}>
-        {legend(C.paidIn, 'Partner paid LATAIF')}{legend(C.direct, 'Partner paid supplier directly')}{legend(C.shareOpen, 'Partner share still open')}{legend(C.credit, 'Overpaid (partner credit)')}
+        {legend(C.paidIn, 'Partner paid LATAIF')}{legend(C.direct, 'Partner paid supplier directly')}{legend(C.shareOpen, 'Partner share still open')}{legend(C.credit, 'Overpaid (partner credit)')}{legend('#D3D1C7', 'Credit paid back')}
         {legend(C.green, 'LATAIF owes')}{legend(C.red, 'Partner owes')}{legend('#B4B2A9', 'Balanced')}
       </div>
     </div>
@@ -177,7 +182,7 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
           <RefLink to={`/purchases/${it.purchaseId}`} text={it.purchaseNumber} attr={{ 'data-partner-item-pur-link': it.purchaseId }} />{it.sku ? ` · ${it.sku}` : ''} · {it.sharePct} %{it.quantity > 1 ? ` · ${it.quantity} pcs` : ''}{it.supplierName ? ` · Supplier: ${it.supplierName}` : ''}
         </div>
         <div style={{ display: 'flex', height: 14, borderRadius: 4, overflow: 'hidden', background: '#EEEEEE' }} data-partner-item-bar>
-          {seg(Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, `${partnerName} paid LATAIF`)}{seg(Math.min(f.partnerDirect, f.share), C.direct, `${partnerName} paid supplier directly`)}{seg(f.shareOpen, C.shareOpen, 'Partner share still open')}{seg(f.overpaid, C.credit, 'Overpaid — partner credit')}
+          {seg(Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, `${partnerName} paid LATAIF`)}{seg(Math.min(f.partnerDirect, f.share), C.direct, `${partnerName} paid supplier directly`)}{seg(f.shareOpen, C.shareOpen, 'Partner share still open')}{seg(f.overpaid, C.credit, 'Overpaid — partner credit')}{seg(f.creditPaidBack, '#D3D1C7', 'Credit paid back')}
         </div>
         <div className="flex" style={{ gap: 12, fontSize: 12.5, marginTop: 5, flexWrap: 'wrap', color: '#374151' }}>
           {num('Purchase', f.gross)}
@@ -186,6 +191,7 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
           {f.partnerDirect > EPS && num('Paid supplier directly', f.partnerDirect, C.paidIn)}
           {f.shareOpen > EPS && num('Share still open', f.shareOpen, C.red)}
           {f.overpaid > EPS && num('Overpaid (credit)', f.overpaid, C.green)}
+          {f.creditPaidBack > EPS && num('Credit paid back', f.creditPaidBack, C.grey)}
           {it.extraCosts > EPS && num('Additional costs', it.extraCosts)}
         </div>
         {f.hasSale && (

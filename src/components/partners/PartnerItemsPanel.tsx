@@ -201,7 +201,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
         {overview.map((p) => (
           <Card key={p.partnerId}>
             {(() => {
-              const v = view[p.partnerId] ?? { filter: 'ALL' as ItemFilter, sort: 'OPEN' as ItemSort, text: '' };
+              const v = view[p.partnerId] ?? { filter: 'ALL' as ItemFilter, sort: 'NEWEST' as ItemSort, text: '' };
               const set = (patch: Partial<typeof v>) => setView((x) => ({ ...x, [p.partnerId]: { ...v, ...patch } }));
               const shown = filterAndSort(p.items, v.filter, v.sort, v.text);
               return (<>
