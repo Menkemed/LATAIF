@@ -2,6 +2,10 @@
 
 Stand 17.12.2026, Zweig `fix/kleine-korrekturen-0136`. Diese Punkte brauchen einen echten Build; im Code und in gezielten Tests sind sie bereits nachgewiesen.
 
+> **ERLEDIGT 17.12. (Release-Prüfung v0.8.139):** alle Punkte am gemeinsamen E2E-Build `d3ff3426` nachgewiesen —
+> E2E `repair-attrs-stones` (T1–T4, S1–S5), `cargo test` mobile_field_schema 28/0. Einzelheiten und offener Rest
+> (einmal am echten Telefon nach der Installation): `docs/ai/release-v0139.md`.
+
 ## Repair Desktop/Mobile (a1e5b8b4 + Nachtrag)
 
 Die Mobile-Seite ist in die App eingebaut (`mobile_page.rs`: `concat!` + `include_str!`). Die neuen Mobile-Felder sind erst nach dem Build auf dem Telefon.

@@ -455,6 +455,9 @@ try {
     await fotoLegen(phone, 4); await sleep(400);
     const ISSUE3 = 'Battery empty ' + STEMPEL;
     await setVal(phone, '#rpIssue', ISSUE3);
+    // NEW-REPAIR-UNIFIED (a1e5b8b4, 17.12.) — Watch ist vorgewählt; Watch verlangt Brand + Name/Model (wie am Desktop).
+    await setVal(phone, '#rpBrand', BRAND);
+    await setVal(phone, '#rpModel', 'Oyster');
     await klick(phone, '#rpSaveBtn');
     const offen = await warteBis(phone, `/No answer from the main computer/.test(document.getElementById('rpError').textContent)`, 120000);
     // Der Primary HAT gebucht — trotz verlorener Antwort.

@@ -1,0 +1,85 @@
+# Release-Vorbereitung v0.8.139 (17.12.2026) — noch nicht freigegeben
+
+Stand: Zweig `fix/kleine-korrekturen-0136` (desktop-b1), Code `d3ff3426` + Testpins/Doku (dieser Commit).
+Basis: v0.8.138 (`main` 57624488, Tag → 8a14c8be). Kein Versionssprung, kein signierter Build, nichts gepusht.
+
+## Inhalt (8 Commits seit 57624488, alle vom Owner akzeptiert)
+
+| Commit | Änderung | Art |
+|---|---|---|
+| 5b80ae85 | Consignment + Approval: Produkt-Hover über dem Namen | Anzeige |
+| 4c9045a9 | Retouren in Reports/Dashboard einheitlich nach SSOT (wirksam, totalAmount, Rechnungsmonat) | Anzeige/Kennzahl |
+| c1215a99 | Retouren-Feinschliff (durchgestrichen, Rest, Liste = Kennzahl, Zähler, Badges) | Anzeige |
+| 2f57c941 | Invoice Detail: Invoice Date neben der Nummer, Issued → Invoice Date, Due entfernt | Anzeige |
+| a1e5b8b4 | New Repair Desktop/Mobile vereinheitlicht (Watch vorgewählt, keine Item Description, Mobile-Felder aus REPAIR_FIELDS) | Mobile-Seite (Rust-eingebettet) |
+| 04e56cea | Nachweise Übertragungsweg (Mobile-Sperre später aufgehoben) | Test |
+| 87e11021 | Repair mit Steinliste (INVALID_ITEM_ATTRIBUTES behoben; nur `stones`, nur Gold-Diamond, `normalizeStoneAttributes`) | Regel + Bridge |
+| d3ff3426 | Purchases-Liste nach Einkaufsdatum, neueste zuerst; gleicher Tag Nummer/Kennung | Anzeige |
+
+Nicht berührt: VAT, NBR-Export, Hauptbuch, Zahlungen/PAID, Retouren-Buchung, Einkaufslogik. `sales-metrics.ts` nur ergänzt
+(keine Zeile entfernt); die geänderten Dashboard-/Report-Leser sind die akzeptierte SSOT-Umstellung aus 4c9045a9.
+
+## Schema und Produktionsdaten
+
+- Kein neues Schema, keine Startmigration. `mobile_field_schema.json` bekommt `repairFields` (eingebettet, kein `deny_unknown_fields`).
+- Kompatibilität auf Kopie der Sicherung `2026-12-17_nach-v0.8.138` (`lataif.db`, SHA-256 = Original `65ab04e3…`), nur gelesen
+  (Werkzeug Scratchpad `v0139/compat.mts`, Log `compat.log`):
+  - 162 Reparaturen: alle flach, 0 mit Steinen, **0 beim Bearbeiten abgewiesen** (neue Merkmalsregel), keine Altschlüssel; 66 mit
+    Item Description (bleibt gespeichert, im Bearbeiten weiter sichtbar).
+  - 72 Einkäufe: alle mit Einkaufsdatum; 41 stehen in der Liste künftig an anderer Stelle (gewollte Korrektur). Neueste: PUR-71 (13.12.).
+  - 0 Verkaufsretouren → Reports/Dashboard zeigen heute dieselben Zahlen; Summe der Monate = Gross (91 776).
+
+## Tests — `TARGETED_REGRESSION_GREEN` (Stand d3ff3426 + Testpins)
+
+- Node: jede Suite, die ein geändertes Modul liest/importiert: **125 Suiten + `preg5/mobile-repair-page` (66/0), ~10 956 Prüfungen, 0 Fehler**.
+- Kernsuiten Retouren/PAID/VAT/NBR zusätzlich, alle grün: `b3/sales-metrics-return`, `b4/nbr-export-quantity` 25/25,
+  `bridge/return-chain` 70/0, `correct-vat`, `invoice-edit/edit-with-returns` 41/0, `invoice-paid` 21/0, `margin-vat` 30/0,
+  `vat-period-lock` 75/0, `return-cancel-status` 151/0, `vat/margin-vat-consistency`, `r5f/returns-consignment-parity`, `reports/sales-metrics-vat-net`.
+- TS-Gate `tsconfig.app.json` grün.
+- Gemeinsamer E2E-Build (d3ff3426, Feature `e2e`): Client `f7cdd939…`, Primary `940e1dbb…`.
+  - Rust: `cargo test --lib mobile_field_schema` 28/0, `cargo test --lib mobile` 130/0.
+  - E2E: **`repair-attrs-stones` 24/0 (neu, `REPAIR_ATTRS_STONES_E2E_PROVED`)**, `pre-g5-mobile-repair` `PRE_G5_MOBILE_REPAIR_E2E_PROVED`,
+    `mobile-fields` 180/0, `r5c-repair-parity` 132/0.
+  - Testpins (veraltet durch akzeptierte Änderung a1e5b8b4, kein Produktfehler):
+    - `r5c-repair-parity`: New Repair hat kein Feld „Item Description“ mehr → der Test füllt es nicht mehr, prüft, dass es fehlt,
+      und erwartet `item_description = null` (Bearbeiten mit „Glas neu“ unverändert).
+    - `pre-g5-mobile-repair` M3: Watch ist vorgewählt und verlangt Brand + Name/Model → Brand/Model gesetzt. Ohne sie wies der
+      Primary korrekt ab (`REQUIRED_FIELDS_MISSING`), daher auch der Folgefehler M6 (gestagtes Foto blieb liegen).
+- Übernommen ohne neuen Lauf (Code nicht berührt): alle übrigen Suiten des Laufs v0.8.138 (`release-v0138.md`) und des Volllaufs 16.12.
+
+### Nachweise aus `release-pruefung-vormerkungen.md` — am gemeinsamen Build erbracht
+
+| Vormerkung | Nachweis |
+|---|---|
+| Übertragungsweg `repairFields` | T1: `/mobile` des gebauten Primary trägt `__MOBILE_FIELD_SCHEMA__.repairFields`; New Repair: Watch vorgewählt, Dial/Bezel/Material, Karat nur bei Gold, kein Steinfeld, keine Item Description |
+| Mobile → Desktop | T2: Telefon legt Watch-Reparatur mit Dial/Bezel/Material an; Primary zeigt sie im Detail |
+| Mobile Edit | T3: Dial am Telefon geändert; Bezel, Material, nicht gezeigtes Merkmal und Item Description (von PC2) bleiben |
+| Kategorie-Wechsel am Telefon | T4: Gold → Watch, nur Watch-Merkmale gespeichert |
+| `cargo test` mobile_field_schema | 28/0 |
+| Steinliste PC2 | S1/S2: PC2 legt an (2 Zeilen, Diamond Weight 0,5 aus den Zeilen) und ändert (1 Zeile, 1,2); PC2 und Primary zeigen sie |
+| Steinliste Telefon | S3: kein Steinfeld; Karat + Problem geändert, Steine unverändert |
+| Wechsel Gold → Watch | S4: mit Steinen abgewiesen, nichts geändert; ohne Steine nur Watch-Merkmale |
+| Ungültige Steinzeilen | S5: Menge negativ, Steine als Text, fremdes Objekt-Merkmal → abgewiesen, Fassung gleich |
+| Steinliste am Primary-Desktop | Desktop-Maske über `createRepairOnPrimary` im Preview (17.12.) + `repair-mobile-parity` §S1–S3; im Build über denselben Kern (S1–S5 laufen am Primary) |
+
+## Sicherung und Update (vorbereitet, nichts ausgeführt)
+
+Werkzeuge im Scratchpad `441212328130/scratchpad/v0139/`: `install-0139.ps1` (aus install-0138.ps1, nur Version/Pfade),
+`nach-install-0139.cjs` (aus nach-install-0138.cjs; P6-Stichtag unverändert, Reparaturen/Einkäufe/Retouren unverändert).
+
+1. Owner: Primary und PC2 schließen; PC2 bleibt aus (Ausgangskorb vor dessen Update prüfen). PC2-Produktion wird hier nicht verändert.
+2. Vollsicherung `2026-12-xx_vor-v0.8.139` auf E: (`E:\LATAIF\Manual-Backups`) und F: (`F:\LATAIF-Backups`), Manifeste gleich, `integrity_check` auf Kopie.
+3. Nach Freigabe: Versionssprung 0.8.139 + Release Notes, signierter Release-Build in `release-staging\v0.8.139`, Prüfung (Signatur,
+   latest.json ohne BOM, Frontend eingebettet, keine E2E-Werkzeuge), Veröffentlichung.
+4. Installation `install-0139.ps1 -Sicherung … -SetupSha …` (erst `-Probe`). App nicht starten — Erststart durch den Owner.
+5. Nachprüfung lesend auf Kopie (`nach-install-0139.cjs`), Sicherung `nach-v0.8.139` E:+F:.
+6. PC2 danach auf 0.8.139 (Mobile-Felder und Steinliste über PC2 brauchen den aktualisierten Primary; PC2-Befehle abwärtskompatibel).
+7. Nach Erststart einmal am echten Telefon: New Repair zeigt Watch-Felder (eingebettete Seite kommt erst mit dem Build).
+
+## Offene Risiken
+
+- Telefon prüft Pflichtfelder (Watch: Brand, Name/Model) nicht vorab; der Primary weist mit klarer Meldung ab, nichts gebucht. Gering.
+- Purchases-Liste: 41 von 72 Einkäufen stehen anders als bisher (gewollt; Owner kennt die neue Reihenfolge noch nicht aus der Produktion).
+- Dashboard/Reports: Retouren jetzt nach Rechnungsmonat statt Erstattungsdatum (gewollt); Produktion hat 0 Retouren → keine sichtbare Änderung heute.
+- Echtes Telefon nicht im Lauf (Edge mit der echten /mobile-Seite des gebauten Primary) → Schritt 7.
+- `CLEAN_TEST_BASELINE_READY` nicht gesetzt; gültig ist `TARGETED_REGRESSION_GREEN`.

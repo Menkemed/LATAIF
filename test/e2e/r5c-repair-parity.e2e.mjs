@@ -406,7 +406,8 @@ async function kundenMaske(c, issue, mitFoto = true) {
   r.push(await setByLabel(c, 'REFERENCE', '116610LN'));
   r.push(await setByLabel(c, 'SERIAL NUMBER', 'Z12345'));
   r.push(await clickText(c, 'Steel'));
-  r.push(await setByLabel(c, 'ITEM DESCRIPTION (OPTIONAL)', 'Kratzer am Glas'));
+  // NEW-REPAIR-UNIFIED (a1e5b8b4, 17.12.) — New Repair hat kein Feld „Item Description“ mehr (nur noch im Bearbeiten).
+  r.push(await setByLabel(c, 'ITEM DESCRIPTION (OPTIONAL)', 'x') === 'NO-LABEL:ITEM DESCRIPTION (OPTIONAL)' ? 'OK' : 'ITEM-DESCRIPTION-NOCH-DA');
   r.push(await setVal(c, 'textarea[placeholder="Describe the issue or requested repair..."]', issue));
   r.push(await art(c, 'External')); await sleep(300);
   await click(c, '[data-ss-trigger="Pick a workshop / goldsmith"]'); await sleep(500);
@@ -479,7 +480,6 @@ async function umschaltMaske(c, productId, issue) {
   r.push(await setByLabel(c, 'NAME / MODEL', 'Tank'));
   r.push(await setByLabel(c, 'SERIAL NUMBER', 'STALE-1'));
   r.push(await clickText(c, 'Steel'));
-  r.push(await setByLabel(c, 'ITEM DESCRIPTION (OPTIONAL)', 'veraltet'));
   r.push(await clickText(c, '0 %'));
   r.push(await art(c, 'External')); await sleep(300);
   await click(c, '[data-ss-trigger="Pick a workshop / goldsmith"]'); await sleep(500);
@@ -675,7 +675,7 @@ try {
     ok(pc2Kunde?.branch_id === HAUS && /^REP-/.test(String(pc2Kunde?.repair_number)) && String(pc2Kunde?.voucher_code).length === 8 && pc2Kunde?.status === 'received',
       `CREATE Filiale, Nummer, Gutschein und Anfangsstatus bestimmt der Primary (${pc2Kunde?.repair_number}/${pc2Kunde?.status})`);
     ok(pc2Kunde?.item_brand === 'Rolex' && pc2Kunde?.item_model === 'Submariner' && pc2Kunde?.item_reference === '116610LN'
-      && pc2Kunde?.item_serial === 'Z12345' && pc2Kunde?.item_description === 'Kratzer am Glas' && pc2Kunde?.staff_id === 'r5c-emp'
+      && pc2Kunde?.item_serial === 'Z12345' && pc2Kunde?.item_description === null && pc2Kunde?.staff_id === 'r5c-emp'
       && Number(pc2Kunde?.charge_to_customer) === 90 && Number(pc2Kunde?.internal_cost) === 0 && pc2Kunde?.tax_scheme === 'ZERO',
       `CREATE jede Eingabe der Maske steht in der Zeile — keine Kopfkosten, die Werkstattgebühr ist die Werkstattzeile (internal_cost ${pc2Kunde?.internal_cost})`);
     // MEDIA-REPAIR (20.09.) — das Foto liegt im Medienkern, verknüpft mit der Reparatur; die alte Spalte bleibt leer.
