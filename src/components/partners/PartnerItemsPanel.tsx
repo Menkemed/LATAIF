@@ -20,7 +20,7 @@ import type { Partner } from '@/core/models/types';
 import { OwnershipChangeModal, type OwnershipTarget } from './OwnershipChangeModal';
 import { SettleSaleModal, type SettleTarget } from './SettleSaleModal';
 import type { PartnerItemAction } from './PartnerCardItems';
-import { PartnerOverviewHeader, PartnerItemSummary, filterAndSort, type ItemFilter, type ItemSort } from './PartnerItemOverview';
+import { PartnerOverviewHeader, PartnerItemSummary, RefLink, filterAndSort, type ItemFilter, type ItemSort } from './PartnerItemOverview';
 import { useMediaScope } from '@/hooks/useMediaScope';
 
 const fmt = (v: number): string => v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -260,13 +260,14 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                         {!canPay && it.moneyAction !== 'NONE' && (
                           <span style={{ fontSize: 12, color: '#6B7280' }} data-partner-item-no-pay-right>Recording money needs payment rights.</span>
                         )}
-                        {canPay && (it.moneyAction === 'PAYS_IN' || it.moneyAction === 'REPAYS') && (
+                        {/* Pays in / Repays / Pay out: sonst der farbige Knopf auf der Artikelkarte — hier nur, wenn die Karte „Settle“ zeigt. */}
+                        {canPay && it.sales.some((x) => x.settleable) && (it.moneyAction === 'PAYS_IN' || it.moneyAction === 'REPAYS') && (
                           <Button variant="secondary" disabled={busy}
                             onClick={() => openForm(it, p.partnerId, p.name, 'CONTRIBUTION')} data-partner-item-contribute={it.purchaseLineId}>
                             {it.moneyAction === 'PAYS_IN' ? 'Partner pays in' : 'Partner repays'}
                           </Button>
                         )}
-                        {canPay && it.moneyAction === 'PAY_OUT' && (
+                        {canPay && it.sales.some((x) => x.settleable) && it.moneyAction === 'PAY_OUT' && (
                           <Button variant="secondary" disabled={busy || it.correctionPending || it.refundPending}
                             onClick={() => openForm(it, p.partnerId, p.name, 'PAYOUT')} data-partner-item-payout={it.purchaseLineId}>
                             Pay out
@@ -322,14 +323,14 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                           data-sale-fee={s.cardFee.toFixed(3)} data-sale-added-costs={s.addedCosts.toFixed(3)} data-sale-profit={s.profit.toFixed(3)} data-sale-partner-share={s.partnerShare.toFixed(3)}>
                           <div className="flex items-center justify-between" style={{ marginBottom: 6 }}>
                             <span style={{ fontSize: 12 }}>
-                              <strong style={{ fontWeight: 500 }}>{s.invoiceNumber || '(deleted line)'}</strong>
+                              <strong style={{ fontWeight: 500 }}>{s.invoiceNumber ? <RefLink to={`/invoices/${s.invoiceId}`} text={s.invoiceNumber} /> : '(deleted line)'}</strong>
                               <span style={{ color: '#9CA3AF' }}> · {s.invoiceStatus} · qty {s.quantity}</span>
                               {s.state === 'SETTLED' && <span style={{ color: '#16A34A', marginLeft: 8 }}>● settled</span>}
                               {s.state === 'UNSETTLED' && !s.blocker && <span style={{ color: '#B45309', marginLeft: 8 }}>● not settled yet</span>}
                               {s.state === 'NEEDS_CORRECTION' && <span style={{ color: '#B45309', marginLeft: 8 }}>● {s.changedAfterSettlement}</span>}
                               {s.blocker && <span style={{ color: '#9CA3AF', marginLeft: 8 }}>— {s.blocker}</span>}
                             </span>
-                            {s.settleable && (
+                            {s.settleable && s.invoiceLineId !== it.sales.find((x) => x.settleable)?.invoiceLineId && (
                               <Button variant="primary" disabled={busy} onClick={() => setSettleFor({ sale: s, itemLabel: it.productLabel, partnerName: p.name, sharePct: it.sharePct })}
                                 data-partner-item-settle={s.invoiceLineId}>{s.state === 'NEEDS_CORRECTION' ? 'Correct settlement' : 'Settle sale'}</Button>
                             )}

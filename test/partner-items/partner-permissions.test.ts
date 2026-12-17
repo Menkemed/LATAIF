@@ -305,8 +305,9 @@ let k = 500;
 // ── P4 Masken: Geldknöpfe nur mit Zahlungsrecht ─────────────────────────────
 {
   const panel = src('src/components/partners/PartnerItemsPanel.tsx');
-  ok(/canRecordPayments: canPay/.test(panel) && /canPay && \(it\.moneyAction === 'PAYS_IN'/.test(panel) && /canPay && it\.moneyAction === 'PAY_OUT'/.test(panel)
-    && /canPay && !m\.cancelled/.test(panel) && /\} else if \(canPay\) \{/.test(panel), 'P4 Artikeltabelle: Pays in/Repays/Pay out/reverse nur mit Zahlungsrecht, auch aus der Karte');
+  const uebersicht = src('src/components/partners/PartnerItemOverview.tsx');
+  ok(/canRecordPayments: canPay/.test(panel) && /canPay=\{canPay\}/.test(panel) && /: !canPay \? null/.test(uebersicht) && /\['Settle', 'SETTLE'\]/.test(uebersicht)
+    && /canPay && !m\.cancelled/.test(panel) && /\} else if \(canPay\) \{/.test(panel), 'P4 Artikelkarte: Pays in/Repays/Pay out/reverse nur mit Zahlungsrecht, „Settle“ bleibt');
   const karte = src('src/components/partners/PartnerCardItems.tsx');
   ok(/: !canPay \? null/.test(karte) && /\['Settle', 'SETTLE'\]/.test(karte), 'P4 Partnerkarte: Geldhandlung nur mit Zahlungsrecht, „Settle" bleibt');
   const seite = src('src/pages/partners/PartnersPage.tsx');

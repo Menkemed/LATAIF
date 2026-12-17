@@ -4,6 +4,7 @@
 // method 'direct') und „Partner paid in" (Geld an LATAIF) werden getrennt gezeigt.
 import type { CSSProperties, ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { Bhd } from '@/components/ui/Bhd';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import type { PartnerItemView, PartnerItemsOfPartner } from '@/core/partners/item-participation-house';
@@ -16,7 +17,7 @@ export const C = {
 };
 const EPS = 0.0005;
 
-export type ItemFilter = 'ALL' | 'LATAIF_OWES' | 'PARTNER_OWES' | 'SUPPLIER_OPEN' | 'TO_SETTLE';
+export type ItemFilter = 'ALL' | 'LATAIF_OWES' | 'PARTNER_OWES' | 'SUPPLIER_OPEN' | 'TO_SETTLE' | 'IN_STOCK' | 'SOLD' | 'SETTLED';
 export type ItemSort = 'OPEN' | 'NEWEST' | 'SUPPLIER';
 
 /** Abgeleitete Anzeigewerte eines Artikels — nur aus der View, keine eigene Buchungslogik. */
@@ -36,12 +37,14 @@ export function itemFacts(it: PartnerItemView) {
   const customerOpen = it.collectable.reduce((a, c) => a + c.open, 0);
   const taken = it.moneyStatus === 'TAKEN_OVER_SETTLED' || (!it.participating && !!it.endedReason);
   let status: [string, string, string];
-  if (toSettle) status = [toSettle.state === 'NEEDS_CORRECTION' ? 'Sold · correction due' : 'Sold · ready to settle', C.blueBg, C.blue];
-  else if (sales.length > 0 && sales.every((s) => s.settled)) status = ['Sold · settled', C.greenBg, C.green];
-  else if (taken) status = ['Taken over', C.greyBg, C.grey];
-  else if (it.participating && it.ownership.qty > 0) status = ['In stock', C.greyBg, C.grey];
-  else status = ['Running', C.greyBg, C.grey];
-  return { partnerDirect, partnerPaidIn, gross, supplierOpen, lataifPaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, hasSale: sales.length > 0 };
+  let stage: 'IN_STOCK' | 'SOLD' | 'SETTLED' | 'OTHER';
+  if (toSettle) { status = [toSettle.state === 'NEEDS_CORRECTION' ? 'Sold · correction due' : 'Sold · ready to settle', C.blueBg, C.blue]; stage = 'SOLD'; }
+  else if (sales.length > 0 && sales.every((s) => s.settled)) { status = ['Sold · settled', C.greenBg, C.green]; stage = 'SETTLED'; }
+  else if (taken) { status = ['Taken over', C.greyBg, C.grey]; stage = 'OTHER'; }
+  else if (it.participating && it.ownership.qty > 0) { status = ['In stock', C.greyBg, C.grey]; stage = 'IN_STOCK'; }
+  else if (sales.length > 0) { status = ['Sold', C.blueBg, C.blue]; stage = 'SOLD'; }
+  else { status = ['Running', C.greyBg, C.grey]; stage = 'OTHER'; }
+  return { partnerDirect, partnerPaidIn, gross, supplierOpen, lataifPaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
 }
 
 export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort: ItemSort, text: string): PartnerItemView[] {
@@ -52,6 +55,7 @@ export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort
     if (filter === 'PARTNER_OWES' && !(it.open < -EPS)) return false;
     if (filter === 'SUPPLIER_OPEN' && !(f.supplierOpen > EPS)) return false;
     if (filter === 'TO_SETTLE' && !f.toSettle) return false;
+    if ((filter === 'IN_STOCK' || filter === 'SOLD' || filter === 'SETTLED') && f.stage !== filter) return false;
     if (!q) return true;
     return [it.productLabel, it.sku, it.purchaseNumber, it.supplierName, f.status[0]].some((s) => (s || '').toLowerCase().includes(q));
   });
@@ -80,7 +84,7 @@ function Tile({ label, value, sub, bg, fg, active, onClick, attr }: {
     <button type="button" onClick={onClick} className="cursor-pointer" {...attr}
       style={{ textAlign: 'left', background: bg, color: fg, borderRadius: 10, padding: '10px 12px', border: `2px solid ${active ? fg : 'transparent'}` }}>
       <div style={{ fontSize: 11 }}>{label}</div>
-      <div className="font-mono" style={{ fontSize: 20, fontWeight: 600, marginTop: 2 }}><Bhd v={value} /></div>
+      <div className="font-mono" style={{ fontSize: 20, fontWeight: 600, marginTop: 2 }} data-partner-tile-value={value.toFixed(3)}><Bhd v={value} /></div>
       <div style={{ fontSize: 11, marginTop: 2 }}>{sub}</div>
     </button>
   );
@@ -110,7 +114,7 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
           active={filter === 'PARTNER_OWES'} onClick={() => toggle('PARTNER_OWES')} attr={{ 'data-partner-tile': 'PARTNER_OWES' }} />
         <Tile label="Supplier still unpaid" value={sup.sum} sub={`${sup.count} purchase${sup.count === 1 ? '' : 's'} · separate`} bg={C.amberBg} fg={C.amber}
           active={filter === 'SUPPLIER_OPEN'} onClick={() => toggle('SUPPLIER_OPEN')} attr={{ 'data-partner-tile': 'SUPPLIER_OPEN' }} />
-        <Tile label="Net partner balance" value={Math.abs(net)}
+        <Tile label="Net joint items balance" value={Math.abs(net)}
           sub={Math.abs(net) < EPS ? 'Balanced' : net > 0 ? 'LATAIF owes partner' : 'Partner owes LATAIF'}
           bg={Math.abs(net) < EPS ? C.greyBg : C.blueBg} fg={Math.abs(net) < EPS ? C.grey : C.blue}
           active={false} onClick={() => setFilter('ALL')} attr={{ 'data-partner-tile': 'NET', 'data-partner-items-total': net.toFixed(3) }} />
@@ -118,6 +122,9 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
       <div className="flex items-center justify-between" style={{ gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
         <div className="flex items-center" style={{ gap: 6, flexWrap: 'wrap' }}>
           {chip('ALL', `All ${p.items.length}`)}
+          {chip('IN_STOCK', 'In stock')}
+          {chip('SOLD', 'Sold')}
+          {chip('SETTLED', 'Settled')}
           {chip('TO_SETTLE', `Ready to settle ${toSettle}`)}
           {chip('PARTNER_OWES', 'Partner owes')}
           {chip('LATAIF_OWES', 'LATAIF owes')}
@@ -180,13 +187,13 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
           </button>
           <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: f.status[1], color: f.status[2], whiteSpace: 'nowrap' }} data-partner-item-status>{f.status[0]}</span>
         </div>
-        <div style={{ fontSize: 11, color: C.grey, margin: '2px 0 6px' }}>
-          {it.purchaseNumber}{it.sku ? ` · ${it.sku}` : ''} · {it.sharePct} %{it.quantity > 1 ? ` · ${it.quantity} pcs` : ''}{it.supplierName ? ` · Supplier: ${it.supplierName}` : ''}
+        <div style={{ fontSize: 12, color: C.grey, margin: '2px 0 6px' }}>
+          <RefLink to={`/purchases/${it.purchaseId}`} text={it.purchaseNumber} attr={{ 'data-partner-item-pur-link': it.purchaseId }} />{it.sku ? ` · ${it.sku}` : ''} · {it.sharePct} %{it.quantity > 1 ? ` · ${it.quantity} pcs` : ''}{it.supplierName ? ` · Supplier: ${it.supplierName}` : ''}
         </div>
         <div style={{ display: 'flex', height: 14, borderRadius: 4, overflow: 'hidden', background: '#EEEEEE' }} data-partner-item-bar>
           {seg(f.lataifPaid, C.lataif, 'LATAIF paid supplier')}{seg(f.partnerDirect, C.partner, `${partnerName} paid supplier directly`)}{seg(f.supplierOpen, C.supplier, 'Supplier still open')}
         </div>
-        <div className="flex" style={{ gap: 12, fontSize: 11, marginTop: 5, flexWrap: 'wrap', color: '#374151' }}>
+        <div className="flex" style={{ gap: 12, fontSize: 12.5, marginTop: 5, flexWrap: 'wrap', color: '#374151' }}>
           {num('Purchase', f.gross, undefined, { 'data-partner-item-cost': (it.costShare + it.extraCostShare).toFixed(3) })}
           {num('LATAIF paid', f.lataifPaid, '#185FA5')}
           {f.partnerDirect > EPS && num('Partner paid supplier', f.partnerDirect, '#534AB7')}
@@ -195,7 +202,10 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
           {it.extraCosts > EPS && num('Additional costs', it.extraCosts)}
         </div>
         {f.hasSale && (
-          <div className="flex" style={{ gap: 12, fontSize: 11, marginTop: 4, flexWrap: 'wrap', color: '#374151' }} data-partner-item-sale>
+          <div className="flex" style={{ gap: 12, fontSize: 12.5, marginTop: 4, flexWrap: 'wrap', color: '#374151' }} data-partner-item-sale-summary>
+            {it.sales.filter((s) => s.invoiceNumber).map((s) => (
+              <RefLink key={s.invoiceLineId} to={`/invoices/${s.invoiceId}`} text={s.invoiceNumber} attr={{ 'data-partner-item-inv-link': s.invoiceId }} />
+            ))}
             {num('Sale', f.salePrice)}
             <span style={{ whiteSpace: 'nowrap' }}>Sale received by <b style={{ fontWeight: 600 }}>{f.collectedByPartner ? partnerName : 'LATAIF'}</b></span>
             <span style={{ whiteSpace: 'nowrap', color: f.customerOpen > EPS ? C.amber : C.green }}>
@@ -213,10 +223,13 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
         </div>
         {act && (
           <button type="button" className="cursor-pointer" data-partner-card-action={act[1]} data-partner-item-action={act[1]}
+            {...(act[1] === 'PAY_OUT' ? { 'data-partner-item-payout': it.purchaseLineId } : act[1] === 'SETTLE' ? { 'data-partner-item-settle': f.toSettle?.invoiceLineId } : { 'data-partner-item-contribute': it.purchaseLineId })}
+            disabled={act[1] === 'PAY_OUT' && (it.correctionPending || it.refundPending)}
             onClick={() => onAction({ kind: act[1], partnerId, purchaseLineId: it.purchaseLineId, invoiceLineId: f.toSettle?.invoiceLineId })}
             style={{ display: 'block', marginLeft: 'auto', marginTop: 6, fontSize: 12, padding: '4px 12px', borderRadius: 999, border: 'none',
-              background: act[1] === 'SETTLE' ? C.blue : act[1] === 'PAY_OUT' ? C.green : C.red, color: '#FFFFFF' }}>
-            {act[0]}
+              background: act[1] === 'SETTLE' ? C.blue : act[1] === 'PAY_OUT' ? C.green : C.red, color: '#FFFFFF',
+              opacity: act[1] === 'PAY_OUT' && (it.correctionPending || it.refundPending) ? 0.45 : 1 }}>
+            {act[1] === 'SETTLE' && f.toSettle?.state === 'NEEDS_CORRECTION' ? 'Correct settlement' : act[0]}
           </button>
         )}
         <button type="button" onClick={onToggle} className="cursor-pointer" data-partner-item-details={it.purchaseLineId}
@@ -225,5 +238,16 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
         </button>
       </div>
     </div>
+  );
+}
+
+/** PUR-/INV-Referenz als Link auf den Beleg (öffnet die Detailseite). */
+export function RefLink({ to, text, attr }: { to: string; text: string; attr?: Record<string, string> }) {
+  const nav = useNavigate();
+  return (
+    <button type="button" className="cursor-pointer" onClick={(e) => { e.stopPropagation(); nav(to); }} {...attr}
+      style={{ background: 'none', border: 'none', padding: 0, color: '#185FA5', textDecoration: 'underline', fontSize: 'inherit', fontFamily: 'inherit' }}>
+      {text}
+    </button>
   );
 }

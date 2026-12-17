@@ -340,20 +340,25 @@ try {
   await waitFor(c, '[data-partner-items]', 30000);
   await aufklappen(c, P('pl-A'));
 
-  // ── Partnerkarte: Summen, laufende Artikel mit ihrer Handlung ──
-  const karte = await c.ev(`const k = document.querySelector('[data-partner-card-items="sc-pa"]'); if (!k) return 'null';
-    const g = (a) => k.querySelector('[' + a + ']')?.getAttribute(a);
-    const rows = [...k.querySelectorAll('[data-partner-card-item]')].map((r) => r.getAttribute('data-partner-card-item') + ':' + (r.querySelector('[data-partner-card-action]')?.getAttribute('data-partner-card-action') || '-') + ':' + r.querySelector('[data-partner-card-item-open]')?.getAttribute('data-partner-card-item-open'));
-    return JSON.stringify({ status: k.querySelector('[data-partner-card-status]')?.textContent, paidIn: g('data-partner-card-paid-in'), profit: g('data-partner-card-profit'),
-      paidOut: g('data-partner-card-paid-out'), open: g('data-partner-card-open'), rows: rows.sort() });`).then(JSON.parse);
-  ok(karte.status === 'SC Partner owes LATAIF 111.382' && karte.paidIn === '400.000' && karte.profit === '168.618' && karte.paidOut === '0.000' && karte.open === '-111.382'
+  // ── Partner-Übersicht (Kacheln) und Artikelkarten mit ihrer EINEN Handlung (seit 17.12. statt der alten Kartenliste) ──
+  const uebersicht = (pid) => c.ev(`const k = document.querySelector('[data-partner-overview="${pid}"]')?.closest('[data-partner-items-partner]')?.parentElement
+      || document.querySelector('[data-partner-overview="${pid}"]')?.parentElement; if (!k) return 'null';
+    const t = (f) => k.querySelector('[data-partner-tile="' + f + '"]');
+    const rows = [...k.querySelectorAll('[data-partner-item]')].map((r) => {
+      const a = r.querySelector('[data-partner-card-action]')?.getAttribute('data-partner-card-action');
+      return a ? r.getAttribute('data-partner-item') + ':' + a + ':' + r.querySelector('[data-partner-item-open]')?.getAttribute('data-partner-item-open') : null; }).filter(Boolean);
+    return JSON.stringify({ net: t('NET')?.getAttribute('data-partner-items-total'),
+      lataifOwes: t('LATAIF_OWES')?.querySelector('[data-partner-tile-value]')?.getAttribute('data-partner-tile-value'),
+      partnerOwes: t('PARTNER_OWES')?.querySelector('[data-partner-tile-value]')?.getAttribute('data-partner-tile-value'), rows: rows.sort() });`).then(JSON.parse);
+  const karte = await uebersicht('sc-pa');
+  ok(karte.net === '-111.382' && karte.lataifOwes === '568.618' && karte.partnerOwes === '680.000'
     && S(karte.rows) === S(['sc-pl-A:PAY_OUT:568.618', 'sc-pl-C:SETTLE:-400.000', 'sc-pl-D:SETTLE:-280.000']),
-    `KARTE Summen 400 / 168,618 / 0 / −111,382, laufend A Pay out +568,618, C und D abrechnen (${S(karte)})`);
-  await c.ev("document.querySelector('[data-partner-card-items=\"sc-pa\"]')?.scrollIntoView({ block: 'center' }); return 1;");
+    `ÜBERSICHT Netto −111,382 (568,618 / 680), Karten: A Pay out +568,618, C und D abrechnen (${S(karte)})`);
+  await c.ev("document.querySelector('[data-partner-overview=\"sc-pa\"]')?.scrollIntoView({ block: 'center' }); return 1;");
   await sleep(300);
   await shot('partner-card-running');
-  // Die Handlung in der Karte öffnet denselben Auszahlungsdialog.
-  await click(c, `[data-partner-card-item="${P('pl-A')}"] [data-partner-card-action="PAY_OUT"]`);
+  // Der Knopf auf der Artikelkarte öffnet den Auszahlungsdialog.
+  await click(c, `[data-partner-item="${P('pl-A')}"] [data-partner-card-action="PAY_OUT"]`);
   await waitFor(c, '[data-partner-item-save]', 10000);
   const vorschlag = await c.ev("return document.querySelector('[data-partner-item-amount] input, input[data-partner-item-amount]')?.value || document.querySelector('[data-partner-item-amount]')?.value || '';");
   const maxText = await c.ev("return document.querySelector('[data-partner-item-max]')?.textContent || '';");
@@ -370,14 +375,9 @@ try {
   await c.ev(`document.querySelector('[data-partner-item="${P('pl-A')}"]')?.scrollIntoView({ block: 'center' }); return 1;`);
   await sleep(300);
   await shot('partner-settled');
-  const karte2 = await c.ev(`const k = document.querySelector('[data-partner-card-items="sc-pa"]');
-    return JSON.stringify({ status: k?.querySelector('[data-partner-card-status]')?.textContent, paidOut: k?.querySelector('[data-partner-card-paid-out]')?.getAttribute('data-partner-card-paid-out'),
-      running: k?.querySelectorAll('[data-partner-card-item]').length, done: k?.querySelector('[data-partner-card-done]')?.textContent });`).then(JSON.parse);
-  ok(karte2.status === 'SC Partner owes LATAIF 680.000' && karte2.paidOut === '568.618' && karte2.running === 2 && /DONE · 1 settled/.test(karte2.done || ''),
-    `KARTE nach Auszahlung: A erledigt (DONE), 2 laufend, Paid out 568,618 (${S(karte2)})`);
-  await c.ev("document.querySelector('[data-partner-card-items=\"sc-pa\"]')?.scrollIntoView({ block: 'center' }); return 1;");
-  await c.ev("document.querySelector('[data-partner-card-done-toggle]')?.click(); return 1;");
-  await sleep(400);
+  const karte2 = await uebersicht('sc-pa');
+  ok(karte2.net === '-680.000' && karte2.lataifOwes === '0.000' && S(karte2.rows) === S(['sc-pl-C:SETTLE:-400.000', 'sc-pl-D:SETTLE:-280.000']),
+    `ÜBERSICHT nach Auszahlung: A ohne Handlung, Netto −680, C und D abrechnen (${S(karte2)})`);
   await shot('partner-card-done');
 
 
