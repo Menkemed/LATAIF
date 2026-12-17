@@ -87,8 +87,8 @@ export function createPartnerReceivableOffsetInHouse(
     if (e instanceof PartnerItemRejected) throw nein(OFFSET_PARTNER_NOT_RECEIVABLE, e.message);
     throw e;
   }
-  if (receivableF <= 5) throw nein(OFFSET_PARTNER_NOT_RECEIVABLE, 'the partner owes LATAIF nothing booked on this item (a calculated cost share is never offset)');
-  if (amountF > receivableF) throw nein('OFFSET_EXCEEDS_PARTNER', `at most ${B(receivableF).toFixed(3)} is owed by the partner on this item`);
+  if (receivableF <= 5) throw nein(OFFSET_PARTNER_NOT_RECEIVABLE, 'this partner needs to pay us nothing booked on this item (a calculated cost share is never offset)');
+  if (amountF > receivableF) throw nein('OFFSET_EXCEEDS_PARTNER', `this partner needs to pay us at most ${B(receivableF).toFixed(3)} on this item`);
 
   // ── Gegenposten derselben Person: frisch, offen, mit Buchung.
   let counterDate = '';

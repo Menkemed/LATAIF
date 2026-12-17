@@ -863,7 +863,7 @@ export function recordOffsetPayoutInHouse(
   if (b) throw nein(b.code, b.message);
   if (v.amountF > st.openF) {
     throw nein(PARTNER_ITEM_PAYOUT_EXCEEDS_OPEN,
-      st.openF > 0 ? `LATAIF owes this partner ${bhd(st.openF)} BHD on this item — offset at most that` : 'LATAIF owes this partner nothing on this item');
+      st.openF > 0 ? `we need to pay this partner ${bhd(st.openF)} BHD on this item — offset at most that` : 'no outstanding balance to pay this partner on this item');
   }
   const movementId = insertMovement(ctx, {
     purchaseId, purchaseLineId: v.purchaseLineId, partnerId: v.partnerId, kind: 'PAYOUT', amountF: v.amountF,
@@ -916,8 +916,8 @@ export function recordOffsetRepaymentInHouse(
   if (!Number.isInteger(v.amountF) || v.amountF <= 0) throw nein(PARTNER_ITEM_AMOUNT_INVALID, 'the offset amount must be above 0');
   if (v.amountF > now.receivableF) {
     throw nein(PARTNER_ITEM_OVERFUNDED, now.receivableF > 0
-      ? `the partner owes LATAIF ${bhd(now.receivableF)} BHD (booked) on this item — offset at most that`
-      : 'the partner owes LATAIF nothing booked on this item (a cost share that is only calculated is never offset)');
+      ? `this partner needs to pay us ${bhd(now.receivableF)} BHD (booked) on this item — offset at most that`
+      : 'this partner needs to pay us nothing booked on this item (a cost share that is only calculated is never offset)');
   }
   const movementId = insertMovement(ctx, {
     purchaseId, purchaseLineId: v.purchaseLineId, partnerId: v.partnerId, kind: 'CONTRIBUTION', amountF: v.amountF,
@@ -1137,22 +1137,22 @@ export function recordItemMovementInHouse(raw: ItemMovementInput, ctx: PartnerIt
     }
     if (owedF === 0) {
       throw nein(PARTNER_ITEM_NOTHING_OWED, st.openF > 0
-        ? `the partner owes LATAIF nothing on this item — LATAIF owes the partner ${bhd(st.openF)} BHD (use "Pay out")`
-        : 'the partner owes LATAIF nothing on this item — it is settled');
+        ? `this partner needs to pay us nothing on this item — we need to pay this partner ${bhd(st.openF)} BHD (use "Pay out")`
+        : 'no outstanding balance on this item — it is settled');
     }
     if (amountF > owedF) {
       throw nein(PARTNER_ITEM_OVERFUNDED, v.beyondShare || toSupplier
         ? `at most ${bhd(owedF)} BHD — the whole open cost of this item (his share plus the share of the others)`
         : st.vatAllowanceF > 0
-          ? `the partner owes ${bhd(Math.max(0, -st.openF))} BHD on this item; with his share of the input VAT (${bhd(st.vatAllowanceF)} BHD, reclaimed by LATAIF) at most ${bhd(owedF)} BHD can be paid in`
-          : `the partner owes ${bhd(owedF)} BHD on this item — at most that can be paid in`);
+          ? `this partner needs to pay us ${bhd(Math.max(0, -st.openF))} BHD on this item; with his share of the input VAT (${bhd(st.vatAllowanceF)} BHD, reclaimed by LATAIF) at most ${bhd(owedF)} BHD can be paid in`
+          : `this partner needs to pay us ${bhd(owedF)} BHD on this item — at most that can be paid in`);
     }
   } else {
     const b = payoutBlocker(st);
     if (b) throw nein(b.code, b.message);
     if (amountF > st.openF) {
       throw nein(PARTNER_ITEM_PAYOUT_EXCEEDS_OPEN,
-        st.openF > 0 ? `LATAIF owes this partner ${bhd(st.openF)} BHD on this item — pay out at most that` : 'LATAIF owes this partner nothing on this item');
+        st.openF > 0 ? `we need to pay this partner ${bhd(st.openF)} BHD on this item — pay out at most that` : 'no outstanding balance to pay this partner on this item');
     }
   }
   if (toSupplier) return recordSupplierDirectPayment(v, purchaseId, amountF, ctx);
@@ -1252,8 +1252,8 @@ export function offsetItemsInHouse(raw: ItemOffsetInput, ctx: PartnerItemCtx): I
   const b = payoutBlocker(sFrom) ?? (sTo.correctionPending ? payoutBlocker(sTo) : null);
   if (b) throw nein(b.code, b.message);
   const amountF = F(v.amount);
-  if (amountF > sFrom.openF) throw nein(PARTNER_ITEM_OFFSET_INVALID, `LATAIF owes the partner at most ${bhd(Math.max(0, sFrom.openF))} BHD on the first item`);
-  if (amountF > -sTo.openF) throw nein(PARTNER_ITEM_OFFSET_INVALID, `the partner owes at most ${bhd(Math.max(0, -sTo.openF))} BHD on the second item`);
+  if (amountF > sFrom.openF) throw nein(PARTNER_ITEM_OFFSET_INVALID, `we need to pay this partner at most ${bhd(Math.max(0, sFrom.openF))} BHD on the first item`);
+  if (amountF > -sTo.openF) throw nein(PARTNER_ITEM_OFFSET_INVALID, `this partner needs to pay us at most ${bhd(Math.max(0, -sTo.openF))} BHD on the second item`);
   const groupId = uuid();
   insertMovement(ctx, {
     purchaseId: fromPurchase, purchaseLineId: v.fromPurchaseLineId, partnerId: v.partnerId, kind: 'OFFSET', amountF: -amountF,

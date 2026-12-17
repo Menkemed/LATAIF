@@ -103,7 +103,7 @@ export function createPartnerOffsetInHouse(input: PartnerOffsetInput, ctx: Offse
   }
   const invOpenF = invoiceOpenFils(input.invoiceId);
   if (invOpenF <= 5) throw nein('OFFSET_INVOICE_NOT_OPEN', 'nothing is open on this invoice');
-  if (partnerOpenF <= 5) throw nein(OFFSET_PARTNER_NOT_PAYABLE, 'LATAIF owes this partner nothing on this item');
+  if (partnerOpenF <= 5) throw nein(OFFSET_PARTNER_NOT_PAYABLE, 'no outstanding balance to pay this partner on this item');
   if (amountF > invOpenF) throw nein('OFFSET_EXCEEDS_INVOICE', `at most ${B(invOpenF).toFixed(3)} is open on the invoice`);
   if (amountF > partnerOpenF) throw nein(OFFSET_EXCEEDS_PARTNER, `at most ${B(partnerOpenF).toFixed(3)} can be paid out to the partner on this item`);
   // ── Tag: gültig, nicht in der Zukunft, nicht vor Rechnung, Einkauf oder Eröffnungsstichtag.
