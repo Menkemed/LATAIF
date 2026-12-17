@@ -146,3 +146,15 @@ Primary 0e9b853f…): partner-settle-confirm 37/0, b23-purchase-offset 160/0, pa
 - New Purchase: optionale Partnerzahlung je Zeile (Not paid yet / Paid to LATAIF / Paid directly to supplier) — genau einmal gebucht.
 - Partnersalden in klaren Worten: „We need to pay …", „… needs to pay us", „No outstanding balance".
 - Retouren in Reports/Dashboard einheitlich; Invoice Date neben der Nummer; Purchases nach Einkaufsdatum; New Repair Desktop/Mobile einheitlich, Steinliste behoben; Produkt-Hover in Consignment/Approval.
+
+## Nachtrag 18.12. — Partner-Fehlermeldungen (Commit 46c0dbf0)
+Sichtbare Abweisungstexte im Partnerkern (item-participation-house, partner-offsets, partner-receivable-offsets) im Wortlaut
+„we need to pay this partner …" / „this partner needs to pay us …" / „no outstanding balance …". Codes, Rechte, Logik unverändert
+(Diff nur Zeichenketten, 13 Zeilen). TS-Gate grün, Node 34/34 (Partner, Kundenkonto, Offsets, Reports, VAT, r3-Matrix).
+
+## Release-Build (Owner-Freigabe 18.12., Staging `E:\software\lataif\release-staging\v0.8.139`)
+- Build-Commit `7c28ecff` „v0.8.139: Version + Release Notes" (package.json/-lock, tauri.conf.json, Cargo.toml/.lock, `RELEASE_NOTES_v0.8.139.md`).
+- Setup `LATAIF_0.8.139_x64-setup.exe` 18 274 726 Byte, SHA-256 `5255506b648c5bdd6e6afd3d0c658f9221ffe7d320937e629de103d63ecfb85e`;
+  `.sig` `28e50d46…`; `latest.json` `c7421115…` (ohne BOM, Signatur = .sig, URL → v0.8.139).
+- Updater-Signatur gültig (6C3EE2144C0C6F91), Gegenprobe abgelehnt; Setup- und Programmversion 0.8.139; `lataif.exe` `832c4196…`;
+  keine E2E-Werkzeuge; Frontend 311/311 eingebettet. Programm nicht gestartet.
