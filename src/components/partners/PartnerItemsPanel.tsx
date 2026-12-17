@@ -84,18 +84,22 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
     setDirect(null);
   }
 
-  useEffect(() => {
-    if (!action) return;
-    const p = overview.find((x) => x.partnerId === action.partnerId);
-    const it = p?.items.find((x) => x.purchaseLineId === action.purchaseLineId);
+  function runAction(a: PartnerItemAction) {
+    const p = overview.find((x) => x.partnerId === a.partnerId);
+    const it = p?.items.find((x) => x.purchaseLineId === a.purchaseLineId);
     if (p && it) {
-      if (action.kind === 'SETTLE') {
-        const sale = it.sales.find((x) => x.invoiceLineId === action.invoiceLineId);
+      if (a.kind === 'SETTLE') {
+        const sale = it.sales.find((x) => x.invoiceLineId === a.invoiceLineId);
         if (sale) setSettleFor({ sale, itemLabel: it.productLabel, partnerName: p.name, sharePct: it.sharePct });
       } else if (canPay) {
-        openForm(it, p.partnerId, p.name, action.kind === 'PAY_OUT' ? 'PAYOUT' : 'CONTRIBUTION');
+        openForm(it, p.partnerId, p.name, a.kind === 'PAY_OUT' ? 'PAYOUT' : 'CONTRIBUTION');
       }
     }
+  }
+
+  useEffect(() => {
+    if (!action) return;
+    runAction(action);
     onActionDone?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [action]);
@@ -217,8 +221,9 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
               const expanded = !!openRows[key];
               return (
                 <div key={key} style={{ borderTop: '1px solid #E5E9EE', background: key === focusKey ? 'rgba(180,83,9,0.05)' : undefined }} data-partner-item={it.purchaseLineId} data-partner-item-key={key}>
-                  <PartnerItemSummary it={it} partnerName={p.name} expanded={expanded} onToggle={() => setOpenRows({ ...openRows, [key]: !expanded })}
-                    tenantId={mediaTenantId} branchId={mediaBranchId} />
+                  <PartnerItemSummary it={it} partnerId={p.partnerId} partnerName={p.name} expanded={expanded} onToggle={() => setOpenRows({ ...openRows, [key]: !expanded })}
+                    tenantId={mediaTenantId} branchId={mediaBranchId} canPay={canPay}
+                    onAction={(a) => { setOpenRows((r) => ({ ...r, [key]: true })); runAction(a); }} />
                   {(it.warnings.length > 0 || it.correctionPending) && (
                     <div style={{ fontSize: 11, color: '#B45309', paddingBottom: 6 }} data-partner-item-warning>
                       {it.correctionPending && 'Payouts wait until the settlement is corrected. '}{it.warnings.join(' · ')}

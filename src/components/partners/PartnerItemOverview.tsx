@@ -7,6 +7,7 @@ import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { Bhd } from '@/components/ui/Bhd';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import type { PartnerItemView, PartnerItemsOfPartner } from '@/core/partners/item-participation-house';
+import type { PartnerItemAction } from './PartnerCardItems';
 
 export const C = {
   lataif: '#378ADD', partner: '#7F77DD', supplier: '#EF9F27',
@@ -148,10 +149,17 @@ const num = (label: string, v: number, color?: string, attr?: Record<string, str
   <span style={{ whiteSpace: 'nowrap', color }} {...attr}>{label} <b className="font-mono" style={{ fontWeight: 600 }}><Bhd v={v} /></b></span>
 );
 
-export function PartnerItemSummary({ it, partnerName, expanded, onToggle, tenantId, branchId }: {
-  it: PartnerItemView; partnerName: string; expanded: boolean; onToggle: () => void; tenantId: string | undefined; branchId: string | undefined;
+export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onToggle, tenantId, branchId, canPay, onAction }: {
+  it: PartnerItemView; partnerId: string; partnerName: string; expanded: boolean; onToggle: () => void; tenantId: string | undefined; branchId: string | undefined;
+  canPay: boolean; onAction: (a: PartnerItemAction) => void;
 }) {
   const f = itemFacts(it);
+  // Die EINE passende Geldhandlung (dieselbe Regel wie bisher in der Partnerkarte); alle weiteren unter „Details & payments“.
+  const act: [string, PartnerItemAction['kind']] | null = f.toSettle ? ['Settle', 'SETTLE']
+    : !canPay ? null
+    : it.moneyAction === 'PAYS_IN' ? ['Partner pays in', 'PAYS_IN']
+      : it.moneyAction === 'REPAYS' ? ['Partner repays', 'REPAYS']
+        : it.moneyAction === 'PAY_OUT' ? ['Pay out to partner', 'PAY_OUT'] : null;
   const seg = (v: number, c: string, title: string) => v > EPS
     ? <div title={title} style={{ flex: v, background: c, color: '#FFFFFF', fontSize: 10, lineHeight: '14px', textAlign: 'center', whiteSpace: 'nowrap', overflow: 'hidden' }}>{v.toLocaleString('en-US', { maximumFractionDigits: 3 })}</div>
     : null;
@@ -203,6 +211,14 @@ export function PartnerItemSummary({ it, partnerName, expanded, onToggle, tenant
         <div className="font-mono" style={{ fontSize: 18, fontWeight: 600, color: c }} data-partner-item-open={it.open.toFixed(3)}>
           {Math.abs(it.open) < EPS ? '✓' : <><Bhd v={Math.abs(it.open)} /> <span style={{ fontSize: 11 }}>BHD</span></>}
         </div>
+        {act && (
+          <button type="button" className="cursor-pointer" data-partner-card-action={act[1]} data-partner-item-action={act[1]}
+            onClick={() => onAction({ kind: act[1], partnerId, purchaseLineId: it.purchaseLineId, invoiceLineId: f.toSettle?.invoiceLineId })}
+            style={{ display: 'block', marginLeft: 'auto', marginTop: 6, fontSize: 12, padding: '4px 12px', borderRadius: 999, border: 'none',
+              background: act[1] === 'SETTLE' ? C.blue : act[1] === 'PAY_OUT' ? C.green : C.red, color: '#FFFFFF' }}>
+            {act[0]}
+          </button>
+        )}
         <button type="button" onClick={onToggle} className="cursor-pointer" data-partner-item-details={it.purchaseLineId}
           style={{ marginTop: 4, fontSize: 11, color: '#185FA5', background: 'none', border: 'none', padding: 0 }}>
           {expanded ? 'Hide details' : 'Details & payments ›'}

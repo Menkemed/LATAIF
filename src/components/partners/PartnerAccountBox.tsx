@@ -1,40 +1,63 @@
-// PARTNER ETAPPE 6 — das Partnerkonto in der Partnerkarte: Kapital und gemeinsame Artikel getrennt, darunter der Gesamtsaldo.
-// Die Artikelzeilen ergeben genau den offenen Artikelstand (siehe `partnerAccountOf`). Nur Anzeige.
-import { useState } from 'react';
+// PARTNER ETAPPE 6 — das Partnerkonto oben auf der Partnerkarte: Kapital-Saldo, Artikel-Saldo und Gesamtsaldo als
+// drei Kacheln (Stil wie „Jointly bought items“). Die Artikelzeilen ergeben genau den offenen Artikelstand
+// (siehe `partnerAccountOf`). „Details“ klappt die Aufschlüsselung und das Kapitalkonto (children) auf. Nur Anzeige.
+import { useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Bhd } from '@/components/ui/Bhd';
 import type { PartnerItemsOfPartner } from '@/core/partners/item-participation-house';
 import { partnerAccountOf } from '@/core/partners/partner-account';
 
-const RED = '#DC2626', GREEN = '#16A34A', GREY = '#6B7280';
-const tone = (v: number): string => (v < -0.0005 ? RED : v > 0.0005 ? GREEN : '#0F0F10');
+const EPS = 0.0005;
+const GREY = '#6B7280';
+function look(v: number): { bg: string; fg: string } {
+  return v > EPS ? { bg: '#EAF3DE', fg: '#3B6D11' } : v < -EPS ? { bg: '#FCEBEB', fg: '#A32D2D' } : { bg: '#F2F4F6', fg: GREY };
+}
 
-export function PartnerAccountBox({ capital, items, partnerName }: { capital: number; items: PartnerItemsOfPartner | undefined; partnerName: string }) {
+export function PartnerAccountBox({ capital, items, partnerName, children }: {
+  capital: number; items: PartnerItemsOfPartner | undefined; partnerName: string; children?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const acc = partnerAccountOf(capital, items);
-  const row = (label: string, v: number, attr: string, strong = false, sub = false) => (
-    <div className="flex justify-between" style={{ fontSize: sub ? 11 : 12, padding: '3px 0', paddingLeft: sub ? 14 : 0, color: sub ? GREY : '#0F0F10' }}>
-      <span style={{ fontWeight: strong ? 600 : 400 }}>{label}</span>
-      <span className="font-mono" style={{ color: sub ? GREY : tone(v), fontWeight: strong ? 600 : 400 }} {...{ [attr]: v.toFixed(3) }}>
-        {v > 0.0005 ? '+' : ''}<Bhd v={v} />
-      </span>
-    </div>
-  );
-  const verdict = Math.abs(acc.total) < 0.0005 ? 'nothing open in total'
-    : acc.total > 0 ? `LATAIF holds / owes ${partnerName} in total` : `${partnerName} owes LATAIF in total`;
+  const say = (v: number) => Math.abs(v) < EPS ? 'Balanced' : v > 0 ? `LATAIF owes ${partnerName}` : `${partnerName} owes LATAIF`;
+  const tile = (label: string, v: number, attr: string, big = false) => {
+    const c = big ? (Math.abs(v) < EPS ? { bg: '#F2F4F6', fg: GREY } : { bg: '#E6F1FB', fg: '#0C447C' }) : look(v);
+    return (
+      <div style={{ background: c.bg, color: c.fg, borderRadius: 10, padding: '10px 12px' }}>
+        <div style={{ fontSize: 11 }}>{label}</div>
+        <div className="font-mono" style={{ fontSize: big ? 22 : 20, fontWeight: 600, marginTop: 2 }} {...{ [attr]: v.toFixed(3) }}>
+          {v > EPS ? '+' : ''}<Bhd v={v} />
+        </div>
+        <div style={{ fontSize: 11, marginTop: 2 }}>{say(v)}</div>
+      </div>
+    );
+  };
   return (
-    <div style={{ background: '#F7F8FA', borderRadius: 8, padding: '9px 11px', marginBottom: 14 }} data-partner-account>
-      <div className="flex items-center justify-between">
-        <span className="text-overline" style={{ fontSize: 10 }}>PARTNER ACCOUNT</span>
-        <button type="button" className="cursor-pointer" onClick={() => setOpen(!open)} data-partner-account-toggle
-          style={{ fontSize: 11, background: 'none', border: 'none', color: GREY }}>{open ? 'Hide details' : 'Details'}</button>
+    <div data-partner-account>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 10 }}>
+        {tile('Capital balance (invest / withdraw / profit distribution)', acc.capital, 'data-partner-account-capital')}
+        {tile('Jointly bought items', acc.items, 'data-partner-account-items')}
+        {tile('Total balance', acc.total, 'data-partner-account-total', true)}
       </div>
-      {row('Capital (invest / withdraw / profit distribution)', acc.capital, 'data-partner-account-capital')}
-      {row('Jointly bought items', acc.items, 'data-partner-account-items')}
-      {open && acc.itemLines.map((l) => <div key={l.key}>{row(l.label, l.amount, `data-partner-account-${l.key}`, false, true)}</div>)}
-      <div style={{ borderTop: '1px solid #E5E9EE', marginTop: 4, paddingTop: 4 }}>
-        {row('Total', acc.total, 'data-partner-account-total', true)}
-        <div style={{ fontSize: 10, color: GREY, textAlign: 'right' }}>{verdict}</div>
-      </div>
+      <button type="button" className="cursor-pointer flex items-center gap-1" onClick={() => setOpen(!open)} data-partner-account-toggle
+        style={{ fontSize: 12, background: 'none', border: 'none', color: '#185FA5', padding: 0, marginTop: 8 }}>
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{open ? 'Hide details' : 'Details: capital transactions and account history'}
+      </button>
+      {open && (
+        <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 16 }}>
+          <div style={{ background: '#F7F8FA', borderRadius: 8, padding: '9px 11px' }}>
+            <span className="text-overline" style={{ fontSize: 10 }}>ITEMS BREAKDOWN</span>
+            {acc.itemLines.map((l) => (
+              <div key={l.key} className="flex justify-between" style={{ fontSize: 12, padding: '3px 0' }}>
+                <span style={{ color: GREY }}>{l.label}</span>
+                <span className="font-mono" style={{ color: look(l.amount).fg }} {...{ [`data-partner-account-${l.key}`]: l.amount.toFixed(3) }}>
+                  {l.amount > EPS ? '+' : ''}<Bhd v={l.amount} />
+                </span>
+              </div>
+            ))}
+          </div>
+          <div style={{ background: '#F7F8FA', borderRadius: 8, padding: '9px 11px' }}>{children}</div>
+        </div>
+      )}
     </div>
   );
 }

@@ -24,7 +24,7 @@ import { savePartnerTx } from '@/core/finance/money-save';
 // PARTNER-ITEMS — Beteiligungen an gemeinsam gekauften Artikeln (eigenes Ausgleichskonto).
 import { PartnerItemsPanel } from '@/components/partners/PartnerItemsPanel';
 import { PartnerClientLink } from '@/components/partners/PartnerClientLink';
-import { PartnerCardItems, type PartnerItemAction } from '@/components/partners/PartnerCardItems';
+import type { PartnerItemAction } from '@/components/partners/PartnerCardItems';
 import { PartnerAccountBox } from '@/components/partners/PartnerAccountBox';
 import { useListState } from '@/hooks/useListNav';
 
@@ -143,82 +143,63 @@ export function PartnersPage() {
           </p>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 20 }}>
-          {filtered.map(p => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {filtered.map(p => {
+            const recent = transactions.filter(t => t.partnerId === p.id).slice(0, 4);
+            const stat = (label: string, v: number, color: string) => (
+              <div className="flex justify-between" style={{ fontSize: 12, padding: '3px 0' }}>
+                <span style={{ color: '#6B7280' }}>{label}</span>
+                <span className="font-mono" style={{ color }}><Bhd v={v}/></span>
+              </div>
+            );
+            return (
             <Card key={p.id}>
-              <div className="flex items-start justify-between" style={{ marginBottom: 16 }}>
+              <div className="flex items-start justify-between" style={{ marginBottom: 12, gap: 12 }}>
                 <div>
                   <h3 style={{ fontSize: 18, color: '#0F0F10', fontWeight: 500 }}>{p.name}</h3>
-                  {p.phone && <div style={{ fontSize: 12, color: '#6B7280', marginTop: 2 }}>{p.phone}</div>}
-                  {p.email && <div style={{ fontSize: 12, color: '#6B7280' }}>{p.email}</div>}
+                  {(p.phone || p.email) && <div style={{ fontSize: 12, color: '#6B7280', marginTop: 2 }}>{[p.phone, p.email].filter(Boolean).join(' · ')}</div>}
                 </div>
-                <div style={{ textAlign: 'right' }}>
-                  <span style={{ fontSize: 12, color: '#6B7280' }}>Share</span>
-                  <div className="font-display" style={{ fontSize: 22, color: '#0F0F10' }}>{p.sharePercentage}%</div>
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12, marginBottom: 16 }}>
-                <div>
-                  <span style={{ fontSize: 11, color: '#6B7280' }}>Invested</span>
-                  <div className="font-mono" style={{ fontSize: 14, color: '#16A34A' }}><Bhd v={p.totalInvested || 0}/></div>
-                </div>
-                <div>
-                  <span style={{ fontSize: 11, color: '#6B7280' }}>Withdrawn</span>
-                  <div className="font-mono" style={{ fontSize: 14, color: '#DC2626' }}><Bhd v={p.totalWithdrawn || 0}/></div>
-                </div>
-                <div>
-                  <span style={{ fontSize: 11, color: '#6B7280' }}>Profit share</span>
-                  <div className="font-mono" style={{ fontSize: 14, color: '#16A34A' }}><Bhd v={p.totalProfitShare || 0}/></div>
-                </div>
-                <div>
-                  <span style={{ fontSize: 11, color: '#6B7280' }}>Balance</span>
-                  <div className="font-mono" style={{ fontSize: 14, color: (p.balance || 0) >= 0 ? '#0F0F10' : '#DC2626' }}><Bhd v={p.balance || 0}/></div>
+                <div className="flex items-center" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  {/* v0.8.101 S2 — Gesellschafter-Geld nur mit Zahlungsrecht (dieselbe Regel prüfen Speicherfolge und PC2). */}
+                  {canPay && <>
+                    <Button variant="secondary" onClick={() => openTx(p.id, 'INVESTMENT')} data-partner-tx-open="INVESTMENT"><TrendingUp size={12} /> Invest</Button>
+                    <Button variant="secondary" onClick={() => openTx(p.id, 'WITHDRAWAL')} data-partner-tx-open="WITHDRAWAL"><TrendingDown size={12} /> Withdraw</Button>
+                    <Button variant="ghost" onClick={() => openTx(p.id, 'PROFIT_DISTRIBUTION')} data-partner-tx-open="PROFIT_DISTRIBUTION"><Gift size={12} /> Profit Share</Button>
+                  </>}
+                  <Button variant="ghost" onClick={() => { setEditPartner(p); setEditForm({ ...p }); }}>Edit</Button>
+                  <Button variant="ghost" onClick={() => setHistoryId(p.id)}>History</Button>
+                  <span style={{ fontSize: 12, color: '#6B7280', marginLeft: 6 }}>Share <b style={{ color: '#0F0F10', fontSize: 16, fontWeight: 500 }}>{p.sharePercentage}%</b></span>
                 </div>
               </div>
 
-              {/* Partner Etappe 6 — Partnerkonto: Kapital und Artikel getrennt, Gesamtsaldo darunter. */}
-              <PartnerAccountBox capital={p.balance || 0} items={itemOverview.find(o => o.partnerId === p.id)} partnerName={p.name} />
-
-              {/* PARTNER-ITEMS — gemeinsam gekaufte Artikel dieses Partners (getrennt vom Kapital oben). */}
-              {(() => {
-                const items = itemOverview.find(o => o.partnerId === p.id);
-                return items ? <PartnerCardItems data={items} partnerName={p.name} onAction={setItemAction} /> : null;
-              })()}
-
-              <div className="flex gap-2" style={{ paddingTop: 12, borderTop: '1px solid #E5E9EE', flexWrap: 'wrap' }}>
-                {/* v0.8.101 S2 — Gesellschafter-Geld nur mit Zahlungsrecht (dieselbe Regel prüfen Speicherfolge und PC2). */}
-                {canPay && <>
-                  <Button variant="secondary" onClick={() => openTx(p.id, 'INVESTMENT')} data-partner-tx-open="INVESTMENT"><TrendingUp size={12} /> Invest</Button>
-                  <Button variant="secondary" onClick={() => openTx(p.id, 'WITHDRAWAL')} data-partner-tx-open="WITHDRAWAL"><TrendingDown size={12} /> Withdraw</Button>
-                  <Button variant="ghost" onClick={() => openTx(p.id, 'PROFIT_DISTRIBUTION')} data-partner-tx-open="PROFIT_DISTRIBUTION"><Gift size={12} /> Profit Share</Button>
-                </>}
-                <Button variant="ghost" onClick={() => { setEditPartner(p); setEditForm({ ...p }); }}>Edit</Button>
-                <Button variant="ghost" onClick={() => setHistoryId(p.id)}>History</Button>
-              </div>
-
-              {/* Recent transactions for this partner */}
-              {transactions.filter(t => t.partnerId === p.id).slice(0, 4).length > 0 && (
-                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #E5E9EE' }}>
-                  <span className="text-overline" style={{ marginBottom: 6, display: 'block' }}>RECENT</span>
-                  {transactions.filter(t => t.partnerId === p.id).slice(0, 4).map(t => (
-                    <div key={t.id} className="flex justify-between items-center" style={{ padding: '4px 0', fontSize: 11 }}>
-                      <div>
-                        <span className="font-mono" style={{ color: '#0F0F10' }}>{t.transactionNumber}</span>
-                        <span style={{ color: '#6B7280', marginLeft: 8 }}>{t.transactionDate}</span>
+              {/* Partner Etappe 6 — Partnerkonto: Kapital und Artikel getrennt, Gesamtsaldo daneben; Details = Kapitalkonto. */}
+              <PartnerAccountBox capital={p.balance || 0} items={itemOverview.find(o => o.partnerId === p.id)} partnerName={p.name}>
+                <span className="text-overline" style={{ fontSize: 10 }}>CAPITAL ACCOUNT</span>
+                {stat('Invested', p.totalInvested || 0, '#16A34A')}
+                {stat('Withdrawn', p.totalWithdrawn || 0, '#DC2626')}
+                {stat('Profit share', p.totalProfitShare || 0, '#16A34A')}
+                {stat('Balance', p.balance || 0, (p.balance || 0) >= 0 ? '#0F0F10' : '#DC2626')}
+                {recent.length > 0 && (
+                  <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #E5E9EE' }}>
+                    <span className="text-overline" style={{ fontSize: 10 }}>RECENT</span>
+                    {recent.map(t => (
+                      <div key={t.id} className="flex justify-between items-center" style={{ padding: '3px 0', fontSize: 11 }}>
+                        <div>
+                          <span className="font-mono" style={{ color: '#0F0F10' }}>{t.transactionNumber}</span>
+                          <span style={{ color: '#6B7280', marginLeft: 8 }}>{t.transactionDate}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span style={{ color: t.type === 'INVESTMENT' ? '#16A34A' : '#DC2626' }}>{t.type === 'INVESTMENT' ? '+' : '−'}<Bhd v={t.amount}/> BHD</span>
+                          <button {...primaryOnlyDeleteProps()} onClick={() => { if (blockDeleteOnClient()) return; deleteTransaction(t.id); }} className="cursor-pointer" style={{ background: 'none', border: 'none', color: '#9CA3AF', fontSize: 11 }}>×</button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span style={{
-                          color: t.type === 'INVESTMENT' ? '#16A34A' : '#DC2626',
-                        }}>{t.type === 'INVESTMENT' ? '+' : '−'}<Bhd v={t.amount}/> BHD</span>
-                        <button {...primaryOnlyDeleteProps()} onClick={() => { if (blockDeleteOnClient()) return; deleteTransaction(t.id); }} className="cursor-pointer" style={{ background: 'none', border: 'none', color: '#9CA3AF', fontSize: 11 }}>×</button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </PartnerAccountBox>
             </Card>
-          ))}
+            );
+          })}
         </div>
       )}
 
