@@ -1,4 +1,7 @@
-# Release-Vorbereitung v0.8.139 (17.12.2026) — noch nicht freigegeben
+# Release-Vorbereitung v0.8.139 (17.–18.12.2026) — noch nicht freigegeben
+
+**Aktueller Kandidat (18.12.): `9eb26076` + Doku-Commit** — 8 Ausgangs-Commits + Partner-Integration (6) + E2E (c410f98d) +
+Saldo-Texte (9eb26076). TARGETED_REGRESSION_GREEN. Kein Versionssprung, kein Build, nichts gepusht; Schritt 3 unten erst auf Freigabe.
 
 Stand: Zweig `fix/kleine-korrekturen-0136` (desktop-b1), Code `d3ff3426` + Testpins/Doku (dieser Commit).
 Basis: v0.8.138 (`main` 57624488, Tag → 8a14c8be). Kein Versionssprung, kein signierter Build, nichts gepusht.
@@ -121,3 +124,25 @@ seit 764b4953 keine Datei dieser Bereiche geändert (Diff: nur Partner-UI, Colle
 Partnerzahlung, Zahlungsrecht-Erkennung). Status: **TARGETED_REGRESSION_GREEN auf 3ff570c7 (+ E2E-Datei)**, nicht gebumpt/gepusht.
 Bestätigt: (1) E2E Primary/PC2 jetzt erbracht; (2) Release-Prüfung auf neuem Kopf hiermit nachgezogen; (3) Einkaufs-Artikelauswahl
 bewusst ohne Partner-Badge (nur Sales verlangt).
+
+## Nachtrag 18.12. — Partner-Saldo-Texte (Owner-Auftrag, Release kurz angehalten)
+
+Commit **9eb26076**: eine Quelle `src/core/partners/partner-balance-text.ts`. Nur Anzeige, Farben unverändert, keine Logik/Buchung.
+- „LATAIF owes partner" → **We need to pay [Partnername]**; „Partner owes LATAIF" → **[Partnername] needs to pay us**; ausgeglichen
+  („Balanced"/„settled"/„nothing open") → **No outstanding balance**; Summen über Partner → **We need to pay partners** / **Partners need to pay us**.
+- Stellen: Partnerseite (Kontobox, Kacheln, Filterchips, Legende, Artikelzeilen, Karte), Item Details + Purchase Details (eingebettetes
+  Panel, Zahlungs-/Direkt-/Verrechnungsdialog), Kundenkonto (Partnerblock, Verrechnungsliste), Settle-Balance-Dialog, Ownership-Dialog,
+  Business Reports (Payables/Receivables-Kacheln + Excel-Zeilen). Statuspille „Settled — no outstanding balance".
+- Unverändert (bewusst): Kunden-/Agent-Salden („client owes", „Agent owes us") — keine Partnertexte; Fehlermeldungen des Kerns
+  (Abweisungstexte in item-participation-house/offsets) — Logikschicht, nicht angefasst.
+
+Prüfung: TS-Gate grün; Node 33/33 (alle `test/partner-items` inkl. neu `partner-balance-text` 4/0, Kundenkonto, Reports, VAT, r3-Matrix);
+Preview (Partnerseite, Item Details pv-o1/pv-o2, Business Reports) nur neue Texte, keine alten; E2E-Build 9eb26076 (Client 4d607aeb…,
+Primary 0e9b853f…): partner-settle-confirm 37/0, b23-purchase-offset 160/0, partner-integration 26/0. Alle übrigen Nachweise unberührt.
+
+### Release Notes v0.8.139 (Entwurf)
+- Partnerartikel überall erkennbar: lila „Partner · 50 %" in Collection/Inventory, Filter Own/Partner + Partnername, Kennzeichnung in der Rechnungs-Artikelauswahl.
+- Item Details und Purchase Details: Partner Information mit Kostenanteilen, Zahlungen (an LATAIF / direkt an Lieferant), Saldo; erfassen, bearbeiten, stornieren direkt dort.
+- New Purchase: optionale Partnerzahlung je Zeile (Not paid yet / Paid to LATAIF / Paid directly to supplier) — genau einmal gebucht.
+- Partnersalden in klaren Worten: „We need to pay …", „… needs to pay us", „No outstanding balance".
+- Retouren in Reports/Dashboard einheitlich; Invoice Date neben der Nummer; Purchases nach Einkaufsdatum; New Repair Desktop/Mobile einheitlich, Steinliste behoben; Produkt-Hover in Consignment/Approval.
