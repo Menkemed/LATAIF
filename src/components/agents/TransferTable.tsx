@@ -33,6 +33,7 @@ import {
   canUndoTransferConvert, convertTransferOnPrimary, convertTransfersOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
 } from '@/core/agents/transfer-house';
 import { productDisplayName } from '@/core/products/display-name';
+import { ProductTitleHover } from '@/components/products/ProductTitleHover';
 import { computeAgentTransferSale } from '@/core/agent/economics';
 import { useListState } from '@/hooks/useListNav';
 import { customerFullName } from '@/core/customers/customer-name';
@@ -145,7 +146,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     useInvoiceStore.getState().loadInvoices();
   }
 
-  const { products } = useProductStore();
+  const { products, categories } = useProductStore();
   const { customers } = useCustomerStore();
   const { invoices } = useInvoiceStore();
 
@@ -489,7 +490,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
               <span style={{ fontSize: 12, color: '#0F0F10' }}>{agent?.name || '—'}</span>
             )}
             <span style={{ fontSize: 12, color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {product ? productDisplayName(product) : '—'}
+              <ProductTitleHover product={product} categories={categories}>{product ? productDisplayName(product) : '—'}</ProductTitleHover>
             </span>
             <span className="font-mono" style={{ fontSize: 12, color: '#4B5563' }} title="Originally agreed price (Our Price)"><Bhd v={t.agentPrice || 0}/></span>
             <span className="font-mono" style={{ fontSize: 12, color: '#0F0F10' }}
@@ -773,7 +774,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                       }}>
                         <span className="font-mono" style={{ color: '#4B5563', fontSize: 11 }}>{t.transferNumber}</span>
                         <span style={{ color: '#0F0F10', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {product ? productDisplayName(product) : '—'}
+                          <ProductTitleHover product={product} categories={categories}>{product ? productDisplayName(product) : '—'}</ProductTitleHover>
                         </span>
                         <span className="font-mono" style={{ color: '#0F0F10' }}>
                           <Bhd v={t.settlementAmount || 0}/> BHD

@@ -49,6 +49,7 @@ import { groupsOf, groupStatusLine, pieceLabel, pickAvailablePieces } from '@/co
 import { useAiIdentifyGate } from '@/core/ai/ai-availability';
 import { productDisplayName, brandModelHidden } from '@/core/products/display-name';
 import { StonesEditor } from '@/components/products/StonesEditor';
+import { ProductTitleHover } from '@/components/products/ProductTitleHover';
 import { editableAttributes } from '@/core/products/field-contract';
 import { normalizeStoneAttributes, mergeAiAttributes } from '@/core/products/stones';
 import { useListState } from '@/hooks/useListNav';
@@ -745,7 +746,7 @@ export function ConsignmentList() {
                         {gCust ? customerFullName(gCust) : '\u2014'}
                       </td>
                       <td style={{ padding: '14px 18px' }}>
-                        <span style={{ fontSize: 13, color: '#0F0F10' }}>{gProd ? productDisplayName(gProd) : '\u2014'}</span>
+                        <span style={{ fontSize: 13, color: '#0F0F10' }}><ProductTitleHover product={gProd} categories={categories}>{gProd ? productDisplayName(gProd) : '\u2014'}</ProductTitleHover></span>
                         <span data-consignment-group-status style={{ fontSize: 11, color: '#6B7280', display: 'block', marginTop: 2 }}>{groupStatusLine(g)}</span>
                       </td>
                       <td style={{ padding: '14px 18px' }}>
@@ -820,7 +821,7 @@ export function ConsignmentList() {
                     </td>
                     <td style={{ padding: '14px 18px' }}>
                       <div>
-                        <span style={{ fontSize: 13, color: '#0F0F10' }}>{prodLabel}</span>
+                        <span style={{ fontSize: 13, color: '#0F0F10' }}><ProductTitleHover product={prod} categories={categories}>{prodLabel}</ProductTitleHover></span>
                         {prod?.sku && (
                           <span className="font-mono" style={{ fontSize: 11, color: '#6B7280', display: 'block', marginTop: 2 }}>{prod.sku}</span>
                         )}
