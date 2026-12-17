@@ -42,6 +42,7 @@ import { usePermission } from '@/hooks/usePermission';
 import { SettleBalanceLauncher } from '@/components/parties/SettleBalanceLauncher';
 import { loadPurchaseIdentityPhoto, purchaseIdentityDataUrl, revokeIdentityPhoto, type IdentityPhotoView } from '@/core/identity/identity-photo-view';
 import { productDisplayName } from '@/core/products/display-name';
+import { PartnerItemInfo } from '@/components/partners/PartnerItemInfo';
 
 function fmt(v: number): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -495,6 +496,9 @@ export function PurchaseDetail() {
             })}
           </div>
         </Card></div>
+
+        {/* PARTNER-INTEGRATION (17.12.2026) — Partnerartikel dieses Einkaufs: Zahlungsstand, erfassen/bearbeiten/stornieren hier. */}
+        {purchase.participations && purchase.participations.length > 0 && <PartnerItemInfo purchaseId={purchase.id} />}
 
         {/* Payments */}
         <div style={{ marginTop: 20 }}><Card>
