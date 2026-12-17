@@ -93,3 +93,43 @@ gezielte Regression aller berührten Pfade (Partner, Einkauf, Verrechnung, Zusat
 - Programm nicht gestartet. Nicht veröffentlicht, kein Push, kein Tag, nicht installiert.
 
 **V0138_RELEASE_READY** (17.12.2026) — wartet auf Owner-Freigabe für Push/Veröffentlichung/Installation.
+
+## Produktionsabschluss v0.8.138 (17.12.2026)
+
+### Veröffentlichung (Owner-Freigabe 17.12.)
+- origin/main Fast-Forward `9faefb14` → `464b9231`; annotierter Tag `v0.8.138` → Build-Commit `8a14c8be`.
+- GitHub Release „LATAIF v0.8.138" Public Latest (kein Entwurf) mit Setup, `.sig`, `latest.json` aus dem Staging, unverändert.
+- Öffentlicher Download, `.sig` und `releases/latest/download/latest.json` byte-gleich mit dem Staging; Setup SHA-256
+  `bef37f77…`; latest.json Version 0.8.138, URL → v0.8.138, Signatur = .sig; `releases/latest` → v0.8.138.
+
+### Sicherung vor der Installation
+- `2026-12-17_vor-v0.8.138` auf E: und F:, App geschlossen, keine WAL/SHM im Datenordner, 2773 Dateien, Manifeste gleich,
+  beide unabhängig geprüft (`pruefen`: alle Dateien, integrity_check beider Datenbanken ok).
+- Installations-Probe (`install-0138.ps1 -Probe`) bestanden.
+
+### Installation (Primary, Owner-Freigabe „Installieren")
+- `/S /UPDATE` aus `E:\LATAIF\Installer\v0.8.138` (= öffentlicher Download), ExitCode 0; Version 0.8.138, Registrierung
+  „LATAIF 0.8.138" `E:\LATAIF\App`; beide Datenbanken danach byte-gleich mit der Sicherung. App nicht gestartet.
+- Installierte `lataif.exe` SHA-256 `8653f86b…` (Build `172ece3c…` + Bundle-Typ-Marke, wie bei v0.8.137).
+- Erststart durch den Owner (17.12., 15:03).
+
+### Nachprüfung nach Erststart (nur lesend, stabile Kopie, App geschlossen): 29/2, beide erklärt
+- Datenbanken heil; kein neues Schema; keine fachliche Zeile geändert; Hauptbuch: Salden unverändert, ausgeglichen;
+  Medien 2198 Dateien gleich, keine Migration/Löschung; Recovery-Spiegel wie Sicherung (16 Tabellen, 91 Zeilen).
+- **P6-Stichtag** einmal gesetzt (`2026-12-17T12:03:13Z`, `system`); Partnerbewegungen und 6 Anteile wie Sicherung.
+- C1: 0 Foto-Aufträge bereinigt (keiner älter als 30 Tage), nicht erledigte unverändert (2 → 2).
+- ✗ 1 „laufende App hält LATAIF-AKTIV.lock": erwartet, die Prüfung lief bei **geschlossener** App.
+- ✗ 2 „keine historische Bereinigung": 14 Changelog-Zeilen nur Feld `synced` 0 → 1 und 14 neue Server-Changelog-Zeilen —
+  die 14 Änderungen des Owners vom 17.12. vormittags (Artikel 2, Rechnungen 2, Rechnungszeile 1, Zahlung 1, Kunde 1,
+  Hauptbuch 7) standen beim Schließen noch im Ausgangskorb und wurden beim Erststart normal hochgeladen. Kein Inhalt
+  geändert, keine Zeile weg; Ausgangskorb danach leer (0 unsynced).
+- Werkzeug: Scratchpad `v0138/nach-install-0138.cjs` (Log `nach-install-0138.log`).
+
+### Abschlusssicherung
+- `2026-12-17_nach-v0.8.138` auf E: und F:, App geschlossen, 2773 Dateien, beide Ziele geprüft ok.
+
+**V0138_CANONICALLY_CLOSED** (17.12.2026).
+
+### Offen
+- PC2 auf 0.8.138 aktualisieren (vorher Ausgangskorb prüfen); bis dahin arbeitet er abwärtskompatibel mit dem Primary.
+- `image-store-migration` „A Mobile" weiterhin dokumentiert; `CLEAN_TEST_BASELINE_READY` nicht gesetzt.
