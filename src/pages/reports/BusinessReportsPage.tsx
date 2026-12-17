@@ -225,6 +225,34 @@ export function BusinessReportsPage() {
       </span>
     );
   };
+  // RETURNS-REPORTS Feinschliff (Owner 17.12.) — Betrag je Rechnung nach Retouren, nach DERSELBEN Regel wie die
+  // Kennzahlen oben: Gross − Retourenbetrag; Profit/Cost anteilig (Betrag/Gross), mit Kategorie-Filter je Zeile nach
+  // zurückgegebener Menge. So ergibt die Summe der Liste genau die Kennzahl.
+  const zurueckByLine = useMemo(() => returnedByInvoiceLine(periodFinalInvoices, salesReturns), [periodFinalInvoices, salesReturns]);
+  const nachRetoure = (i: ReportInvoice) => {
+    const rs = invoiceReturnState(i, salesReturns);
+    const g = i.grossAmount || 0;
+    return { rs, grossRest: g - rs.amount, ratio: g > 0 ? rs.amount / g : 0 };
+  };
+  const profitCostOf = (i: ReportInvoice) => {
+    const ls = catF ? categoryLinesOf(i) : null;
+    const pr = ls ? ls.reduce((s, l) => s + lineProfit(l), 0) : profitOfInvoice(i);
+    const co = ls ? ls.reduce((s, l) => s + lineCost(l), 0) : effectiveCost(i);
+    let prRest = pr, coRest = co;
+    if (ls) {
+      prRest = 0; coRest = 0;
+      for (const l of ls) {
+        const rest = 1 - Math.min(1, (zurueckByLine.get(l.id)?.qty || 0) / Math.max(1, l.quantity || 1));
+        prRest += lineProfit(l) * rest; coRest += lineCost(l) * rest;
+      }
+    } else {
+      const { ratio } = nachRetoure(i);
+      prRest = pr - pr * ratio; coRest = co - co * ratio;
+    }
+    return { ls, pr, co, prRest, coRest };
+  };
+  const strike = (v: number) => <span data-report-amount-before-return style={{ textDecoration: 'line-through', color: '#9CA3AF', marginRight: 6 }}><Bhd v={v}/></span>;
+  const fullyReturnedCount = periodFinalInvoices.filter(i => invoiceReturnState(i, salesReturns).state === 'RETURNED').length;
   const customerNameOf = (customerId?: string | null): string => {
     const c = customerId ? customers.find(x => x.id === customerId) : undefined;
     return c ? customerFullName(c) || c.company || '\u2014' : '\u2014';
@@ -821,7 +849,8 @@ export function BusinessReportsPage() {
       {active === 'sales' && (
         <div style={{ display: 'grid', gap: 16 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16 }}>
-            <MetricCard label="INVOICES (FINAL)" value={String(salesReport.count)} />
+            <MetricCard label="INVOICES (FINAL)" value={String(salesReport.count)}
+              sub={fullyReturnedCount > 0 ? <span data-report-fully-returned-count={fullyReturnedCount} style={{ color: '#A32D2D' }}>incl. {fullyReturnedCount} fully returned</span> : undefined} />
             <MetricCard label="GROSS REVENUE" value={`${fmt(salesReport.gross)} BHD`} />
             <MetricCard label="NET REVENUE" value={`${fmt(salesReport.net)} BHD`} />
           </div>
@@ -843,10 +872,13 @@ export function BusinessReportsPage() {
           </Card>
           <PeriodInvoiceList title="INVOICES IN PERIOD (FINAL)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
             onOpen={id => navigate(`/invoices/${id}`)}
-            amountOf={i => ({ label: 'Gross', node: <><Bhd v={i.grossAmount}/> BHD</>, extra: returnBadgeOf(i) ?? undefined })}
-            footer={<ListTotal label={Math.abs(periodFinalInvoices.reduce((s, i) => s + i.grossAmount, 0) - salesReport.gross) > 0.0005
-              ? 'Total of listed invoices (before returns — the Gross Revenue above deducts returns)' : 'Total of listed invoices'}
-              value={periodFinalInvoices.reduce((s, i) => s + i.grossAmount, 0)} />} />
+            amountOf={i => {
+              const { rs, grossRest } = nachRetoure(i);
+              return { label: 'Gross', extra: returnBadgeOf(i) ?? undefined,
+                node: rs.state ? <>{strike(i.grossAmount)}<span data-report-amount-after-return><Bhd v={grossRest}/></span> BHD</> : <><Bhd v={i.grossAmount}/> BHD</> };
+            }}
+            footer={<ListTotal label="Total of listed invoices (after returns) = Gross Revenue"
+              value={periodFinalInvoices.reduce((s, i) => s + nachRetoure(i).grossRest, 0)} />} />
         </div>
       )}
 
@@ -935,15 +967,16 @@ export function BusinessReportsPage() {
             invoices={profitListInvoices} customerNameOf={customerNameOf}
             onOpen={id => navigate(`/invoices/${id}`)}
             amountOf={i => {
-              const ls = catF ? categoryLinesOf(i) : null;
-              const pr = ls ? ls.reduce((s, l) => s + lineProfit(l), 0) : profitOfInvoice(i);
-              const co = ls ? ls.reduce((s, l) => s + lineCost(l), 0) : effectiveCost(i);
+              const { ls, pr, co, prRest, coRest } = profitCostOf(i);
+              const geaendert = Math.abs(pr - prRest) > 0.0005 || Math.abs(co - coRest) > 0.0005;
               return {
                 label: 'Profit',
-                extra: <>{returnBadgeOf(i)}<span style={{ color: '#6B7280' }}>Cost: <Bhd v={co}/>{!ls && i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span></>,
-                node: <span style={{ color: pr >= 0 ? '#16A34A' : '#DC2626' }}>{pr >= 0 ? '+' : ''}<Bhd v={pr}/> BHD</span>,
+                extra: <>{returnBadgeOf(i)}<span style={{ color: '#6B7280' }}>Cost: {geaendert && strike(co)}<Bhd v={coRest}/>{!ls && i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span></>,
+                node: <span style={{ color: prRest >= 0 ? '#16A34A' : '#DC2626' }}>{geaendert && strike(pr)}<span data-report-amount-after-return>{prRest >= 0 ? '+' : ''}<Bhd v={prRest}/></span> BHD</span>,
               };
-            }} />
+            }}
+            footer={<ListTotal label="Total profit of listed invoices (after returns) = Total Profit (invoices)"
+              value={profitListInvoices.reduce((s, i) => s + profitCostOf(i).prRest, 0)} />} />
         </div>
       )}
 
@@ -1309,7 +1342,7 @@ function MovementsPanel({ sections, onOpen }: { sections: MovementSection[]; onO
   );
 }
 
-function MetricCard({ label, value, unit }: { label: string; value: string; unit?: string }) {
+function MetricCard({ label, value, unit, sub }: { label: string; value: string; unit?: string; sub?: React.ReactNode }) {
   return (
     <Card>
       <span className="text-overline" style={{ display: 'block', marginBottom: 6 }}>{label}</span>
@@ -1317,6 +1350,7 @@ function MetricCard({ label, value, unit }: { label: string; value: string; unit
         {value}
         {unit && <span style={{ fontSize: 14, color: '#6B7280', marginLeft: 6 }}>{unit}</span>}
       </div>
+      {sub && <div style={{ fontSize: 12, marginTop: 4 }}>{sub}</div>}
     </Card>
   );
 }

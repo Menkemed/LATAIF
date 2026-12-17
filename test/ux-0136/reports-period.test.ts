@@ -63,7 +63,7 @@ check('R8 Kategorie-Filter wirkt auf Inventory', br.includes('&& (!catF || p.cat
 check('R9 Exporte enthalten die Einzellisten + Zeitraum/Filter im Titel', br.includes('const detail = buildDetailRows();') && br.includes('[...built.rows, [\'\'], ...detail]') && br.includes("${periodFrom || 'start'} – ${periodTo || 'today'}"));
 check('R10 Stock by Category: eindeutiger Schlüssel (Kategorie-ID)', br.includes('<div key={c.id} className="flex justify-between items-center"') && !br.includes('<div key={c.name} className="flex justify-between items-center" style={{ padding: \'10px 0\', borderBottom: \'1px solid #E5E9EE\', fontSize: 13 }}>\n                <span style={{ color: \'#0F0F10\' }}>{c.name}</span>\n                <div className="flex gap-6">\n                  <span style={{ color: \'#6B7280\' }}>{c.count} items'));
 check('R11 Tagesfelder vergleichen Ortszeit-Tage (kein UTC-Abschneiden)', !/periodRange\.(from|to)\.(slice|split)/.test(br) && br.includes('periodDays.from'));
-check('R12 Sales-Liste: Summe mit Hinweis „vor Retouren"', br.includes('Total of listed invoices (before returns'));
+check('R12 Sales-Liste: Summe nach Retouren = Gross Revenue (Owner 17.12.)', br.includes('Total of listed invoices (after returns) = Gross Revenue') && br.includes('nachRetoure(i).grossRest'));
 
 console.log(`\nUX-0136 REPORTS: ${pass} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);
