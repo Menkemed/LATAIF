@@ -83,3 +83,24 @@ Werkzeuge im Scratchpad `441212328130/scratchpad/v0139/`: `install-0139.ps1` (au
 - Dashboard/Reports: Retouren jetzt nach Rechnungsmonat statt Erstattungsdatum (gewollt); Produktion hat 0 Retouren → keine sichtbare Änderung heute.
 - Echtes Telefon nicht im Lauf (Edge mit der echten /mobile-Seite des gebauten Primary) → Schritt 7.
 - `CLEAN_TEST_BASELINE_READY` nicht gesetzt; gültig ist `TARGETED_REGRESSION_GREEN`.
+
+## Nachtrag 17.12. — Release zurückgestellt: Partner-Integration (lokal, nicht abgenommen)
+
+Owner: Prüfung 764b4953 akzeptiert, **nicht freigeben**; zuerst Integration des bestehenden Partner-Systems. Keine neue
+Buchhaltungslogik: Anzeige aus `partnerItemsOverview`, Handlungen = derselbe `PartnerItemsPanel` (eingebettet), Zahlung beim
+Anlegen = dieselbe `recordItemMovementInHouse` in der Einkaufs-Transaktion. VAT/NBR/Rechte/Lieferantenabrechnung unverändert.
+
+| Commit | Aufgabe |
+|---|---|
+| 1a961115 | 1 Collection: lila „Partner · 50%“ (Karte + Modellkarte), Filter All/Own/Partner items + Partnername |
+| dcbfe14e | 2 Item Details „Partner Information“ (Kostenanteile LATAIF/Partner, Zahlungen/Balken, Saldo, Verkauf, Settle, Links) |
+| 4e9ec448 | 3 New Purchase: Partnerzahlung je Partner/Zeile (Not paid yet / Paid to LATAIF / Paid directly to supplier) |
+| b9001d31 | 4 Purchase Details: Partnerartikel + Zahlungen erfassen/bearbeiten/stornieren |
+| 4bcd250f | 5 Verkaufs-Artikelauswahl: Badge „Partner · x%“ |
+
+Tests: `partner-tags` 13/0, `partner-purchase-create-payment` 20/0 (Not paid, LATAIF, Überzahlung → Guthaben, direkt an Lieferant,
+gemischter Einkauf mit zwei Partnern, 6 Abweisungen ohne halbe Buchung, PC2 einmal + Wiederholung, SALES ohne Zahlungsrecht);
+gezielte Node-Regression aller Konsumenten 172/172 Suiten rc=0; TS-Gate grün. Preview (Vite 5175): Kennzeichnung/Filter,
+Item Details, Purchase Details (Einlage + Storno), New Purchase mit Zahlung 600 → Guthaben 100 geprüft.
+**Offen vor Release:** Owner-Abnahme der Preview; E2E am gemeinsamen Build (Primary + PC2) für New Purchase mit Partnerzahlung
+und Item/Purchase Details; danach Release-Prüfung v0.8.139 auf neuem Kopf aktualisieren.
