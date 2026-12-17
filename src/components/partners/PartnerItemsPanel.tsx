@@ -2,7 +2,7 @@
 // nachträglich aktivierter Kosten), Beiträge, Auszahlungen, Gewinn (rechnerisch / freigegeben) und der
 // offene Ausgleich; darüber die Summen je Partner. Alle Handlungen gehen am Hauptrechner direkt, auf
 // PC2 als geprüfter Befehl — gebucht wird immer am Hauptrechner.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -44,12 +44,14 @@ const KIND_LABEL: Record<string, string> = {
 interface MoveForm { item: PartnerItemView; partnerId: string; partnerName: string; kind: 'CONTRIBUTION' | 'PAYOUT'; replaces?: string }
 interface OffsetForm { partner: PartnerItemsOfPartner; from: string; to: string }
 
-export function PartnerItemsPanel({ overview, partners = [], action = null, onActionDone, focus = null }: {
+export function PartnerItemsPanel({ overview, partners = [], action = null, onActionDone, focus = null, embedded = null }: {
   overview: PartnerItemsOfPartner[]; partners?: Partner[];
   /** Aus Receivables/Payables: diese Zeile aufklappen und zeigen. */
   focus?: { partnerId: string; purchaseLineId: string } | null;
   /** Eine Handlung aus der Partnerkarte: öffnet hier denselben Dialog wie der Knopf in der Tabelle. */
   action?: PartnerItemAction | null; onActionDone?: () => void;
+  /** PARTNER-INTEGRATION — eingebettet (Item Details / Purchase Details): eigener Titel, ohne Kacheln/Filter, Partnername verlinkt, Zeilen offen. */
+  embedded?: { title: string; children?: ReactNode } | null;
 }) {
   const w = useSharedWrites();
   // v0.8.101 S2 — Geld mit dem Partner (Beitrag, Rückzahlung, Auszahlung, Storno) nur mit Zahlungsrecht; Abrechnen bleibt frei.
@@ -195,7 +197,8 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
 
   return (
     <div style={{ marginTop: 28 }} data-partner-items>
-      <span className="text-overline" style={{ marginBottom: 10, display: 'block' }}>JOINTLY BOUGHT ITEMS</span>
+      <span className="text-overline" style={{ marginBottom: 10, display: 'block' }}>{embedded ? embedded.title : 'JOINTLY BOUGHT ITEMS'}</span>
+      {embedded?.children}
       <WriteError text={fehler} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {overview.map((p) => (
@@ -207,18 +210,18 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
               return (<>
             <div className="flex items-start justify-between" style={{ marginBottom: 10 }} data-partner-items-partner={p.partnerId}>
               <h3 style={{ fontSize: 16, color: '#0F0F10', fontWeight: 500 }}>
-                {p.name}{!p.active && <span style={{ fontSize: 11, color: '#9CA3AF', marginLeft: 8 }}>(inactive)</span>}
+                {embedded ? <RefLink to={`/partners?partner=${p.partnerId}`} text={p.name} attr={{ 'data-partner-name-link': p.partnerId }} /> : p.name}{!p.active && <span style={{ fontSize: 11, color: '#9CA3AF', marginLeft: 8 }}>(inactive)</span>}
               </h3>
-              {p.owedToPartner > 0 && p.owedByPartner > 0 && (
+              {!embedded && p.owedToPartner > 0 && p.owedByPartner > 0 && (
                 <Button variant="ghost" disabled={busy} onClick={() => openOffset(p)} data-partner-items-offset={p.partnerId}>Offset items</Button>
               )}
             </div>
-            <PartnerOverviewHeader p={p} filter={v.filter} setFilter={(filter) => set({ filter })} sort={v.sort} setSort={(sort) => set({ sort })}
-              text={v.text} setText={(text) => set({ text })} />
+            {!embedded && <PartnerOverviewHeader p={p} filter={v.filter} setFilter={(filter) => set({ filter })} sort={v.sort} setSort={(sort) => set({ sort })}
+              text={v.text} setText={(text) => set({ text })} />}
             {shown.length === 0 && <div style={{ fontSize: 12, color: '#6B7280', padding: '10px 0' }} data-partner-items-empty>No items match.</div>}
             {shown.map((it) => {
               const key = `${p.partnerId}:${it.purchaseLineId}`;
-              const expanded = !!openRows[key];
+              const expanded = openRows[key] ?? !!embedded;
               return (
                 <div key={key} style={{ borderTop: '1px solid #E5E9EE', background: key === focusKey ? 'rgba(180,83,9,0.05)' : undefined }} data-partner-item={it.purchaseLineId} data-partner-item-key={key}>
                   <PartnerItemSummary it={it} partnerId={p.partnerId} partnerName={p.name} expanded={expanded} onToggle={() => setOpenRows({ ...openRows, [key]: !expanded })}

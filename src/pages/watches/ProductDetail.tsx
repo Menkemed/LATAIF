@@ -26,6 +26,8 @@ import { confirmAiIdentificationInHouse } from '@/core/products/ai-confirm';
 import { primaryOnlyDeleteProps, blockDeleteOnClient } from '@/core/data/primary-only';
 import { StockAdjustmentPanel } from '@/components/products/StockAdjustmentPanel';
 import { ItemCostsPanel } from '@/components/products/ItemCostsPanel';
+import { PartnerItemInfo } from '@/components/partners/PartnerItemInfo';
+import { PartnerTag, usePartnerTags } from '@/components/partners/PartnerTag';
 import { ModelSection } from '@/components/products/models/ModelSection';
 import { updatePayload, PRODUCT_UPDATE_FIELDS } from '@/core/data/write-payloads';
 import { useInvoiceStore } from '@/stores/invoiceStore';
@@ -71,6 +73,7 @@ export function ProductDetail() {
 
 function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const partnerTags = usePartnerTags(false);
   const navigate = useNavigate();
   const goBack = useGoBack('/collection');
   // LIST NAVIGATION UX (v0.8.98) — nach dem Löschen: kam man direkt aus der Liste, zurück dorthin (Suche, Filter,
@@ -1114,7 +1117,7 @@ function ProductDetailPage() {
             ) : (
               <>
                 <span className="text-overline">{productDisplayLines(product).overline}</span>
-                <h1 className="font-display" style={{ fontSize: 32, color: '#0F0F10', marginTop: 4, lineHeight: 1.2 }}>{productDisplayLines(product).title}</h1>
+                <h1 className="font-display" style={{ fontSize: 32, color: '#0F0F10', marginTop: 4, lineHeight: 1.2 }}>{productDisplayLines(product).title}{partnerTags.has(product.id) && <> <PartnerTag tags={partnerTags.get(product.id)} size="md" /></>}</h1>
                 {product.sku && <span className="font-mono" style={{ fontSize: 13, color: '#4B5563', display: 'block', marginTop: 8 }}>{product.sku}</span>}
                 <div className="flex items-center gap-4" style={{ marginTop: 12, flexWrap: 'wrap' }}>
                   <StatusDot status={product.stockStatus} />
@@ -1870,6 +1873,9 @@ function ProductDetailPage() {
             )}
           </Card>
         </div>
+
+        {/* PARTNER-INTEGRATION (17.12.2026) — gemeinsam gekauft: Anteile, Kostenanteile, Zahlungen, Saldo, Verkauf, Handlungen. */}
+        {!editing && <PartnerItemInfo productId={product.id} />}
 
         {/* ADDITIONAL COSTS & ITEM HISTORY (Owner 11.12.2026) — ersetzt die bisherige „Repair History": Reparaturen (eigene und
             Kundenaufträge), Zusatzkosten (immer eine Ausgabe), Arbeiten ohne Kosten — chronologisch, mit Übersicht. Erfassen/Ändern

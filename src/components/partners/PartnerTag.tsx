@@ -7,10 +7,10 @@ import { partnerTagsByProduct, partnerTagText, type PartnerTag as Tag } from '@/
 export const PARTNER_LILAC = { fg: '#534AB7', bg: '#EEEDFE', border: '#CECBF6' };
 
 /** productId → Partner-Kennzeichnung; lädt die Partner-Übersicht einmal, falls noch leer. */
-export function usePartnerTags(): Map<string, Tag[]> {
+export function usePartnerTags(load = true): Map<string, Tag[]> {
   const { itemOverview, loadPartners } = usePartnerStore();
   // Beim Öffnen der Seite frisch (wie jede Liste) — so stimmt die Kennzeichnung mit der Partnerseite überein.
-  useEffect(() => { loadPartners(); }, [loadPartners]);
+  useEffect(() => { if (load) loadPartners(); }, [load, loadPartners]);
   return useMemo(() => partnerTagsByProduct(itemOverview), [itemOverview]);
 }
 
