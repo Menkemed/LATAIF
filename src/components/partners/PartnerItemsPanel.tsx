@@ -3,7 +3,6 @@
 // offene Ausgleich; darüber die Summen je Partner. Alle Handlungen gehen am Hauptrechner direkt, auf
 // PC2 als geprüfter Befehl — gebucht wird immer am Hauptrechner.
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -21,6 +20,8 @@ import type { Partner } from '@/core/models/types';
 import { OwnershipChangeModal, type OwnershipTarget } from './OwnershipChangeModal';
 import { SettleSaleModal, type SettleTarget } from './SettleSaleModal';
 import type { PartnerItemAction } from './PartnerCardItems';
+import { PartnerOverviewHeader, PartnerItemSummary, filterAndSort, type ItemFilter, type ItemSort } from './PartnerItemOverview';
+import { useMediaScope } from '@/hooks/useMediaScope';
 
 const fmt = (v: number): string => v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
@@ -55,6 +56,8 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
   const { canRecordPayments: canPay } = usePermission();
   const [own, setOwn] = useState<{ mode: 'TAKEOVER' | 'CHANGE'; target: OwnershipTarget } | null>(null);
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const [view, setView] = useState<Record<string, { filter: ItemFilter; sort: ItemSort; text: string }>>({});
+  const { tenantId: mediaTenantId, branchId: mediaBranchId } = useMediaScope();
   const [form, setForm] = useState<MoveForm | null>(null);
   const [offset, setOffset] = useState<OffsetForm | null>(null);
   const [amount, setAmount] = useState('');
@@ -185,7 +188,6 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
     if (r.kind !== 'ok') setFehler(`${item.productLabel}: ${fehlertext(r)}`);
   }
 
-  const grid = '2.2fr 0.55fr 0.95fr 0.9fr 0.9fr 1fr 1fr 1.2fr';
 
   return (
     <div style={{ marginTop: 28 }} data-partner-items>
@@ -194,49 +196,29 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {overview.map((p) => (
           <Card key={p.partnerId}>
+            {(() => {
+              const v = view[p.partnerId] ?? { filter: 'ALL' as ItemFilter, sort: 'OPEN' as ItemSort, text: '' };
+              const set = (patch: Partial<typeof v>) => setView((x) => ({ ...x, [p.partnerId]: { ...v, ...patch } }));
+              const shown = filterAndSort(p.items, v.filter, v.sort, v.text);
+              return (<>
             <div className="flex items-start justify-between" style={{ marginBottom: 10 }} data-partner-items-partner={p.partnerId}>
-              <div>
-                <h3 style={{ fontSize: 16, color: '#0F0F10', fontWeight: 500 }}>
-                  {p.name}{!p.active && <span style={{ fontSize: 11, color: '#9CA3AF', marginLeft: 8 }}>(inactive)</span>}
-                </h3>
-                <div style={{ fontSize: 11, color: '#6B7280', marginTop: 4 }} data-partner-items-profit>
-                  Profit share: computed <Bhd v={p.profitComputed} /> · released <Bhd v={p.profitReleased} /> · paid out in total <Bhd v={p.paidOut} /> · contributed <Bhd v={p.contributed} />
-                </div>
-              </div>
-              <div style={{ textAlign: 'right', fontSize: 12 }} data-partner-items-total={p.openTotal.toFixed(3)}>
-                <div style={{ color: p.openTotal >= 0 ? '#0F0F10' : '#DC2626' }}>{openText(p.openTotal, p.name)}</div>
-                <div style={{ color: '#6B7280', fontSize: 11 }}>
-                  owed to partner <Bhd v={p.owedToPartner} /> · owed by partner <Bhd v={p.owedByPartner} />
-                </div>
-                {p.owedToPartner > 0 && p.owedByPartner > 0 && (
-                  <Button variant="ghost" disabled={busy} onClick={() => openOffset(p)} data-partner-items-offset={p.partnerId}>Offset items</Button>
-                )}
-              </div>
+              <h3 style={{ fontSize: 16, color: '#0F0F10', fontWeight: 500 }}>
+                {p.name}{!p.active && <span style={{ fontSize: 11, color: '#9CA3AF', marginLeft: 8 }}>(inactive)</span>}
+              </h3>
+              {p.owedToPartner > 0 && p.owedByPartner > 0 && (
+                <Button variant="ghost" disabled={busy} onClick={() => openOffset(p)} data-partner-items-offset={p.partnerId}>Offset items</Button>
+              )}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: grid, gap: 8, fontSize: 10, color: '#6B7280', paddingBottom: 6, borderBottom: '1px solid #E5E9EE' }}>
-              <span>ITEM</span><span>SHARE</span><span>COST SHARE</span><span>PAID IN</span><span>PAID OUT</span><span>PROFIT COMPUTED</span><span>PROFIT RELEASED</span><span>OPEN</span>
-            </div>
-            {p.items.map((it) => {
+            <PartnerOverviewHeader p={p} filter={v.filter} setFilter={(filter) => set({ filter })} sort={v.sort} setSort={(sort) => set({ sort })}
+              text={v.text} setText={(text) => set({ text })} />
+            {shown.length === 0 && <div style={{ fontSize: 12, color: '#6B7280', padding: '10px 0' }} data-partner-items-empty>No items match.</div>}
+            {shown.map((it) => {
               const key = `${p.partnerId}:${it.purchaseLineId}`;
               const expanded = !!openRows[key];
               return (
-                <div key={key} style={{ borderBottom: '1px solid #F0F1F3', background: key === focusKey ? 'rgba(180,83,9,0.05)' : undefined }} data-partner-item={it.purchaseLineId} data-partner-item-key={key}>
-                  <div style={{ display: 'grid', gridTemplateColumns: grid, gap: 8, fontSize: 12, padding: '8px 0', alignItems: 'center' }}>
-                    <button type="button" onClick={() => setOpenRows({ ...openRows, [key]: !expanded })} className="cursor-pointer flex items-center gap-1"
-                      style={{ background: 'none', border: 'none', textAlign: 'left', color: '#0F0F10', padding: 0 }} data-partner-item-toggle={it.purchaseLineId}>
-                      {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                      <span>{it.productLabel}</span>
-                      <span style={{ color: '#9CA3AF', fontSize: 11 }}>· {it.purchaseNumber}{it.quantity > 1 ? ` · ${it.quantity} pcs` : ''}</span>
-                    </button>
-                    <span>{it.sharePct} %</span>
-                    {/* v0.8.101 S1 — Altbestand: die enthaltene Vorsteuer ist keine „added cost"; nur echte Zusatzkosten (Reparatur …) heißen so. */}
-                    <span className="font-mono" data-partner-item-cost={(it.costShare + it.extraCostShare).toFixed(3)}><Bhd v={it.costShare + it.extraCostShare} />{(it.extraCostShare + it.inputVatInCostShare) !== 0 && <span style={{ fontSize: 10, color: '#9CA3AF' }}> incl. <Bhd v={it.extraCostShare + it.inputVatInCostShare} /> added cost</span>}</span>
-                    <span className="font-mono"><Bhd v={it.contributed} /></span>
-                    <span className="font-mono"><Bhd v={it.paidOut} /></span>
-                    <span className="font-mono"><Bhd v={it.profitComputed} /></span>
-                    <span className="font-mono"><Bhd v={it.profitShare} /></span>
-                    <span className="font-mono" style={{ color: it.open >= 0 ? '#0F0F10' : '#DC2626' }} data-partner-item-open={it.open.toFixed(3)}><Bhd v={it.open} /></span>
-                  </div>
+                <div key={key} style={{ borderTop: '1px solid #E5E9EE', background: key === focusKey ? 'rgba(180,83,9,0.05)' : undefined }} data-partner-item={it.purchaseLineId} data-partner-item-key={key}>
+                  <PartnerItemSummary it={it} partnerName={p.name} expanded={expanded} onToggle={() => setOpenRows({ ...openRows, [key]: !expanded })}
+                    tenantId={mediaTenantId} branchId={mediaBranchId} />
                   {(it.warnings.length > 0 || it.correctionPending) && (
                     <div style={{ fontSize: 11, color: '#B45309', paddingBottom: 6 }} data-partner-item-warning>
                       {it.correctionPending && 'Payouts wait until the settlement is corrected. '}{it.warnings.join(' · ')}
@@ -386,6 +368,8 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                 </div>
               );
             })}
+              </>);
+            })()}
           </Card>
         ))}
       </div>

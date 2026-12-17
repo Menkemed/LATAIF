@@ -1839,6 +1839,9 @@ export interface PartnerItemView {
   productId: string | null;
   productLabel: string;
   sku: string;
+  /** Nur Anzeige (Partnerseite): Artikelfotos und Lieferant des Einkaufs. */
+  productImages: string[];
+  supplierName: string;
   quantity: number;
   lineTotal: number;
   sharePct: number;
@@ -1904,16 +1907,22 @@ export interface PartnerItemsOfPartner {
   contributed: number;
 }
 
+function parseImages(v: unknown): string[] {
+  try { const a = JSON.parse(String(v ?? '[]')); return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+}
+
 /** Die Artikelbeteiligungen aller Partner einer Filiale — auch deaktivierter und früherer (historisch). */
 export function partnerItemsOverview(branchId: string, onlyPartnerId?: string): PartnerItemsOfPartner[] {
   const pairs = query(
     `SELECT DISTINCT ip.purchase_line_id, ip.partner_id, pr.name AS partner_name, pr.active AS partner_active,
             p.purchase_number, p.purchase_date, COALESCE(p.status, '') AS purchase_status, ip.purchase_id, ip.product_id,
-            pd.brand, pd.name AS product_name, pd.sku, pd.category_id AS product_category_id, pd.attributes AS product_attributes
+            pd.brand, pd.name AS product_name, pd.sku, pd.category_id AS product_category_id, pd.attributes AS product_attributes,
+            pd.images AS product_images, sup.name AS supplier_name
        FROM item_participations ip
        LEFT JOIN partners pr ON pr.id = ip.partner_id
        LEFT JOIN purchases p ON p.id = ip.purchase_id
        LEFT JOIN products pd ON pd.id = ip.product_id
+       LEFT JOIN suppliers sup ON sup.id = p.supplier_id
       WHERE ip.branch_id = ? AND ip.party = 'PARTNER' ${onlyPartnerId ? 'AND ip.partner_id = ?' : ''}
       ORDER BY pr.name, p.purchase_date DESC, p.purchase_number DESC`,
     onlyPartnerId ? [branchId, onlyPartnerId] : [branchId],
@@ -1972,6 +1981,7 @@ export function partnerItemsOverview(branchId: string, onlyPartnerId?: string): 
       purchaseDate: String(r.purchase_date ?? ''), purchaseStatus: String(r.purchase_status ?? ''),
       productId: r.product_id ? String(r.product_id) : null,
       productLabel: productDisplayName({ brand: r.brand as string, name: r.product_name as string, categoryId: r.product_category_id as string, attributes: r.product_attributes as string }) || 'Item',
+      productImages: parseImages(r.product_images), supplierName: String(r.supplier_name ?? ''),
       sku: String(r.sku ?? ''), quantity: last?.qty ?? 0, lineTotal: B(last?.valueF ?? 0), sharePct: (party?.shareBp ?? 0) / 100,
       costShare: B(party?.costShareF ?? 0),
       purchaseGross: B(lineGV.grossF), purchaseInputVat: B(lineGV.vatF),
