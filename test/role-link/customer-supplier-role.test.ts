@@ -362,7 +362,11 @@ const gegenparteien = (db: Db): string => all(db,
     // V3 (Owner 25.11.2026) — „Link to Client" / „Link Supplier" auf den Detailseiten: zeigt, welche Rolle schon vergeben
     // ist, und schreibt über denselben Weg wie „Use existing customer → Link this supplier" (`saveSupplierLinkToCustomer`).
     // Kein Betrag, kein Saldo, keine Buchung.
-    'components/suppliers/LinkSupplierClientModal.tsx'];
+    'components/suppliers/LinkSupplierClientModal.tsx',
+    // Partner Etappe 4 / P5 (Owner 16.12.2026) — „Take over by partner": die Übernahmerechnung geht an den Kunden, der
+    // AUSDRÜCKLICH mit dem Partner verknüpft ist (`partners.linked_customer_id`), wie bei partner-offsets.ts. Ohne Verknüpfung
+    // keine Übernahme durch den Partner; kein Abgleich über Name/Telefon.
+    'core/offsets/partner-takeover.ts'];
   ok(leser.every((p) => erlaubt.includes(p)), `ACCOUNTING kein Ledger-/Rechnungs-/Einkaufscode liest die Verknüpfung (${S(leser)})`);
   ok(!/linked_customer_id/.test(src('src/core/ledger/posting.ts')) && !/linked_customer_id/.test(src('src/core/ledger/queries.ts')), 'ACCOUNTING Buchung und Saldo kennen nur Art + Kennung');
   const ui = src('src/components/suppliers/UseCustomerAsSupplier.tsx');
