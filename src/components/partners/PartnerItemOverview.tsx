@@ -26,7 +26,14 @@ export function itemFacts(it: PartnerItemView) {
   const partnerDirect = live.filter((m) => m.kind === 'CONTRIBUTION' && m.method === 'direct').reduce((a, m) => a + m.amount, 0);
   const partnerPaidIn = Math.max(0, it.contributed - partnerDirect);
   const gross = it.purchaseGross || it.lineTotal;
-  const supplierOpen = Math.min(Math.max(0, it.supplierOpen), Math.max(0, gross - partnerDirect));
+  // Nur der Teil des offenen Einkaufs, der auf DIESE Partnerzeile fällt: Zeilenwert − Direktzahlung des Partners −
+  // anteilig (Zeilenwert / Einkaufssumme) alle übrigen Zahlungen an den Lieferanten. Bei einem Einkauf mit nur dieser Zeile
+  // genau der offene Einkauf; andere Artikel desselben Einkaufs zählen nie mit.
+  const otherPaid = Math.max(0, it.purchaseSettled - partnerDirect);
+  const ratio = it.purchaseTotal > EPS ? Math.min(1, gross / it.purchaseTotal) : 1;
+  const lineOpen = Math.round(Math.max(0, gross - partnerDirect - otherPaid * ratio) * 1000) / 1000;
+  const supplierOpen = it.supplierOpen > EPS ? Math.min(lineOpen, it.supplierOpen) : 0;
+  const mixedPurchase = it.purchaseTotal - gross > EPS;
   const lataifPaid = Math.max(0, gross - partnerDirect - supplierOpen);
   const sales = it.sales;
   const salePrice = sales.reduce((a, s) => a + s.net, 0);
@@ -44,7 +51,7 @@ export function itemFacts(it: PartnerItemView) {
   else if (it.participating && it.ownership.qty > 0) { status = ['In stock', C.greyBg, C.grey]; stage = 'IN_STOCK'; }
   else if (sales.length > 0) { status = ['Sold', C.blueBg, C.blue]; stage = 'SOLD'; }
   else { status = ['Running', C.greyBg, C.grey]; stage = 'OTHER'; }
-  return { partnerDirect, partnerPaidIn, gross, supplierOpen, lataifPaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
+  return { partnerDirect, partnerPaidIn, gross, supplierOpen, mixedPurchase, lataifPaid, salePrice, profit, partnerProfit, toSettle, collectedByPartner, customerOpen, status, stage, hasSale: sales.length > 0 };
 }
 
 export function filterAndSort(items: PartnerItemView[], filter: ItemFilter, sort: ItemSort, text: string): PartnerItemView[] {
@@ -72,7 +79,7 @@ function supplierOpenTotal(items: PartnerItemView[]): { sum: number; count: numb
   let sum = 0;
   for (const it of items) {
     const o = itemFacts(it).supplierOpen;
-    if (o > EPS && !seen.has(it.purchaseId)) { seen.add(it.purchaseId); sum += o; }
+    if (o > EPS) { seen.add(it.purchaseId); sum += o; } // je Partnerzeile ihr eigener Teil — nie der ganze Einkauf doppelt
   }
   return { sum, count: seen.size };
 }
@@ -197,7 +204,7 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
           {num('Purchase', f.gross, undefined, { 'data-partner-item-cost': (it.costShare + it.extraCostShare).toFixed(3) })}
           {num('LATAIF paid', f.lataifPaid, '#185FA5')}
           {f.partnerDirect > EPS && num('Partner paid supplier', f.partnerDirect, '#534AB7')}
-          {f.supplierOpen > EPS && num('Supplier open', f.supplierOpen, C.amber)}
+          {f.supplierOpen > EPS && num(f.mixedPurchase ? 'Supplier open (this item\u2019s part)' : 'Supplier open', f.supplierOpen, C.amber)}
           {f.partnerPaidIn > EPS && num('Partner paid in to LATAIF', f.partnerPaidIn, '#534AB7')}
           {it.extraCosts > EPS && num('Additional costs', it.extraCosts)}
         </div>
