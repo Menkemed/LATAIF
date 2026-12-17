@@ -45,7 +45,7 @@ Isolierte Kopie `2026-12-16_nach-v0.8.137` (nur `lataif.db`, Hash = Manifest), E
 Basis: Volllauf vom 16.12. (`docs/ai/test-regression-2026-12-16.md`, v0.8.137). Seitdem Buchhaltung geändert → umfangreiche
 gezielte Regression aller berührten Pfade (Partner, Einkauf, Verrechnung, Zusatzkosten, Hauptbuch, PC2, Sync, Recovery, Mobile):
 - Node: jede Suite, die ein geändertes Modul importiert (`item-participation*`, `partner-*`, `purchase-settled`,
-  `purchase-edit-house`, `item-costs`, `ledger/posting`): **187 Suiten, 15 452+ Prüfungen grün**.
+  `purchase-edit-house`, `item-costs`, `ledger/posting`): **188 Suiten (190 Treffer − 2 Hilfsdateien in `test/v0125`), 15 452+ Prüfungen grün**.
   Einziger Fehler: `role-link/customer-supplier-role` 81/1 — **veralteter Testpin** (neuer erlaubter Leser
   `partner-takeover.ts`, liest wie `partner-offsets.ts` nur die ausdrückliche Partner→Kunde-Verknüpfung); ergänzt → 82/0.
   (`agent-share/i-collected` 201/0 und `sale-date` 66/0 einzeln nachgewiesen; zwei Hilfsdateien in `test/v0125` sind keine Suiten.)
