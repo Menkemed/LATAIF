@@ -28,6 +28,7 @@ import { useListState } from '@/hooks/useListNav';
 import { DateRangeFilter } from '@/components/shared/DateRangeFilter';
 import { SortHeader } from '@/components/shared/SortHeader';
 import { sortRows, NO_SORT, type SortState } from '@/core/utils/list-sort';
+import { sortPurchasesByDate } from '@/core/purchases/purchase-list-order';
 import { dayInRange } from '@/core/reports/report-period-lists';
 
 function fmt(v: number): string {
@@ -105,9 +106,12 @@ export function PurchaseList() {
     if (staffFilter) r = r.filter(p => p.staffId === staffFilter);
     if (dateFrom || dateTo) r = r.filter(p => dayInRange(p.purchaseDate || p.createdAt, dateFrom, dateTo));
     if (search) r = r.filter(p => matchesDeep(p, search, [suppliers.find(s => s.id === p.supplierId)]));
-    return sortRows(r, sort, {
+    // PURCHASE-LIST-ORDER — Grundordnung: Einkaufsdatum, neueste zuerst, gleicher Tag eindeutig (Nummer, Kennung).
+    // Die Datumsspalte nutzt dieselbe Regel in beide Richtungen; andere Spalten behalten bei Gleichstand diese Ordnung.
+    const byDate = sortPurchasesByDate(r, 'desc');
+    if (sort.key === 'date') return sortPurchasesByDate(r, sort.dir === 'asc' ? 'asc' : 'desc');
+    return sortRows(byDate, sort, {
       number: (p) => p.purchaseNumber,
-      date: (p) => p.purchaseDate || p.createdAt,
       supplier: (p) => suppliers.find(s => s.id === p.supplierId)?.name || '',
       total: (p) => p.totalAmount,
       paid: (p) => p.paidAmount,
