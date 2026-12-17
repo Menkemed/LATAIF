@@ -372,7 +372,7 @@ setOpeningCutoffForTest('2026-01-01');
     && /date: invoiceDocumentDate\(inv, nbrPaymentsByInvoice\.get\(inv\.id\)\)\.date/.test(list),
   'F7 Liste: Spalte und CSV aus invoiceDocumentDate');
   ok(/const belegDatum = invoiceDocumentDate\(invoice, zahlungen\)/.test(detail)
-    && /renderField\('Issued', <span data-invoice-detail-date=\{belegDatum\.kind\}>\{fmtDate\(belegDatum\.date\)\}/.test(detail)
+    && /renderField\('Invoice Date', <span data-invoice-detail-date=\{belegDatum\.kind\}>\{fmtDate\(belegDatum\.date\)\}/.test(detail)
     && /issuedAt: belegDatum\.date/.test(detail)
     && /<span>Date:<\/span><span>\{fmtDate\(belegDatum\.date\)\}/.test(detail)
     && !/fmtDate\(invoice\.issuedAt/.test(detail),

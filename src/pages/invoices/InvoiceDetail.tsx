@@ -812,8 +812,17 @@ export function InvoiceDetail() {
 
           {/* Key Info */}
           <div>
-            <span className="text-overline">INVOICE</span>
-            <h1 className="font-display" style={{ fontSize: 32, color: '#0F0F10', marginTop: 4, lineHeight: 1.2 }}>{formatInvoiceDisplayShort(invoice)}</h1>
+            {/* Kopf (Owner 17.12.): Invoice Date rechts gegenüber der Rechnungsnummer, etwas kleiner — dasselbe Datum wie im Detailfeld. */}
+            <div className="flex justify-between items-end" style={{ gap: 16 }}>
+              <div>
+                <span className="text-overline">INVOICE</span>
+                <h1 className="font-display" style={{ fontSize: 32, color: '#0F0F10', marginTop: 4, lineHeight: 1.2 }}>{formatInvoiceDisplayShort(invoice)}</h1>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <span className="text-overline">INVOICE DATE</span>
+                <div className="font-display" data-invoice-header-date={belegDatum.kind} style={{ fontSize: 22, color: '#0F0F10', marginTop: 4, lineHeight: 1.2, whiteSpace: 'nowrap' }}>{fmtDate(belegDatum.date)}</div>
+              </div>
+            </div>
             {customer && (
               <span style={{ fontSize: 15, color: '#4B5563', display: 'block', marginTop: 8 }}>
                 {customerFullName(customer)}{customer.company ? ` \u2014 ${customer.company}` : ''}
@@ -1166,9 +1175,8 @@ export function InvoiceDetail() {
               <div style={{ marginTop: 16 }}>
                 {renderField('Invoice Number', formatInvoiceDisplay(invoice))}
                 {renderField('Status', <StatusDot status={invoice.status} label={derivedInvoiceLabel(invoice)} />)}
-                {renderField('Issued', <span data-invoice-detail-date={belegDatum.kind}>{fmtDate(belegDatum.date)}</span>)}
+                {renderField('Invoice Date', <span data-invoice-detail-date={belegDatum.kind}>{fmtDate(belegDatum.date)}</span>)}
                 {belegDatum.differs && renderField('Provisional', <span data-invoice-detail-provisional>{fmtDate(belegDatum.issued)}</span>)}
-                {renderField('Due', fmtDate(invoice.dueAt))}
                 {renderField('Created', fmtDate(invoice.createdAt))}
                 {invoice.staffId && renderField('Staff',
                   (() => {
