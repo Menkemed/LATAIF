@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
+import { usePartnerTags } from '@/components/partners/PartnerTag';
+import { partnerTagText } from '@/core/partners/partner-tags';
 import { productPickerSearchText } from '@/core/products/product-search';
 import { ProductHoverCard } from '@/components/products/ProductHoverCard';
 import { NumberTypeDialog } from '@/components/ui/NumberTypeDialog';
@@ -168,6 +170,7 @@ export function InvoiceCreate() {
   // v0.6.9 — Soft-Reservation: Map product_id → { qty, orderNumbers[] } fuer den Picker-Hinweis.
   const { orders, loadOrders, getAllProductReservations } = useOrderStore();
   const { employees, loadEmployees } = useEmployeeStore();
+  const partnerTags = usePartnerTags();
   const activeEmployees = useMemo(() => employees.filter(e => e.employmentStatus !== 'inactive'), [employees]);
 
   useEffect(() => { loadCustomers(); loadProducts(); loadCategories(); loadEmployees(); loadOrders(); if (isEditMode) loadInvoices(); }, [loadCustomers, loadProducts, loadCategories, loadEmployees, loadOrders, loadInvoices, isEditMode]);
@@ -406,7 +409,14 @@ export function InvoiceCreate() {
    * sie ihren Artikel behielt. Jetzt steht er in der Auswahl GENAU dieser Zeile („on this invoice"); keine andere Zeile
    * kann ihn wählen, und die Regel, was verkaufbar ist, bleibt unverändert.
    */
+  // PARTNER-INTEGRATION — gemeinsam gekaufte Artikel dezent kennzeichnen (nur Anzeige, die Auswahlregel bleibt).
   function productOptionsForLine(l: DraftLine, idx: number) {
+    return productOptionsForLineRaw(l, idx).map(o => {
+      const tags = partnerTags.get(o.id);
+      return tags && tags.length > 0 ? { ...o, badge: partnerTagText(tags) } : o;
+    });
+  }
+  function productOptionsForLineRaw(l: DraftLine, idx: number) {
     // Artikelauswahl (gemeinsame Rechengrundlage `pick-availability`): ein Artikel, dessen Stücke die ANDEREN Zeilen
     // schon ganz belegen, fehlt hier; bei mehreren Stück steht nur der Rest. Der eigene Artikel der Zeile bleibt.
     const belegt = usedByProduct(pickLines, idx);

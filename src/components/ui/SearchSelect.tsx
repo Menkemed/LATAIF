@@ -12,6 +12,8 @@ export interface SearchSelectOption {
   /** Unsichtbarer Match-Text — wird mitdurchsucht, aber nicht gerendert.
    *  Für Tiefen-Suche (Reference, Serial, Attribute, …). */
   searchText?: string;
+  /** PARTNER-INTEGRATION — dezente Kennzeichnung neben dem Namen (z. B. „Partner · 50%“). */
+  badge?: string;
 }
 
 interface SearchSelectProps {
@@ -203,7 +205,7 @@ export function SearchSelect({ label, placeholder = 'Search...', options, value,
                 onMouseEnter={e => { setHoveredId(opt.id); if (opt.id !== value) e.currentTarget.style.background = 'rgba(15,15,16,0.04)'; }}
                 onMouseLeave={e => { setHoveredId(prev => prev === opt.id ? null : prev); if (opt.id !== value) e.currentTarget.style.background = 'transparent'; }}
               >
-                <div style={{ fontSize: 13, color: '#0F0F10' }}>{opt.label}</div>
+                <div style={{ fontSize: 13, color: '#0F0F10' }}>{opt.label}{opt.badge ? <span data-ss-badge style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 7px', borderRadius: 999, color: '#534AB7', background: '#EEEDFE', border: '1px solid #CECBF6', whiteSpace: 'nowrap' }}>{opt.badge}</span> : null}</div>
                 {(opt.subtitle || opt.meta) && (
                   <div style={{ fontSize: 11, color: '#6B7280', marginTop: 1 }}>
                     {opt.subtitle}{opt.meta ? ` \u00b7 ${opt.meta}` : ''}
@@ -393,7 +395,7 @@ export function SearchMultiSelect({ label, placeholder = 'Search and select...',
                     fontSize: 10, color: '#F2F7FA',
                   }}>{sel ? '\u2713' : ''}</span>
                   <div className="flex-1">
-                    <div style={{ fontSize: 13, color: '#0F0F10' }}>{opt.label}</div>
+                    <div style={{ fontSize: 13, color: '#0F0F10' }}>{opt.label}{opt.badge ? <span data-ss-badge style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 7px', borderRadius: 999, color: '#534AB7', background: '#EEEDFE', border: '1px solid #CECBF6', whiteSpace: 'nowrap' }}>{opt.badge}</span> : null}</div>
                     {opt.meta && <div style={{ fontSize: 11, color: '#6B7280' }}>{opt.meta}</div>}
                   </div>
                   {opt.subtitle && <span className="font-mono" style={{ fontSize: 11, color: '#4B5563' }}>{opt.subtitle}</span>}
