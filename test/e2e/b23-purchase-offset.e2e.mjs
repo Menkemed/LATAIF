@@ -781,12 +781,19 @@ try {
     await waitFor(client, '[data-settle-balance]', 30000);
     const links = await attrs(client, '[data-settle-invoice]', 'data-settle-invoice-kind');
     const rechts = await attrs(client, '[data-settle-source]', 'data-settle-source-kind');
-    ok(S(links) === S(['PARTNER_ITEM']) && S(rechts) === S(['STORE_CREDIT', 'LOAN_BORROWED', 'PURCHASE']),
-      `J links nur die gebuchte Partnerforderung (nicht der Kostenanteil, nicht Artikel I), rechts Store Credit, Darlehen, Einkauf (${S(links)} ${S(rechts)})`);
+    // Seit Partner Etappe 1 (P6, Owner 16.12.): eine eigene Reparatur NACH dem Stichtag ist Aufwand — Q trägt 40 % von 100 = 40
+    // sofort, keine Sperre bis „ready". Q zahlte die Werkstatt 60 direkt → an Artikel I schuldet LATAIF ihm 20 (Guthaben, rechts).
+    // Es steht zur Wahl, wird aber NIE gegen seine eigene Partnerforderung verrechnet (Artikel↔Artikel nur im Partnermodul).
+    ok(S(links) === S(['PARTNER_ITEM']) && S(rechts) === S(['STORE_CREDIT', 'LOAN_BORROWED', 'PURCHASE', 'PARTNER_ITEM']),
+      `J links nur die gebuchte Partnerforderung (nicht der Kostenanteil), rechts Store Credit, Darlehen, Einkauf + Partnerguthaben Artikel I (${S(links)} ${S(rechts)})`);
+    const guthabenI = await client.ev(`const l = document.querySelector('[data-settle-source-kind="PARTNER_ITEM"]'); return l ? l.getAttribute('data-settle-source') + '|' + (l.textContent || '').replace(/\\s+/g, ' ') : '';`);
+    const nrI = guthabenI.split('|')[0];
+    ok(!!nrI && /20\.000/.test(guthabenI.replace(/,/g, '')), `J Partnerguthaben Artikel I: offen 20 (60 direkt − 40 Anteil) (${guthabenI.slice(0, 160)})`);
     const lt = await text(client, '[data-settle-invoice="PUR-2026-000987"]');
     ok(/Partner owes · Quinn Partner/.test(lt) && /open 150\.000/.test(lt.replace(/,/g, '')), `J gekennzeichnet „Partner owes", offen 150 (${lt.slice(0, 160)})`);
     const paare = await attrs(client, '[data-settle-pair]', 'data-settle-pair');
-    ok(paare.length === 3 && (await attrs(client, '[data-settle-total]', 'data-settle-total'))[0] === '150.000', `J Vorschlag FIFO 30 + 80 + 40 = 150 (${S(paare)})`);
+    ok(paare.length === 3 && (await attrs(client, '[data-settle-total]', 'data-settle-total'))[0] === '150.000' && !paare.some((x) => String(x).startsWith(nrI + '>')),
+      `J Vorschlag FIFO 30 + 80 + 40 = 150, Partnerguthaben I NICHT gegen die Partnerforderung (${S(paare)})`);
     await foto(client, 'b23-j-pc2-receivable-dialog');
     ok(await mausKlick(client, '[data-settle-confirm]') === 'OK', 'J Maus auf „Confirm settlement"');
     await dateiBis(() => zahl("SELECT COUNT(*) AS n FROM party_offsets WHERE receivable_type = 'PARTNER_ITEM' AND status = 'ACTIVE'") === 3);
