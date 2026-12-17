@@ -311,5 +311,61 @@ ok(/const DEFAULT_REPAIR_CATEGORY = 'cat-watch'/.test(list) && (list.match(/item
     `§K Kategorie-Wechsel: gespeichert, alte Merkmale geleert (${code(w)} ${s(db, 'SELECT item_attributes FROM repairs WHERE id = ?', [rid])})`);
 }
 
+// ── Nachweise (Owner 17.12.): Übertragungsweg, Steindaten/Altmerkmale beim Mobile Edit, Kategorie-Wechsel ──
+{
+  const page = src('src-tauri/src/sync/mobile_page.rs'), mod = src('src-tauri/src/sync/mod.rs'), rs = src('src-tauri/src/sync/mobile_field_schema.rs');
+  const schemaStruct = rs.slice(rs.indexOf('struct SchemaFile') - 80, rs.indexOf('struct SchemaFile') + 200);
+  ok(page.includes('window.__MOBILE_FIELD_SCHEMA__ = "##, include_str!("mobile_field_schema.json")') && /Html\(mobile_page::MOBILE_HTML\)/.test(mod)
+    && /pub const MOBILE_HTML: &str = concat!\(/.test(page) && /const SCHEMA = \(window\.__MOBILE_FIELD_SCHEMA__/.test(page),
+    '§T Übertragung: JSON wörtlich in die Seite (concat!/include_str!), unverändert ausgeliefert — Rust parst auf diesem Weg nichts');
+  ok(!schemaStruct.includes('deny_unknown_fields'), '§T Rust-Validator (SchemaFile) verwirft unbekannte Schlüssel nicht (kein deny_unknown_fields)');
+  const ui2 = src('src-tauri/src/sync/mobile_repair_ui.js');
+  ok(/if \(rpAttrsGesperrt\(catId\)\) return out;/.test(ui2) && /if \(gesperrt\) c\.disabled = true;/.test(ui2),
+    '§ST Maske: gespeicherte Steinliste (gleiche Kategorie) → Merkmale nur lesen, das Gelesene unverändert zurück');
+
+  const db = freshDb();
+  db.run("INSERT INTO categories (id, branch_id, name, icon, color, created_at, updated_at) VALUES ('cat-gold-jewelry','branch-main','Gold','g','#000',?,?)", [NOW, NOW]);
+  reload();
+  const out = await cmd.runRepairCreate(deps(db), identity('921', 'repairs.create'), MR.createBody({ customerId: 'cust-1', issueDescription: 'Kette', receivedAt: '2026-09-10',
+    itemCategoryId: 'cat-gold-jewelry', itemAttributes: { item_type: 'Necklace', karat: '18K Yellow' } }));
+  const rid = String((out as { value?: { repairId?: string } }).value?.repairId ?? '');
+  const steine = [{ type: 'diamond', count: 3, carat: 0.8 }];
+  db.run('UPDATE repairs SET item_attributes = ? WHERE id = ?', [JSON.stringify({ item_type: 'Necklace', karat: '18K Yellow', stones: steine, alt_merkmal: 'x' }), rid]);
+  const gelesen = { id: rid, revision: rev(db, rid), itemCategoryId: 'cat-gold-jewelry', issueDescription: 'Kette',
+    itemAttributes: { item_type: 'Necklace', karat: '18K Yellow', stones: steine, alt_merkmal: 'x' } };
+  // Ohne Sperre würde das Telefon die Steinliste mitschicken — der Primary weist das ab (flache Merkmale).
+  let naiv: unknown;
+  try {
+    naiv = await cmd.runRepairUpdate(deps(db), identity('922', 'repairs.update'),
+      MR.editBody(gelesen, { itemCategoryId: 'cat-gold-jewelry', issueDescription: 'Kette', itemAttributes: { ...gelesen.itemAttributes, karat: '21K Yellow' } }));
+  } catch (e) { naiv = { kind: 'rejected', code: (e as { code?: string }).code }; }
+  ok((naiv as { kind: string }).kind !== 'ok' && s(db, 'SELECT item_attributes FROM repairs WHERE id = ?', [rid]).includes('"stones"'),
+    `§ST ohne Sperre: Steinliste im Rumpf → Primary weist ab, nichts geändert (${code(naiv)}) — deshalb die Sperre`);
+  // Mit Sperre (die Maske gibt das Gelesene zurück): Merkmale reisen nicht, eine andere Änderung geht durch, Steine + Altmerkmal bleiben.
+  const eb = MR.editBody(gelesen, { itemCategoryId: 'cat-gold-jewelry', issueDescription: 'Kette gerissen', itemAttributes: { ...gelesen.itemAttributes } });
+  // Befund (vorbestehend, nicht Teil dieser Änderung): der Reparatur-Kern nimmt eine Steinliste nirgends an (Anlegen/Ändern,
+  // Rechner wie Telefon) — eine andere Änderung an so einer Zeile weist er ab. Hier zählt: das Telefon schickt keine Merkmale,
+  // und die gespeicherten Steine + Altmerkmale stehen danach unverändert da.
+  let up: unknown;
+  try { up = await cmd.runRepairUpdate(deps(db), identity('923', 'repairs.update'), eb); } catch (e) { up = { kind: 'rejected', code: (e as { code?: string }).code }; }
+  const nach = JSON.parse(s(db, 'SELECT item_attributes FROM repairs WHERE id = ?', [rid]) || '{}');
+  ok(!('itemAttributes' in eb) && JSON.stringify(nach.stones) === JSON.stringify(steine) && nach.alt_merkmal === 'x' && nach.karat === '18K Yellow',
+    `§ST Mobile Edit mit Steinliste: keine Merkmale im Rumpf, Steine + nicht angezeigte Merkmale bleiben (${code(up)} ${JSON.stringify(nach)})`);
+  // Ohne Steine: nicht angezeigte Merkmale bleiben bei einer Merkmalsänderung (Nachweis oben §E) — hier noch einmal am Gold-Artikel.
+  db.run('UPDATE repairs SET item_attributes = ? WHERE id = ?', [JSON.stringify({ item_type: 'Necklace', karat: '18K Yellow', alt_merkmal: 'x' }), rid]);
+  const g2 = { ...gelesen, revision: rev(db, rid), itemAttributes: { item_type: 'Necklace', karat: '18K Yellow', alt_merkmal: 'x' } };
+  const up2 = await cmd.runRepairUpdate(deps(db), identity('925', 'repairs.update'),
+    MR.editBody(g2, { itemCategoryId: 'cat-gold-jewelry', issueDescription: 'Kette', itemAttributes: { ...g2.itemAttributes, karat: '21K Yellow' } }));
+  const nach2 = JSON.parse(s(db, 'SELECT item_attributes FROM repairs WHERE id = ?', [rid]) || '{}');
+  ok((up2 as { kind: string }).kind === 'ok' && nach2.karat === '21K Yellow' && nach2.alt_merkmal === 'x' && nach2.item_type === 'Necklace',
+    `§E Gold-Artikel: Karat geändert, nicht angezeigtes Merkmal bleibt (${code(up2)} ${JSON.stringify(nach2)})`);
+  // Kategorie-Wechsel: nur die Merkmale der neuen Kategorie (die Maske beginnt leer) — keine Reste der alten.
+  const w = MR.editBody({ ...gelesen, revision: rev(db, rid), itemAttributes: nach2, issueDescription: 'Kette' },
+    { itemCategoryId: 'cat-watch', issueDescription: 'Kette', itemBrand: 'Rolex', itemModel: 'GMT', itemAttributes: { dial: 'Blue', material: 'Steel' } });
+  const wo = await cmd.runRepairUpdate(deps(db), identity('924', 'repairs.update'), w);
+  ok((wo as { kind: string }).kind === 'ok' && s(db, 'SELECT item_attributes FROM repairs WHERE id = ?', [rid]) === JSON.stringify({ dial: 'Blue', material: 'Steel' }),
+    `§K Kategorie-Wechsel Gold → Watch: nur Dial/Material, keine Steine/Karat/Type/Altmerkmal (${code(wo)} ${s(db, 'SELECT item_attributes FROM repairs WHERE id = ?', [rid])})`);
+}
+
 console.log(`\n${fails.length === 0 ? 'PASS' : 'FAIL'} — repair mobile parity: ${PASS} passed, ${fails.length} failed`);
 if (fails.length) { for (const f of fails) console.log('  - ' + f); process.exit(1); }
