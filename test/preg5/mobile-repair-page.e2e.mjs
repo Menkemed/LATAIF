@@ -713,7 +713,7 @@ try {
     for (let i = 0; i < 30; i++) { if (!(await c.ev("return document.getElementById('rpAiBtn').classList.contains('hidden');"))) break; await sleep(200); }
     gesehen.length = 0;
     await c.ev("document.getElementById('rpAiBtn').click(); return 1;");
-    for (let i = 0; i < 30; i++) { if (await c.ev("return document.getElementById('rpCategory').value === 'cat-watch';")) break; await sleep(200); }
+    for (let i = 0; i < 30; i++) { if (await c.ev("return document.getElementById('rpCategory').value === 'cat-watch' && document.getElementById('rpBrand').value === 'Rolex';")) break; await sleep(200); }
     const nachAi = await c.ev("return { cat: document.getElementById('rpCategory').value, brand: document.getElementById('rpBrand').value, msg: document.getElementById('rpAiMsg').textContent };");
     const aiRumpf = (gesehen.find((g) => String(g.url).includes('/api/ai/identify')) || {}).body || {};
     ok(nachAi.cat === 'cat-watch' && nachAi.brand === 'Rolex', `§F3 AI erkennt „Watch" eindeutig → Kategorie Watch gewählt (${S(nachAi)})`);
@@ -742,7 +742,19 @@ try {
     for (let i = 0; i < 30; i++) { if (!(await c.ev("return document.getElementById('rpAiBtn').classList.contains('hidden');"))) break; await sleep(200); }
     aiAntwort = { itemCategory: 'Gold' };
     await c.ev("document.getElementById('rpAiBtn').click(); return 1;"); await sleep(900);
-    ok(await c.ev("return document.getElementById('rpCategory').value;") === '', '§F3 unklare Antwort („Gold" passt auf keine Kategorie genau): keine erzwungene Kategorie');
+    // REPAIR-MOBILE-PARITY (Owner 17.12.) — eine neue Reparatur beginnt mit Watch; die unklare Antwort ändert daran nichts.
+    ok(await c.ev("return document.getElementById('rpCategory').value;") === 'cat-watch', '§F3 unklare Antwort („Gold" passt auf keine Kategorie genau): keine erzwungene Kategorie — die Vorwahl Watch bleibt');
+    // REPAIR-MOBILE-PARITY — die Artikelfelder der Kategorie (aus REPAIR_FIELDS), Abhängigkeit und Kategorie-Wechsel.
+    const felder = await c.ev(`const ids = () => [...document.querySelectorAll('#rpAttrs [data-rp-attr]')].map((e) => e.dataset.rpAttr);
+      const vorher = ids();
+      const karatVorher = document.getElementById('rparow_karat_color').classList.contains('hidden');
+      const m = document.getElementById('rpa_material'); m.value = 'Solid Gold'; m.dispatchEvent(new Event('change'));
+      const karatNachher = document.getElementById('rparow_karat_color').classList.contains('hidden');
+      const k = document.getElementById('rpCategory'); k.value = 'cat-gold-jewelry'; k.dispatchEvent(new Event('change'));
+      return { vorher, karatVorher, karatNachher, gold: ids(), beschreibung: !!document.getElementById('rpItemDescription') };`);
+    ok(['dial', 'bezel', 'material'].every((x) => felder.vorher.includes(x)) && felder.karatVorher && !felder.karatNachher
+      && felder.gold.includes('item_type') && !felder.gold.includes('dial') && !felder.beschreibung,
+      `§RMP Watch: Dial/Bezel/Material; Karat erst bei Gold; Wechsel → Felder der neuen Kategorie; keine Item Description (${S(felder)})`);
     const protokollF3 = await c.ev('return (window.__PROTOKOLL || []).filter((x) => !/^fetch /.test(x));');
     ok(protokollF3.length === 0, `§F3 kein Seitenfehler (${S(protokollF3.slice(0, 2))})`);
   }

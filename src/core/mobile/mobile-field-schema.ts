@@ -15,7 +15,8 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { DEFAULT_CATEGORIES } from '../models/default-categories.ts';
 import type { Category, CategoryAttribute, AttributeType, StoneRowValue } from '../models/types.ts';
-import { parseStones } from '../products/stones.ts';
+import { parseStones, stonesApply } from '../products/stones.ts';
+import { REPAIR_FIELDS } from '../models/repair-fields.ts';
 
 export const SCHEMA_VERSION = 1;
 
@@ -75,6 +76,28 @@ export interface MobileFieldCategory {
 export interface MobileFieldSchema {
   version: number;
   categories: MobileFieldCategory[];
+  /**
+   * REPAIR-MOBILE-PARITY (Owner 17.12.) — die Artikelfelder von New Repair je Kategorie, aus DERSELBEN Definition wie am
+   * Rechner (REPAIR_FIELDS). Ohne Marke/Modell/Referenz/Seriennummer (eigene Felder der Maske) und ohne die Steinliste
+   * (der Primary nimmt am Telefon nur flache Merkmale an); Diamond Weight fällt dort weg, wo die Steinliste gilt — wie am Rechner.
+   */
+  repairFields: Record<string, MobileFieldAttr[]>;
+}
+
+export function buildRepairMobileFields(): Record<string, MobileFieldAttr[]> {
+  const out: Record<string, MobileFieldAttr[]> = {};
+  for (const [catId, defs] of Object.entries(REPAIR_FIELDS)) {
+    out[catId] = defs
+      .filter((f) => !f.coreField && f.type !== 'stones' && !(f.key === 'diamond_weight' && stonesApply(catId)))
+      .map((f) => ({
+        key: f.key, label: f.label, type: f.type as AttributeType,
+        ...(f.options ? { options: [...f.options] } : {}),
+        required: !!f.required,
+        ...(f.unit ? { unit: f.unit } : {}),
+        ...(f.dependsOn ? { dependsOn: { key: f.dependsOn.key, valueIncludes: [...f.dependsOn.valueIncludes] } } : {}),
+      }));
+  }
+  return out;
 }
 
 // Desktop rule (NewProductModal `brandedRequired`): brand+name required except Gold-Diamond + Accessory.
@@ -104,6 +127,7 @@ export function buildMobileFieldSchema(categories: readonly Omit<Category, 'crea
           ...(a.dependsOn ? { dependsOn: { key: a.dependsOn.key, valueIncludes: [...a.dependsOn.valueIncludes] } } : {}),
         })),
       })),
+    repairFields: buildRepairMobileFields(),
   };
 }
 

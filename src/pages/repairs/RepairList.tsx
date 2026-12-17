@@ -62,6 +62,9 @@ import { StonesEditor } from '@/components/products/StonesEditor';
 import { IN_HOUSE_COST_PLACEHOLDER } from '@/core/repairs/repair-line-view';
 import { hasSelectableWorkshop, NO_WORKSHOP_HINT, workshopOptions } from '@/core/repairs/repair-workshop-choice';
 import { normalizeStoneAttributes, stonesApply } from '@/core/products/stones';
+
+/** REPAIR-MOBILE-PARITY — dieselbe Vorwahl wie am Telefon (mobile_repair_ui.js RP_DEFAULT_CATEGORY). */
+const DEFAULT_REPAIR_CATEGORY = 'cat-watch';
 import { useListState } from '@/hooks/useListNav';
 import { customerFullName } from '@/core/customers/customer-name';
 
@@ -175,9 +178,11 @@ export function RepairList() {
   const [quickEditId, setQuickEditId] = useState<string | null>(null);
   const [abholung, setAbholung] = useState<Repair | null>(null);
   const perm = usePermission();
+  // REPAIR-MOBILE-PARITY (Owner 17.12.) — New Repair beginnt mit Watch (wirklich gewählt: die Watch-Felder stehen sofort da).
   const [form, setForm] = useState<Partial<Repair>>({
     repairScope: 'CUSTOMER',
     taxScheme: 'ZERO',
+    itemCategoryId: DEFAULT_REPAIR_CATEGORY,
     itemAttributes: {},
   });
   // REPAIR-PREVIEW-PARITY — „Who does the work?": eigener Entwurf, damit Abwählen nichts löscht (erneut ankreuzen holt die
@@ -439,7 +444,7 @@ export function RepairList() {
   const arbeitsFilterZuruecksetzen = () => { setFilterWorkType(''); setFilterSource(''); setFilterWorkshopId(''); setIssueFallback(true); setFilterInvoice(''); };
 
   function openNew() {
-    setForm({ repairScope: 'CUSTOMER', taxScheme: 'ZERO', itemAttributes: {} });
+    setForm({ repairScope: 'CUSTOMER', taxScheme: 'ZERO', itemCategoryId: DEFAULT_REPAIR_CATEGORY, itemAttributes: {} });
     setArbeit(EMPTY_CREATE_WORK);
     setAnlageKostenTag('');
     setCreateHinweis('');
@@ -1239,10 +1244,6 @@ export function RepairList() {
                     <Input label="MODEL" placeholder="e.g. Submariner" value={form.itemModel || ''} onChange={e => setForm({ ...form, itemModel: e.target.value })} />
                   </div>
                 )}
-
-                <div style={{ marginTop: 16 }}>
-                  <Input label="ITEM DESCRIPTION (OPTIONAL)" placeholder="Additional details about the item..." value={form.itemDescription || ''} onChange={e => setForm({ ...form, itemDescription: e.target.value })} />
-                </div>
               </div>
             </div>
           )}

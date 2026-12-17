@@ -37,7 +37,7 @@
   // Maskenfeld je Repair-Feld — eine Zuordnung, von Lesen und Schreiben gemeinsam benutzt.
   const RP_INPUTS = {
     issueDescription: 'rpIssue', itemBrand: 'rpBrand', itemModel: 'rpModel',
-    itemReference: 'rpReference', itemSerial: 'rpSerial', itemDescription: 'rpItemDescription',
+    itemReference: 'rpReference', itemSerial: 'rpSerial',
     estimatedCost: 'rpEstimatedCost', chargeToCustomer: 'rpChargeToCustomer',
     estimatedReady: 'rpEstimatedReady', diagnosis: 'rpDiagnosis', notes: 'rpNotes',
     itemCategoryId: 'rpCategory',
@@ -50,11 +50,94 @@
   function rpFormValues() {
     const f = {};
     for (const k in RP_INPUTS) f[k] = $(RP_INPUTS[k]).value;
+    f.itemAttributes = rpReadAttrs();
     return f;
   }
   function rpFillForm(v) {
     rpKategorien(v ? v.itemCategoryId : null);
     for (const k in RP_INPUTS) $(RP_INPUTS[k]).value = (v && v[k] !== null && v[k] !== undefined) ? String(v[k]) : '';
+    // REPAIR-MOBILE-PARITY — eine NEUE Reparatur beginnt mit Watch, wie am Rechner (wirklich gewaehlt).
+    if (RP.mode === 'create' && !$('rpCategory').value && rpKategorieListe().some((c) => c.id === RP_DEFAULT_CATEGORY)) {
+      $('rpCategory').value = RP_DEFAULT_CATEGORY;
+    }
+    rpRenderAttrs($('rpCategory').value, v && v.itemAttributes);
+  }
+
+  // ── REPAIR-MOBILE-PARITY (Owner 17.12.) — die Artikelfelder der Kategorie ─────────────────────
+  // Dieselbe Definition wie New Repair am Rechner (`repairFields` im Feldschema, aus REPAIR_FIELDS erzeugt).
+  // Gespeichert wird in `itemAttributes` — dieselbe Spalte wie am Rechner, kein neues Feld. Merkmale, die die Maske
+  // nicht zeigt (z. B. die Steinliste), bleiben beim Bearbeiten unveraendert erhalten.
+  const RP_DEFAULT_CATEGORY = 'cat-watch';
+  function rpRepairFields(catId) {
+    const all = (typeof SCHEMA !== 'undefined' && SCHEMA && SCHEMA.repairFields) || {};
+    return Array.isArray(all[catId]) ? all[catId] : [];
+  }
+  function rpAttrSichtbar(f) {
+    if (!f.dependsOn) return true;
+    const dep = $('rpa_' + f.dependsOn.key);
+    return !!dep && f.dependsOn.valueIncludes.indexOf(dep.value) !== -1;
+  }
+  function rpAttrAbhaengigkeiten(catId) {
+    for (const f of rpRepairFields(catId)) {
+      const row = $('rparow_' + f.key);
+      if (row) row.classList.toggle('hidden', !rpAttrSichtbar(f));
+    }
+  }
+  function rpRenderAttrs(catId, werte) {
+    const host = $('rpAttrs');
+    if (!host) return;
+    host.innerHTML = '';
+    const v = werte || {};
+    for (const f of rpRepairFields(catId)) {
+      const row = el('div', { class: 'row', id: 'rparow_' + f.key });
+      const lbl = el('label');
+      lbl.textContent = f.label + (f.unit ? ' (' + f.unit + ')' : '');
+      if (f.required) lbl.appendChild(el('span', { class: 'req' }, ' *'));
+      row.appendChild(lbl);
+      let c;
+      const jetzt = v[f.key];
+      if (f.type === 'select' || f.type === 'boolean') {
+        c = el('select', { id: 'rpa_' + f.key, 'data-rp-attr': f.key });
+        c.appendChild(el('option', { value: '' }, '— Select —'));
+        const opts = f.type === 'boolean' ? [['true', 'Yes'], ['false', 'No']] : (f.options || []).map((o) => [o, o]);
+        for (const [w, t] of opts) c.appendChild(el('option', { value: w }, t));
+        // Ein gespeicherter Wert ausserhalb der Liste bleibt waehlbar — sonst leerte das Speichern ihn still.
+        const s = jetzt === undefined || jetzt === null ? '' : String(jetzt);
+        if (s && !opts.some(([w]) => w === s)) c.appendChild(el('option', { value: s }, s));
+        c.value = s;
+        c.onchange = () => rpAttrAbhaengigkeiten(catId);
+      } else {
+        c = el('input', { id: 'rpa_' + f.key, 'data-rp-attr': f.key, type: f.type === 'number' ? 'number' : 'text' });
+        if (f.type === 'number') { c.setAttribute('inputmode', 'decimal'); c.setAttribute('step', 'any'); c.setAttribute('min', '0'); }
+        c.value = jetzt === undefined || jetzt === null ? '' : String(jetzt);
+      }
+      row.appendChild(c);
+      host.appendChild(row);
+    }
+    rpAttrAbhaengigkeiten(catId);
+  }
+  /** Die Merkmale fuer den Rumpf: gespeicherte (gleiche Kategorie) + die Felder der Maske; leer = entfernt. */
+  function rpReadAttrs() {
+    const catId = $('rpCategory').value;
+    const gleich = RP.mode !== 'create' && RP.repair && String(RP.repair.itemCategoryId || '') === catId;
+    const out = Object.assign({}, gleich ? (RP.repair.itemAttributes || {}) : {});
+    RP.attrFehler = '';
+    for (const f of rpRepairFields(catId)) {
+      const e = $('rpa_' + f.key);
+      if (!e) continue;
+      const roh = String(e.value || '').trim();
+      if (!rpAttrSichtbar(f) || roh === '') { delete out[f.key]; continue; }
+      if (f.type === 'number') {
+        const n = Number(roh.replace(',', '.'));
+        if (!Number.isFinite(n) || n < 0) { RP.attrFehler = f.label; continue; }
+        out[f.key] = n;
+      } else if (f.type === 'boolean') {
+        out[f.key] = roh === 'true';
+      } else {
+        out[f.key] = roh;
+      }
+    }
+    return out;
   }
   /**
    * HOTFIX F3 — die Auswahl der Kategorie: die bestehenden Kategorien des Hauses (dasselbe Feldschema wie die
@@ -74,6 +157,12 @@
     const id = behalten ? String(behalten) : '';
     if (id && !liste.some((c) => c.id === id)) sel.appendChild(el('option', { value: id }, id));
   }
+  // REPAIR-MOBILE-PARITY — Kategorie gewechselt: die Felder der neuen Kategorie; zurück zur gespeicherten bringt deren Werte.
+  $('rpCategory').onchange = () => {
+    const catId = $('rpCategory').value;
+    const gleich = RP.mode !== 'create' && RP.repair && String(RP.repair.itemCategoryId || '') === catId;
+    rpRenderAttrs(catId, gleich ? RP.repair.itemAttributes : {});
+  };
   /**
    * BUSINESS-DATE — der Tag der Annahme. Beim Erfassen heute vorbelegt und waehlbar (rueckdatierbar,
    * nicht in der Zukunft); an einer bestehenden Reparatur nur Auskunft — geaendert wird er nicht.
@@ -790,6 +879,7 @@
     if (RP.busy) return;
     rpClearMsgs();
     const form = rpFormValues();
+    if (RP.attrFehler) { rpSay('rpError', RP.attrFehler + ': please enter a valid number.'); return; }
     if (!MobileRepair.textOrNull(form.issueDescription)) { rpSay('rpError', 'Please describe the issue.'); return; }
     if (RP.mode === 'create' && !RP.customer) { rpSay('rpError', 'Please choose or create a customer.'); return; }
     // BUSINESS-DATE — dieselbe Regel wie am Primary; ein leeres Feld heisst heute, und der Tag steht im Auftrag.

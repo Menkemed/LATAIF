@@ -37,6 +37,8 @@
     'receivedAt',
     // HOTFIX F3 — die Kategorie der Ware (eine bestehende Kategorie-ID; der Primary prueft sie wie am Rechner).
     'itemCategoryId',
+    // REPAIR-MOBILE-PARITY — die Artikelmerkmale der Kategorie (Dial, Bezel, Material …), flach wie am Rechner.
+    'itemAttributes',
   ];
 
   // Und die Felder einer Aenderung (Teilmenge von REPAIR_EDIT_INPUTS). Der Primary mischt sie
@@ -44,7 +46,7 @@
   const EDIT_FIELDS = [
     'diagnosis', 'estimatedCost', 'actualCost', 'chargeToCustomer', 'repairType',
     'workshopSupplierId', 'estimatedReady', 'notes', 'itemBrand', 'itemModel', 'itemReference',
-    'itemSerial', 'itemDescription', 'issueDescription', 'itemCategoryId',
+    'itemSerial', 'itemDescription', 'issueDescription', 'itemCategoryId', 'itemAttributes',
   ];
 
   // Was die AI vorschlagen darf — beschreibende Felder der Ware und das Problem. Kein Geld, keine
@@ -100,7 +102,20 @@
     return Number.isFinite(n) && n >= 0 ? n : null;
   }
 
+  /** Merkmale: ein flaches Objekt ohne leere Werte; keines = `null`. */
+  function attrsOrNull(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const out = {};
+    for (const k of Object.keys(v)) {
+      const x = v[k];
+      if (x === undefined || x === null || (typeof x === 'string' && x.trim() === '')) continue;
+      out[k] = typeof x === 'string' ? x.trim() : x;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   function valueOf(form, key) {
+    if (key === 'itemAttributes') return attrsOrNull(form[key]);
     return MONEY_FIELDS.indexOf(key) >= 0 ? moneyOrNull(form[key]) : textOrNull(form[key]);
   }
 
@@ -244,7 +259,8 @@
       if (!Object.prototype.hasOwnProperty.call(form, k)) continue;
       const was = valueOf(repair, k);
       const now = valueOf(form, k);
-      if (stableJson(was) !== stableJson(now)) body[k] = now;
+      // Geleerte Merkmale reisen als leeres Objekt — der Primary nimmt dort nur ein Objekt an.
+      if (stableJson(was) !== stableJson(now)) body[k] = (k === 'itemAttributes' && now === null) ? {} : now;
     }
     if (plan && !photosUnchanged(plan, repair.mediaIds || [], (repair.images || []).length)) body.photos = plan;
     return body;
