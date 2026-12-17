@@ -17,7 +17,7 @@ import { useSalesReturnStore } from '@/stores/salesReturnStore';
 import { useEmployeeStore } from '@/stores/employeeStore';
 import { useRepairStore } from '@/stores/repairStore';
 import { exportCsv, exportExcel } from '@/core/utils/export-file';
-import { computeSalesMetrics, effectiveCost, profitOfInvoice } from '@/core/reports/sales-metrics';
+import { computeSalesMetrics, effectiveCost, profitOfInvoice, grossByInvoiceMonth, invoiceReturnState, returnedByInvoiceLine } from '@/core/reports/sales-metrics';
 import { isCapitalizedExpenseCategory } from '@/core/models/types';
 import { vatEngine } from '@/core/tax/vat-engine';
 import { usePartnerStore } from '@/stores/partnerStore';
@@ -213,6 +213,18 @@ export function BusinessReportsPage() {
   const profitListInvoices = useMemo(
     () => (catF ? periodFinalInvoices.filter(i => categoryLinesOf(i).length > 0) : periodFinalInvoices),
     [periodFinalInvoices, catF, categoryLinesOf]);
+  // RETURNS-REPORTS (Owner 17.12.) — Kennzeichnung je Rechnung in den Listen (nur wirksame Retouren).
+  const returnBadgeOf = (i: ReportInvoice): React.ReactNode => {
+    const rs = invoiceReturnState(i, salesReturns);
+    if (!rs.state) return null;
+    return (
+      <span data-report-invoice-returned={rs.state} title={`Returned ${rs.amount.toFixed(3)} BHD — the totals above deduct it`}
+        style={{ fontSize: 11, padding: '1px 8px', borderRadius: 999, whiteSpace: 'nowrap', marginRight: 8,
+          background: rs.state === 'RETURNED' ? '#FCEBEB' : '#FAEEDA', color: rs.state === 'RETURNED' ? '#A32D2D' : '#854F0B' }}>
+        {rs.state === 'RETURNED' ? 'Returned' : 'Partially returned'} · <Bhd v={rs.amount}/>
+      </span>
+    );
+  };
   const customerNameOf = (customerId?: string | null): string => {
     const c = customerId ? customers.find(x => x.id === customerId) : undefined;
     return c ? customerFullName(c) || c.company || '\u2014' : '\u2014';
@@ -225,24 +237,9 @@ export function BusinessReportsPage() {
     // Phase 2 — gross/net/vat/count aus dem zentralen SSOT computeSalesMetrics.
     // Regel (FINAL-only, Refunds anteilig ab, VAT nur VAT_10) lebt dort EINMAL.
     const m = computeSalesMetrics(filteredInvoices, salesReturns, periodRange);
-    // byMonth bleibt report-spezifisch lokal (liefert die Funktion bewusst nicht):
-    // Brutto je Monat aus FINAL-Invoices, Cash-Refunds im Refund-Monat abgezogen.
-    const finalInvs = filteredInvoices.filter(i => i.status === 'FINAL');
-    const finalIds = new Set(finalInvs.map(i => i.id));
-    const byMonth: Record<string, number> = {};
-    for (const i of finalInvs) {
-      const mo = (i.issuedAt || i.createdAt || '').substring(0, 7);
-      byMonth[mo] = (byMonth[mo] || 0) + i.grossAmount;
-    }
-    for (const r of salesReturns) {
-      if (!finalIds.has(r.invoiceId)) continue;
-      const paid = r.refundPaidAmount || 0;
-      if (paid <= 0) continue;
-      const when = r.refundPaidDate || r.returnDate;
-      if (when && (when < periodDays.from || when > periodDays.to)) continue;
-      const mKey = (when || '').substring(0, 7);
-      if (mKey) byMonth[mKey] = (byMonth[mKey] || 0) - paid;
-    }
+    // RETURNS-REPORTS (Owner 17.12.) — Monatsreihe nach DERSELBEN Regel wie oben (wirksame Retoure, Betrag totalAmount,
+    // Monat der Rechnung). Vorher: ausgezahlte Erstattung im Auszahlungsmonat — Summe wich vom Gross Revenue ab.
+    const byMonth = grossByInvoiceMonth(filteredInvoices, salesReturns, periodRange);
     return {
       count: m.count,
       gross: m.gross,
@@ -252,7 +249,7 @@ export function BusinessReportsPage() {
       net: m.net,
       byMonth,
     };
-  }, [filteredInvoices, salesReturns, periodRange, periodDays]);
+  }, [filteredInvoices, salesReturns, periodRange]);
 
   // ── Profit Report (Plan §Reports §B) — optional Category-Filter via invoice_lines
   // Refunds: pro-rata Profit-Anteil abziehen wenn KEIN Category-Filter aktiv (Filter
@@ -260,11 +257,16 @@ export function BusinessReportsPage() {
   const profitReport = useMemo(() => {
     let profit = 0, cost = 0;
     if (catF) {
-      // Kategorie-Filter: per-Line aggregieren (die SSOT-Funktion filtert nicht nach
-      // Kategorie). Refunds bleiben hier wie bisher unberücksichtigt (Filter bricht die
-      // Zuordnung — würde sonst falsch verteilen). Dieselben Zeilen zeigt die Liste darunter.
+      // Kategorie-Filter: per-Line aggregieren (die SSOT-Funktion filtert nicht nach Kategorie). RETURNS-REPORTS
+      // (Owner 17.12.): wirksame Retouren mindern die Zeile anteilig nach zurückgegebener Menge (Zeilenbezug der
+      // Retoure) — vorher blieben sie hier unberücksichtigt. Dieselben Zeilen zeigt die Liste darunter.
+      const zurueck = returnedByInvoiceLine(periodFinalInvoices, salesReturns);
       for (const i of periodFinalInvoices) {
-        for (const l of categoryLinesOf(i)) { profit += lineProfit(l); cost += lineCost(l); }
+        for (const l of categoryLinesOf(i)) {
+          const q = Math.max(1, l.quantity || 1);
+          const rest = 1 - Math.min(1, (zurueck.get(l.id)?.qty || 0) / q);
+          profit += lineProfit(l) * rest; cost += lineCost(l) * rest;
+        }
       }
     } else {
       // Phase 2 — profit/cost aus dem zentralen SSOT (FINAL-only, Refunds anteilig ab).
@@ -841,7 +843,7 @@ export function BusinessReportsPage() {
           </Card>
           <PeriodInvoiceList title="INVOICES IN PERIOD (FINAL)" invoices={periodFinalInvoices} customerNameOf={customerNameOf}
             onOpen={id => navigate(`/invoices/${id}`)}
-            amountOf={i => ({ label: 'Gross', node: <><Bhd v={i.grossAmount}/> BHD</> })}
+            amountOf={i => ({ label: 'Gross', node: <><Bhd v={i.grossAmount}/> BHD</>, extra: returnBadgeOf(i) ?? undefined })}
             footer={<ListTotal label={Math.abs(periodFinalInvoices.reduce((s, i) => s + i.grossAmount, 0) - salesReport.gross) > 0.0005
               ? 'Total of listed invoices (before returns — the Gross Revenue above deducts returns)' : 'Total of listed invoices'}
               value={periodFinalInvoices.reduce((s, i) => s + i.grossAmount, 0)} />} />
@@ -938,7 +940,7 @@ export function BusinessReportsPage() {
               const co = ls ? ls.reduce((s, l) => s + lineCost(l), 0) : effectiveCost(i);
               return {
                 label: 'Profit',
-                extra: <span style={{ color: '#6B7280' }}>Cost: <Bhd v={co}/>{!ls && i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span>,
+                extra: <>{returnBadgeOf(i)}<span style={{ color: '#6B7280' }}>Cost: <Bhd v={co}/>{!ls && i.costCorrection ? <span title="includes a cost correction from a purchase edit" style={{ color: '#B45309' }}> *</span> : null}</span></>,
                 node: <span style={{ color: pr >= 0 ? '#16A34A' : '#DC2626' }}>{pr >= 0 ? '+' : ''}<Bhd v={pr}/> BHD</span>,
               };
             }} />

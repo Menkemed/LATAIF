@@ -199,6 +199,77 @@ export function computeSalesMetrics(
   return { count: finalInvs.length, gross, net, vat, marginVat, totalVat: vat + marginVat, profit, cost };
 }
 
+// ── RETURNS-REPORTS (Owner 17.12.2026) — dieselbe Regel wie computeSalesMetrics für die Leser, die bisher eigene
+// Wege hatten (Monatsreihe, Kennzeichnung, Stückzahlen, Kategorie-Gewinn). Wirksam = APPROVED/REFUNDED/CLOSED, Betrag =
+// totalAmount (nie die Cash-Auszahlung), Periode = die der Rechnung (B3-B). Jede Retoure zählt genau einmal.
+
+export function isEffectiveReturn(r: { status: string }): boolean {
+  return EFFECTIVE_RETURN_STATUSES.has(r.status);
+}
+
+export type InvoiceReturnState = 'RETURNED' | 'PARTIALLY_RETURNED' | null;
+
+/** Kennzeichnung einer Rechnung: vollständig oder teilweise retourniert (nur wirksame Retouren). */
+export function invoiceReturnState(
+  inv: { id: string; grossAmount: number; lines?: ReadonlyArray<{ id?: string; quantity?: number }> },
+  salesReturns: ReadonlyArray<SalesMetricsReturn & { lines?: ReadonlyArray<{ invoiceLineId?: string; quantity: number }> }>,
+): { state: InvoiceReturnState; amount: number } {
+  const eff = salesReturns.filter((r) => r.invoiceId === inv.id && isEffectiveReturn(r));
+  const amount = eff.reduce((s, r) => s + (r.totalAmount || 0), 0);
+  if (eff.length === 0) return { state: null, amount: 0 };
+  // Vollständig: jede Zeile in voller Menge zurück — oder (ohne Zeilenbezug) der ganze Betrag.
+  const lines = (inv.lines || []).filter((l) => !!l.id);
+  const back = new Map<string, number>();
+  for (const r of eff) for (const rl of r.lines || []) if (rl.invoiceLineId) back.set(rl.invoiceLineId, (back.get(rl.invoiceLineId) || 0) + (rl.quantity || 0));
+  const allLines = lines.length > 0 && back.size > 0
+    ? lines.every((l) => (back.get(String(l.id)) || 0) >= Math.max(1, l.quantity || 1))
+    : amount >= (inv.grossAmount || 0) - 0.0005;
+  return { state: allLines ? 'RETURNED' : 'PARTIALLY_RETURNED', amount };
+}
+
+/** Brutto je Monat (YYYY-MM der Rechnung) nach derselben Regel wie computeSalesMetrics: Summe = gross. */
+export function grossByInvoiceMonth(
+  invoices: SalesMetricsInvoice[],
+  salesReturns: SalesMetricsReturn[],
+  period?: SalesPeriod,
+): Record<string, number> {
+  const finalInvs = invoices.filter(i => i.status === 'FINAL' && (!period || invoiceInPeriod(i, period)));
+  const monthOf = new Map(finalInvs.map(i => [i.id, (i.issuedAt || i.createdAt || '').substring(0, 7)]));
+  const out: Record<string, number> = {};
+  for (const i of finalInvs) { const m = monthOf.get(i.id)!; out[m] = (out[m] || 0) + (i.grossAmount || 0); }
+  for (const r of salesReturns) {
+    const m = monthOf.get(r.invoiceId);
+    if (m === undefined || !isEffectiveReturn(r) || !(r.totalAmount > 0)) continue;
+    out[m] = (out[m] || 0) - r.totalAmount;
+  }
+  return out;
+}
+
+/**
+ * Zurückgegebene Menge und Betrag je Rechnungszeile (wirksame Retouren auf FINAL-Rechnungen). Für Stückzahlen,
+ * Top-Artikel und den Kategorie-Gewinn. Ohne Zeilenbezug wird über den Artikel der Rechnung zugeordnet.
+ */
+export function returnedByInvoiceLine(
+  invoices: ReadonlyArray<{ id: string; status: string; lines?: ReadonlyArray<{ id?: string; productId?: string }> }>,
+  salesReturns: ReadonlyArray<SalesMetricsReturn & { lines?: ReadonlyArray<{ invoiceLineId?: string; productId?: string; quantity: number; lineTotal: number }> }>,
+): Map<string, { qty: number; amount: number }> {
+  const final = new Map(invoices.filter((i) => i.status === 'FINAL').map((i) => [i.id, i]));
+  const out = new Map<string, { qty: number; amount: number }>();
+  for (const r of salesReturns) {
+    const inv = final.get(r.invoiceId);
+    if (!inv || !isEffectiveReturn(r)) continue;
+    for (const rl of r.lines || []) {
+      const lineId = rl.invoiceLineId || (inv.lines || []).find((l) => !!l.productId && l.productId === rl.productId)?.id;
+      if (!lineId) continue;
+      const cur = out.get(String(lineId)) || { qty: 0, amount: 0 };
+      cur.qty += rl.quantity || 0;
+      cur.amount += rl.lineTotal || 0;
+      out.set(String(lineId), cur);
+    }
+  }
+  return out;
+}
+
 // M-01 — per-Kunde-Partition derselben Regel: gruppiert die Invoices nach
 // customerId und rechnet pro Kunde EXAKT computeSalesMetrics. Returns folgen
 // ihrer Invoice (invoiceId → customerId) — ein Refund zaehlt nur beim Kunden,

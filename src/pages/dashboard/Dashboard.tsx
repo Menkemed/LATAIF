@@ -26,7 +26,7 @@ import { CollectionProductThumb } from '@/components/products/CollectionProductT
 import { useMediaScope } from '@/hooks/useMediaScope';
 import { isLoanGiven, canonicalLoanStatus, isCapitalizedExpenseCategory } from '@/core/models/types';
 import { getSpotPrices, bhdPerGramFine, type SpotPrice } from '@/core/market/spot-prices';
-import { computeSalesMetrics, computeSalesMetricsByCustomer } from '@/core/reports/sales-metrics';
+import { computeSalesMetrics, computeSalesMetricsByCustomer, grossByInvoiceMonth, returnedByInvoiceLine } from '@/core/reports/sales-metrics';
 import { useSharedRead } from '@/core/data/shared-read';
 import { dashboardExtrasFor } from '@/core/data/page-reads';
 // CENTRAL-UI-PARITY R4A — Salden und Forderungen ueber die gemeinsamen Kernauskuenfte.
@@ -162,13 +162,6 @@ export function Dashboard() {
     if (!when) return true;
     return when >= periodStart && when <= periodEnd;
   }), [invoices, periodStart, periodEnd]);
-  // FINAL-Invoice-Lookup (von currentMonthRevenue + monthlyTarget genutzt fuer
-  // die Refund-Zuordnung pro Monat).
-  const finalInvoiceMap = useMemo(() => {
-    const m = new Map<string, typeof invoices[number]>();
-    for (const i of invoices) if (i.status === 'FINAL') m.set(i.id, i);
-    return m;
-  }, [invoices]);
   // M-15 — Revenue/Profit kommen aus dem zentralen SSOT computeSalesMetrics
   // (FINAL-only, Refunds anteilig ab, VAT nur VAT_10). Scrap-Spread wird SEPARAT
   // ausgewiesen (eigene KPI-Card), nicht mehr in den Umsatz gemischt.
@@ -317,20 +310,11 @@ export function Dashboard() {
   //   2–11 completed months        → MAX of last 12 months (Best month so far)
   //   ≥12 months & last year known → same month last year × 1.10 (Last year +10%)
   const currentMonthRevenue = useMemo(() => {
+    // RETURNS-REPORTS (Owner 17.12.) — dieselbe Regel wie der Umsatz oben (wirksame Retoure, totalAmount, Monat der
+    // Rechnung); vorher die ausgezahlte Erstattung im Auszahlungsmonat.
     const prefix = new Date().toISOString().slice(0, 7);
-    const gross = invoices
-      .filter(i => i.status === 'FINAL' && (i.issuedAt || i.createdAt || '').startsWith(prefix))
-      .reduce((s, i) => s + i.grossAmount, 0);
-    // Refund-Abzug für die laufende Monats-Achse — symmetrisch zu totalRevenue.
-    const refundsThisMonth = salesReturns.reduce((s, r) => {
-      const inv = finalInvoiceMap.get(r.invoiceId);
-      if (!inv) return s;
-      const paid = r.refundPaidAmount || 0;
-      const when = r.refundPaidDate || r.returnDate || '';
-      return when.startsWith(prefix) ? s + paid : s;
-    }, 0);
-    return gross - refundsThisMonth;
-  }, [invoices, salesReturns, finalInvoiceMap]);
+    return grossByInvoiceMonth(invoices, salesReturns)[prefix] || 0;
+  }, [invoices, salesReturns]);
 
   // CENTRAL-UI-PARITY R2D — das eingestellte Monatsziel kommt aus der gemeinsamen
   // Ladefunktion: am Primary aus der eigenen Datenbank, sonst als Auskunft vom Primary.
@@ -346,24 +330,8 @@ export function Dashboard() {
 
     // Build month-by-month NET totals for FINAL invoices (gross minus refunds in same month).
     // Sonst basiert das Ziel auf inflated Gross-Umsatz, der nie wirklich realisiert wurde.
-    const sumsByMonth = new Map<string, number>();
-    for (const inv of invoices) {
-      if (inv.status !== 'FINAL') continue;
-      const iso = inv.issuedAt || inv.createdAt;
-      if (!iso) continue;
-      const key = iso.slice(0, 7); // YYYY-MM
-      sumsByMonth.set(key, (sumsByMonth.get(key) || 0) + (inv.grossAmount || 0));
-    }
-    for (const r of salesReturns) {
-      const inv = finalInvoiceMap.get(r.invoiceId);
-      if (!inv) continue;
-      const paid = r.refundPaidAmount || 0;
-      if (paid <= 0) continue;
-      const when = r.refundPaidDate || r.returnDate;
-      if (!when) continue;
-      const key = when.slice(0, 7);
-      sumsByMonth.set(key, (sumsByMonth.get(key) || 0) - paid);
-    }
+    // RETURNS-REPORTS — Monatssummen nach derselben Regel (Retoure im Monat ihrer Rechnung, totalAmount).
+    const sumsByMonth = new Map(Object.entries(grossByInvoiceMonth(invoices, salesReturns)).filter(([k]) => !!k));
     const now = new Date();
     const currentKey = now.toISOString().slice(0, 7);
     const completedMonths = [...sumsByMonth.entries()]
@@ -387,20 +355,26 @@ export function Dashboard() {
     // 4) 2–11 months (or 12+ without prior-year data) → best month so far
     const best = Math.max(...completedMonths);
     return { monthlyTarget: best > 0 ? best : 20000, monthlyTargetSource: 'Best month so far' };
-  }, [invoices, salesReturns, finalInvoiceMap]);
+  }, [invoices, salesReturns]);
 
   const monthlyTargetPct = monthlyTarget > 0 ? (currentMonthRevenue / monthlyTarget) * 100 : 0;
 
   // Plan §Design v2 — Top Selling Products: Aggregation aus FINAL invoice_lines.
   const topSellingProducts = useMemo<TopProductItem[]>(() => {
+    // RETURNS-REPORTS (Owner 17.12.) — wirksame Retouren mindern Umsatz und Stückzahl der Zeile anteilig;
+    // ganz zurückgegebene Artikel fallen heraus.
     const sums = new Map<string, { revenue: number; units: number }>();
+    const zurueck = returnedByInvoiceLine(invoices, salesReturns);
     for (const inv of invoices) {
       if (inv.status !== 'FINAL') continue;
       for (const line of inv.lines || []) {
         if (!line.productId) continue;
+        const q = line.quantity || 1;
+        const back = Math.min(q, zurueck.get(line.id)?.qty || 0);
+        if (back >= q) continue;
         const cur = sums.get(line.productId) || { revenue: 0, units: 0 };
-        cur.revenue += line.lineTotal || 0;
-        cur.units += line.quantity || 1;
+        cur.revenue += (line.lineTotal || 0) * (q - back) / q;
+        cur.units += q - back;
         sums.set(line.productId, cur);
       }
     }
