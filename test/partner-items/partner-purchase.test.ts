@@ -467,7 +467,7 @@ const L2 = lineOf(DB, P2, 'pw3');
     'SETTLE eigener Dialog der App mit Aufstellung; gebucht erst mit „Settle"');
   ok(/data-purchase-partner-amount=/.test(sec) && /pctOfAmount/.test(sec), 'MASKE Anteil auch als Betrag (BHD) eingebbar');
   ok(!/Record contribution/.test(panel) && /'Partner pays in'/.test(panel) && /'Partner repays'/.test(panel)
-    && /Settled — nothing open/.test(panel) && /Taken over by LATAIF — settled/.test(panel) && /it\.moneyAction === 'PAY_OUT'/.test(panel),
+    && /Settled — no outstanding balance/.test(panel) && /Taken over by LATAIF — settled/.test(panel) && /it\.moneyAction === 'PAY_OUT'/.test(panel),
     'MASKE nur die passende Geldhandlung (pays in / repays / pay out), sonst Status');
 }
 

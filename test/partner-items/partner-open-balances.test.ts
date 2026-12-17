@@ -431,7 +431,7 @@ let VA = { inv: '', il: '' };
 {
   const bericht = src('src/pages/reports/BusinessReportsPage.tsx');
   ok(/const rows = forderungen\.rows\.filter\(\(r\) => r\.source !== 'PARTNER'\);/.test(bericht) && /if \(r\.source !== 'PARTNER'\) continue;/.test(bericht)
-    && /OWED BY PARTNERS/.test(bericht) && /OWED TO PARTNERS/.test(bericht) && /if \(r\.side !== 'PAYABLE'\) continue;/.test(bericht),
+    && /PARTNERS NEED TO PAY US/.test(bericht) && /WE NEED TO PAY PARTNERS/.test(bericht) && /if \(r\.side !== 'PAYABLE'\) continue;/.test(bericht),
     'BERICHT Kunden- und Lieferantensumme unverändert; Partner getrennt, jede Zeile in genau einer Summe');
   const dash = src('src/pages/dashboard/Dashboard.tsx');
   ok(/const customerReceivables = salden\.receivables;/.test(dash) && /partnersOwe > 0 \? ` · \+\$\{fmt\(partnersOwe\)\} partners` : ''/.test(dash)

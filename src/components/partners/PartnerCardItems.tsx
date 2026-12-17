@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Bhd } from '@/components/ui/Bhd';
 import { usePermission } from '@/hooks/usePermission';
 import type { PartnerItemView, PartnerItemsOfPartner } from '@/core/partners/item-participation-house';
+import { NO_OUTSTANDING, needsToPayUs, weNeedToPay } from '../../core/partners/partner-balance-text';
 
 export interface PartnerItemAction {
   kind: 'PAYS_IN' | 'REPAYS' | 'PAY_OUT' | 'SETTLE';
@@ -23,7 +24,7 @@ function Pill({ text, tone }: { text: string; tone: 'grey' | 'amber' | 'green' |
   return <span style={{ fontSize: 10, padding: '2px 8px', borderRadius: 999, background: c[0], color: c[1], whiteSpace: 'nowrap' }}>{text}</span>;
 }
 
-function Row({ it, partnerId, onAction, canPay }: { it: PartnerItemView; partnerId: string; onAction: (a: PartnerItemAction) => void; canPay: boolean }) {
+function Row({ it, partnerId, partnerName, onAction, canPay }: { it: PartnerItemView; partnerId: string; partnerName: string; onAction: (a: PartnerItemAction) => void; canPay: boolean }) {
   const toSettle = it.sales.find((s) => s.settleable);
   let stage: [string, 'grey' | 'amber' | 'green' | 'red'];
   if (toSettle) stage = [toSettle.state === 'NEEDS_CORRECTION' ? 'Correction due' : 'Sold · to settle', 'amber'];
@@ -33,9 +34,9 @@ function Row({ it, partnerId, onAction, canPay }: { it: PartnerItemView; partner
   else stage = ['Running', 'grey'];
   const what = toSettle
     ? `profit ${fmt(toSettle.profit)} · partner ${fmt(toSettle.partnerShare)}`
-    : it.moneyAction === 'PAYS_IN' ? 'partner owes cost share'
-      : it.moneyAction === 'REPAYS' ? 'partner owes money back'
-        : it.moneyAction === 'PAY_OUT' ? 'LATAIF owes partner' : 'nothing open';
+    : it.moneyAction === 'PAYS_IN' ? `${needsToPayUs(partnerName)} (cost share)`
+      : it.moneyAction === 'REPAYS' ? `${needsToPayUs(partnerName)} (money back)`
+        : it.moneyAction === 'PAY_OUT' ? weNeedToPay(partnerName) : NO_OUTSTANDING;
   const act: [string, PartnerItemAction['kind']] | null = toSettle ? ['Settle', 'SETTLE']
     : !canPay ? null
     : it.moneyAction === 'PAYS_IN' ? ['Pays in', 'PAYS_IN']
@@ -81,8 +82,8 @@ export function PartnerCardItems({ data, partnerName, onAction }: {
   const settled = finished.filter((it) => it.moneyStatus === 'SETTLED').length;
   const takenOver = finished.length - settled;
   const open = data.openTotal;
-  const head = Math.abs(open) < 0.0005 ? { t: 'Settled — nothing open', c: GREEN }
-    : open < 0 ? { t: `${partnerName} owes LATAIF ${fmt(-open)}`, c: RED } : { t: `LATAIF owes ${partnerName} ${fmt(open)}`, c: GREEN };
+  const head = Math.abs(open) < 0.0005 ? { t: NO_OUTSTANDING, c: GREEN }
+    : open < 0 ? { t: `${needsToPayUs(partnerName)} ${fmt(-open)}`, c: RED } : { t: `${weNeedToPay(partnerName)} ${fmt(open)}`, c: GREEN };
 
   const tile = (label: string, v: number, color = '#0F0F10', attr?: string) => (
     <div style={{ background: '#F7F8FA', borderRadius: 8, padding: '7px 9px' }}>
@@ -105,14 +106,14 @@ export function PartnerCardItems({ data, partnerName, onAction }: {
       </div>
       {data.owedToPartner > 0 && data.owedByPartner > 0 && (
         <div style={{ fontSize: 11, color: GREY, marginTop: 6 }}>
-          LATAIF owes <Bhd v={data.owedToPartner} /> · {partnerName} owes <Bhd v={data.owedByPartner} />
+          {weNeedToPay(partnerName)} <Bhd v={data.owedToPartner} /> · {needsToPayUs(partnerName)} <Bhd v={data.owedByPartner} />
         </div>
       )}
 
       {running.length > 0 && (
         <>
           <span className="text-overline" style={{ display: 'block', marginTop: 12, marginBottom: 2, fontSize: 10 }}>RUNNING · {running.length}</span>
-          {running.map((it) => <Row key={it.purchaseLineId} it={it} partnerId={data.partnerId} onAction={onAction} canPay={canPay} />)}
+          {running.map((it) => <Row key={it.purchaseLineId} it={it} partnerId={data.partnerId} partnerName={partnerName} onAction={onAction} canPay={canPay} />)}
         </>
       )}
       {finished.length > 0 && (
@@ -131,7 +132,7 @@ export function PartnerCardItems({ data, partnerName, onAction }: {
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12, color: '#0F0F10' }}>{it.productLabel} <span style={{ color: MUTED }}>· {it.purchaseNumber} · {it.sharePct} %</span></div>
                 <div style={{ marginTop: 3 }}>
-                  <Pill text={it.moneyStatus === 'TAKEN_OVER_SETTLED' ? 'Taken over by LATAIF — settled' : 'Settled — nothing open'} tone={it.moneyStatus === 'TAKEN_OVER_SETTLED' ? 'grey' : 'green'} />
+                  <Pill text={it.moneyStatus === 'TAKEN_OVER_SETTLED' ? 'Taken over by LATAIF — settled' : 'Settled — no outstanding balance'} tone={it.moneyStatus === 'TAKEN_OVER_SETTLED' ? 'grey' : 'green'} />
                 </div>
               </div>
               <span className="font-mono" style={{ fontSize: 12, color: GREY }}><Bhd v={0} /></span>

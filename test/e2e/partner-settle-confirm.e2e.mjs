@@ -371,7 +371,7 @@ try {
   await sleep(600);
   ok(await attr(c, `[data-partner-item="${P('pl-A')}"] [data-partner-item-money-status]`, 'data-partner-item-money-status') === 'SETTLED'
     && !(await exists(c, `[data-partner-item-contribute="${P('pl-A')}"]`)) && !(await exists(c, `[data-partner-item-payout="${P('pl-A')}"]`)),
-    'ERLEDIGT „Settled — nothing open", keine Geldhandlung mehr');
+    'ERLEDIGT „Settled — no outstanding balance", keine Geldhandlung mehr');
   await c.ev(`document.querySelector('[data-partner-item="${P('pl-A')}"]')?.scrollIntoView({ block: 'center' }); return 1;`);
   await sleep(300);
   await shot('partner-settled');
@@ -414,7 +414,7 @@ try {
   await c.ev("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Receivables')?.click(); return 1;");
   await waitFor(c, '[data-report-partner-receivable]', 20000);
   const repR = await c.ev("return [...document.querySelectorAll('[data-report-partner-receivable]')].map((r) => r.innerText.replace(/\\s+/g, ' ')).join(' | ') + ' ## ' + document.body.innerText.replace(/\\s+/g, ' ');");
-  ok(/SC Partner 2 open 680/.test(repR) && /OWED BY PARTNERS/.test(repR) && /TOTAL OUTSTANDING FROM CUSTOMERS 0/.test(repR),
+  ok(/SC Partner 2 open 680/.test(repR) && /PARTNERS NEED TO PAY US/.test(repR) && /TOTAL OUTSTANDING FROM CUSTOMERS 0/.test(repR),
     `BERICHT Partner getrennt (680), Kundensumme unverändert 0 (${repR.split(' ## ')[0]})`);
   await gehFrisch(c, '/');
   await sleep(2500);

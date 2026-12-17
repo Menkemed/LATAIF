@@ -680,7 +680,7 @@ export function BusinessReportsPage() {
             ['', '', '', ''],
             ['Partner (jointly bought items)', 'Open items', '', 'Outstanding'],
             ...payablesReport.byPartner.map(p => [p.name, String(p.count), '', p.outstanding.toFixed(2)]),
-            ['Total owed to partners', '', '', payablesReport.partnerTotal.toFixed(2)],
+            ['We need to pay partners', '', '', payablesReport.partnerTotal.toFixed(2)],
           ] : []),
         ]};
       case 'receivables':
@@ -693,7 +693,7 @@ export function BusinessReportsPage() {
             ['', '', ''],
             ['Partner (jointly bought items)', 'Open items', 'Outstanding'],
             ...receivablesReport.byPartner.map(p => [p.name, String(p.count), p.outstanding.toFixed(2)]),
-            ['Total owed by partners', '', receivablesReport.partnerTotal.toFixed(2)],
+            ['Partners need to pay us', '', receivablesReport.partnerTotal.toFixed(2)],
           ] : []),
         ]};
       case 'partner':
@@ -1101,7 +1101,7 @@ export function BusinessReportsPage() {
               ))}
           </Card>
           {payablesReport.byPartner.length > 0 && (<>
-            <MetricCard label="OWED TO PARTNERS — JOINTLY BOUGHT ITEMS" value={`${fmt(payablesReport.partnerTotal)} BHD`} />
+            <MetricCard label="WE NEED TO PAY PARTNERS — JOINTLY BOUGHT ITEMS" value={`${fmt(payablesReport.partnerTotal)} BHD`} />
             <Card>
               {payablesReport.byPartner.map(p => (
                 <div key={p.name} data-report-partner-payable className="flex justify-between items-center" style={{ padding: '10px 0', borderBottom: '1px solid #E5E9EE', fontSize: 13 }}>
@@ -1134,7 +1134,7 @@ export function BusinessReportsPage() {
               ))}
           </Card>
           {receivablesReport.byPartner.length > 0 && (<>
-            <MetricCard label="OWED BY PARTNERS — JOINTLY BOUGHT ITEMS" value={`${fmt(receivablesReport.partnerTotal)} BHD`} />
+            <MetricCard label="PARTNERS NEED TO PAY US — JOINTLY BOUGHT ITEMS" value={`${fmt(receivablesReport.partnerTotal)} BHD`} />
             <Card>
               {receivablesReport.byPartner.map(p => (
                 <div key={p.name} data-report-partner-receivable className="flex justify-between items-center" style={{ padding: '10px 0', borderBottom: '1px solid #E5E9EE', fontSize: 13 }}>

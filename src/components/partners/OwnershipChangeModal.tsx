@@ -83,10 +83,10 @@ export function OwnershipChangeModal({ mode, target, partners, onClose }: Props)
           </div>
           <p style={{ fontSize: 12, color: '#6B7280' }}>
             {mode === 'TAKEOVER' && taker
-              ? `${nameOf(taker)} buys all pieces at the agreed price: a normal invoice to his linked client (VAT/margin as for any sale), set against his partner balance, and the sale is settled at once. If the price is more than he is owed, he owes LATAIF the rest.`
+              ? `${nameOf(taker)} buys all pieces at the agreed price: a normal invoice to his linked client (VAT/margin as for any sale), set against his partner balance, and the sale is settled at once. If the price is more than we need to pay him, he needs to pay us the rest.`
               : mode === 'TAKEOVER'
               ? 'LATAIF holds these pieces alone from now on. At the stock cost nobody gains; at a different agreed price each partner gets (or bears) his share of the difference on his item balance. Each partner keeps what they paid in, less payouts, plus settled profit — pay it out with "Pay out". No stock entry, no purchase, no revaluation.'
-              : 'New shares for these pieces at their current stock cost. Leaving partners keep their claim on their item balance; new partners owe their cost share — money moves only with "Partner pays in" / "Pay out". Settled sales stay as they are.'}
+              : 'New shares for these pieces at their current stock cost. Leaving partners keep their claim on their item balance; new partners need to pay us their cost share — money moves only with "Partner pays in" / "Pay out". Settled sales stay as they are.'}
           </p>
           {mode === 'TAKEOVER' && (
             <div className="flex gap-2" style={{ fontSize: 12 }}>

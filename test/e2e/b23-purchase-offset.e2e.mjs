@@ -790,7 +790,7 @@ try {
     const nrI = guthabenI.split('|')[0];
     ok(!!nrI && /20\.000/.test(guthabenI.replace(/,/g, '')), `J Partnerguthaben Artikel I: offen 20 (60 direkt − 40 Anteil) (${guthabenI.slice(0, 160)})`);
     const lt = await text(client, '[data-settle-invoice="PUR-2026-000987"]');
-    ok(/Partner owes · Quinn Partner/.test(lt) && /open 150\.000/.test(lt.replace(/,/g, '')), `J gekennzeichnet „Partner owes", offen 150 (${lt.slice(0, 160)})`);
+    ok(/Quinn Partner needs to pay us/.test(lt) && /open 150\.000/.test(lt.replace(/,/g, '')), `J gekennzeichnet „Quinn Partner needs to pay us", offen 150 (${lt.slice(0, 160)})`);
     const paare = await attrs(client, '[data-settle-pair]', 'data-settle-pair');
     ok(paare.length === 3 && (await attrs(client, '[data-settle-total]', 'data-settle-total'))[0] === '150.000' && !paare.some((x) => String(x).startsWith(nrI + '>')),
       `J Vorschlag FIFO 30 + 80 + 40 = 150, Partnerguthaben I NICHT gegen die Partnerforderung (${S(paare)})`);
@@ -812,7 +812,7 @@ try {
     client = await lade(client, `/clients/${K_Q}/account`);
     await waitFor(client, `[data-settlement-undo="${stlJ}"]`, 45000);
     const rk = await attrs(client, '[data-settlement-line-receivable="PARTNER_ITEM"]', 'href');
-    ok(rk.length === 3 && rk.every((h) => /\/partners\?partner=/.test(String(h))), `J Verrechnungsliste: „→ Partner owes …" mit Link (${S(rk)})`);
+    ok(rk.length === 3 && rk.every((h) => /\/partners\?partner=/.test(String(h))), `J Verrechnungsliste: „→ Partner needs to pay us …" mit Link (${S(rk)})`);
     ok(await mausKlick(client, `[data-settlement-undo="${stlJ}"]`) === 'OK', `J PC2: Maus auf „Undo settlement" (${stlJ})`);
     await waitFor(client, '[data-app-confirm]', 15000);
     ok(await mausKlick(client, '[data-app-confirm-ok]') === 'OK', 'J Maus auf „OK"');

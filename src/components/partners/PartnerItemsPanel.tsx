@@ -22,13 +22,14 @@ import { SettleSaleModal, type SettleTarget } from './SettleSaleModal';
 import type { PartnerItemAction } from './PartnerCardItems';
 import { PartnerOverviewHeader, PartnerItemSummary, RefLink, filterAndSort, type ItemFilter, type ItemSort } from './PartnerItemOverview';
 import { useMediaScope } from '@/hooks/useMediaScope';
+import { NO_OUTSTANDING, needsToPayUs, partnerBalanceText, weNeedToPay } from '../../core/partners/partner-balance-text';
 
 const fmt = (v: number): string => v.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
 /** Offener Ausgleich in Worten: wer schuldet wem. */
 export function openText(open: number, partnerName: string): string {
-  if (Math.abs(open) < 0.0005) return 'settled';
-  return open > 0 ? `LATAIF owes ${partnerName} ${fmt(open)} BHD` : `${partnerName} owes LATAIF ${fmt(-open)} BHD`;
+  if (Math.abs(open) < 0.0005) return NO_OUTSTANDING;
+  return `${partnerBalanceText(open, partnerName)} ${fmt(Math.abs(open))} BHD`;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -299,7 +300,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                           <span className="flex items-center" style={{ fontSize: 12, color: it.moneyStatus === 'NOTHING_OPEN' ? '#6B7280' : '#16A34A' }}
                             data-partner-item-money-status={it.moneyStatus}>
                             {it.moneyStatus === 'TAKEN_OVER_SETTLED' ? '● Taken over by LATAIF — settled'
-                              : it.moneyStatus === 'SETTLED' ? '● Settled — nothing open' : 'Nothing open'}
+                              : it.moneyStatus === 'SETTLED' ? '● Settled — no outstanding balance' : NO_OUTSTANDING}
                           </span>
                         )}
                         {it.ownership.canTakeOver && (
@@ -398,7 +399,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                 ? (form.item.moneyAction === 'REPAYS'
                   ? 'Money the partner pays back to LATAIF on this item — at most what they owe.'
                   : 'The partner pays in their share of the cost of this item — at most what is still open. It is not a supplier payment — LATAIF pays the supplier once, on the purchase.')
-                : 'Money LATAIF pays the partner from this item — at most what LATAIF owes on it.'}
+                : 'Money LATAIF pays the partner from this item — at most what we need to pay on it.'}
             </p>
             <Input required label="AMOUNT (BHD)" type="number" step="0.001" value={amount} onChange={(e) => setAmount(e.target.value)} data-partner-item-amount />
             <p style={{ fontSize: 11, color: '#9CA3AF', marginTop: -8 }} data-partner-item-max>
@@ -430,20 +431,20 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
                     {form.item.collectable.map((c) => <option key={c.invoiceId} value={c.invoiceId}>{c.invoiceNumber} · open {fmt(c.open)}</option>)}
                   </select>
                   <p style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }}>
-                    The client paid this amount to the partner, not to LATAIF. The invoice is paid by it; the partner now holds LATAIF's money — it is set against what LATAIF owes him (if he holds more, he owes LATAIF the difference). No cash or bank of LATAIF moves.
+                    The client paid this amount to the partner, not to LATAIF. The invoice is paid by it; the partner now holds LATAIF's money — it is set against what we need to pay him (if he holds more, he needs to pay us the difference). No cash or bank of LATAIF moves.
                   </p>
                 </div>
               )}
               {method === 'supplier' && (
                 <p style={{ fontSize: 11, color: '#6B7280', marginTop: 6 }} data-partner-item-supplier-hint>
-                  The partner paid the supplier of {form.item.purchaseNumber} himself. The supplier debt goes down, LATAIF owes the partner this amount less his own share — no cash or bank of LATAIF moves.
+                  The partner paid the supplier of {form.item.purchaseNumber} himself. The supplier debt goes down, we need to pay the partner this amount less his own share — no cash or bank of LATAIF moves.
                 </p>
               )}
             </div>
             {form.kind === 'CONTRIBUTION' && method !== 'supplier' && form.item.prefinanceMax > Math.max(0, -form.item.open) && (
               <label style={{ fontSize: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input type="checkbox" checked={beyond} onChange={(e) => setBeyond(e.target.checked)} data-partner-item-beyond />
-                More than his own share (he pre-finances the share of the others; LATAIF owes him the difference)
+                More than his own share (he pre-finances the share of the others; we need to pay him the difference)
               </label>
             )}
             <Input label="NOTE" placeholder="Optional" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -460,7 +461,7 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
           <div style={{ fontSize: 13 }} data-partner-direct-modal={direct.doc.expenseNumber}>
             <p style={{ color: '#6B7280', marginBottom: 10 }}>
               {direct.doc.expenseNumber} · {direct.doc.supplierName} · open {direct.doc.open.toFixed(3)} BHD. The workshop debt goes down by this amount and
-              LATAIF owes {direct.partnerName} the same amount — no cash or bank of LATAIF moves. His own cost share follows separately from his share percentage.
+              We need to pay {direct.partnerName} the same amount — no cash or bank of LATAIF moves. His own cost share follows separately from his share percentage.
             </p>
             <Input label="Amount (BHD)" value={amount} onChange={(e) => setAmount(e.target.value)} data-partner-direct-amount />
             <WriteError text={fehler} />
@@ -476,15 +477,15 @@ export function PartnerItemsPanel({ overview, partners = [], action = null, onAc
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <WriteError text={fehler} />
             <p style={{ fontSize: 12, color: '#6B7280' }}>
-              What LATAIF owes the partner on one item is set off against what the partner owes on another. No money moves; both items show the offset.
+              What we need to pay the partner on one item is set off against what the partner needs to pay us on another. No money moves; both items show the offset.
             </p>
-            <label style={{ fontSize: 12 }}>LATAIF owes on
+            <label style={{ fontSize: 12 }}>{weNeedToPay(offset.partner.name)} on
               <select value={offset.from} onChange={(e) => setOffset({ ...offset, from: e.target.value })} data-partner-offset-from
                 style={{ width: '100%', padding: '8px 6px', border: '1px solid #D5D9DE', borderRadius: 6, marginTop: 4 }}>
                 {offset.partner.items.filter((i) => i.open > 0).map((i) => <option key={i.purchaseLineId} value={i.purchaseLineId}>{i.productLabel} · {i.purchaseNumber} · {fmt(i.open)}</option>)}
               </select>
             </label>
-            <label style={{ fontSize: 12 }}>Partner owes on
+            <label style={{ fontSize: 12 }}>{needsToPayUs(offset.partner.name)} on
               <select value={offset.to} onChange={(e) => setOffset({ ...offset, to: e.target.value })} data-partner-offset-to
                 style={{ width: '100%', padding: '8px 6px', border: '1px solid #D5D9DE', borderRadius: 6, marginTop: 4 }}>
                 {offset.partner.items.filter((i) => i.open < 0).map((i) => <option key={i.purchaseLineId} value={i.purchaseLineId}>{i.productLabel} · {i.purchaseNumber} · {fmt(-i.open)}</option>)}

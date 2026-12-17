@@ -10,6 +10,7 @@ import { Bhd } from '@/components/ui/Bhd';
 import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
 import type { PartnerItemView, PartnerItemsOfPartner } from '@/core/partners/item-participation-house';
 import type { PartnerItemAction } from './PartnerCardItems';
+import { NO_OUTSTANDING, needsToPayUs, partnerBalanceText, weNeedToPay } from '../../core/partners/partner-balance-text';
 
 export const C = {
   paidIn: '#534AB7', direct: '#AFA9EC', shareOpen: '#F09595', credit: '#97C459',
@@ -103,12 +104,12 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
   return (
     <div data-partner-overview={p.partnerId}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 10, marginBottom: 12 }}>
-        <Tile label="LATAIF owes partner" value={p.owedToPartner} sub={`${latOwes} item${latOwes === 1 ? '' : 's'}`} bg={C.greenBg} fg={C.green}
+        <Tile label={weNeedToPay(p.name)} value={p.owedToPartner} sub={`${latOwes} item${latOwes === 1 ? '' : 's'}`} bg={C.greenBg} fg={C.green}
           active={filter === 'LATAIF_OWES'} onClick={() => toggle('LATAIF_OWES')} attr={{ 'data-partner-tile': 'LATAIF_OWES' }} />
-        <Tile label="Partner owes LATAIF" value={p.owedByPartner} sub={`${pOwes} item${pOwes === 1 ? '' : 's'}`} bg={C.redBg} fg={C.red}
+        <Tile label={needsToPayUs(p.name)} value={p.owedByPartner} sub={`${pOwes} item${pOwes === 1 ? '' : 's'}`} bg={C.redBg} fg={C.red}
           active={filter === 'PARTNER_OWES'} onClick={() => toggle('PARTNER_OWES')} attr={{ 'data-partner-tile': 'PARTNER_OWES' }} />
         <Tile label="Net joint items balance" value={Math.abs(net)}
-          sub={Math.abs(net) < EPS ? 'Balanced' : net > 0 ? 'LATAIF owes partner' : 'Partner owes LATAIF'}
+          sub={partnerBalanceText(net, p.name)}
           bg={Math.abs(net) < EPS ? C.greyBg : C.blueBg} fg={Math.abs(net) < EPS ? C.grey : C.blue}
           active={false} onClick={() => setFilter('ALL')} attr={{ 'data-partner-tile': 'NET', 'data-partner-items-total': net.toFixed(3) }} />
       </div>
@@ -119,8 +120,8 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
           {chip('SOLD', 'Sold')}
           {chip('SETTLED', 'Settled')}
           {chip('TO_SETTLE', `Ready to settle ${toSettle}`)}
-          {chip('PARTNER_OWES', 'Partner owes')}
-          {chip('LATAIF_OWES', 'LATAIF owes')}
+          {chip('PARTNER_OWES', needsToPayUs(p.name))}
+          {chip('LATAIF_OWES', weNeedToPay(p.name))}
         </div>
         <div className="flex items-center" style={{ gap: 8 }}>
           <span className="flex items-center" style={{ gap: 4, border: '1px solid #D5D9DE', borderRadius: 8, padding: '3px 8px', background: '#FFFFFF' }}>
@@ -137,7 +138,7 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
       </div>
       <div className="flex" style={{ gap: 12, fontSize: 11, color: C.grey, marginBottom: 6, flexWrap: 'wrap' }}>
         {legend(C.paidIn, 'To LATAIF')}{legend(C.direct, 'To supplier (direct)')}{legend(C.shareOpen, 'Remaining')}{legend(C.credit, 'Credit (overpaid)')}
-        {legend(C.green, 'LATAIF owes')}{legend(C.red, 'Partner owes')}{legend('#B4B2A9', 'Balanced')}
+        {legend(C.green, weNeedToPay(p.name))}{legend(C.red, needsToPayUs(p.name))}{legend('#B4B2A9', NO_OUTSTANDING)}
       </div>
     </div>
   );
@@ -167,7 +168,7 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
   ] as [number, string, string, string, string][]).filter(([v]) => v > EPS);
   const segTotal = segs.reduce((a, [v]) => a + v, 0) || 1;
   const fmtV = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: 3 });
-  const [w, c] = it.open > EPS ? [`LATAIF owes ${partnerName}`, C.green] : it.open < -EPS ? [`${partnerName} owes LATAIF`, C.red] : ['Balanced', C.grey];
+  const [w, c] = it.open > EPS ? [weNeedToPay(partnerName), C.green] : it.open < -EPS ? [needsToPayUs(partnerName), C.red] : [NO_OUTSTANDING, C.grey];
   const thumb: CSSProperties = { width: 52, height: 52, borderRadius: 8, background: '#F2F4F6', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 };
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '52px minmax(0,1fr) 200px', gap: 14, alignItems: 'center', padding: '10px 0' }}>

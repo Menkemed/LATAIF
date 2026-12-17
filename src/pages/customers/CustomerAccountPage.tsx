@@ -25,6 +25,7 @@ import { SettleBalanceModal, type NotOfferedItem } from '@/components/parties/Se
 import type { SettlementView } from '@/core/offsets/party-settlement-reads';
 import { partnerItemHref } from '@/core/partners/partner-open-balances';
 import { reverseSettlementOnPrimary, settlementReverseBody, type SettlementBooked, type SettlementReversed } from '@/core/offsets/party-settlement';
+import { needsToPayUs, weNeedToPay } from '../../core/partners/partner-balance-text';
 
 /** Warum ein offener Posten, den LATAIF schuldet, in „Settle Balance" NICHT angeboten wird (Owner 09.11.2026: nur Store Credit + We Borrowed). */
 const NICHT_ANGEBOTEN: Partial<Record<AccountDoc['kind'], string>> = {
@@ -78,7 +79,7 @@ function Settlements({ list, canUndo, busy, onUndo }: { list: SettlementView[]; 
                         ? <>Partner balance <Link to={l.partnerId ? partnerItemHref(l.partnerId, l.sourceId) : '/partners'} style={{ color: INK }} data-settlement-line-source="PARTNER_ITEM">{l.sourceNumber}</Link></>
                       : <>We Borrowed <Link to={`/debts?filter=all&loan=${encodeURIComponent(l.sourceNumber)}`} style={{ color: INK }}>{l.sourceNumber}</Link></>}</td>
                   <td style={{ ...td, fontSize: 12 }}>→ {l.receivableKind === 'PARTNER_ITEM'
-                    ? <>Partner owes <Link to={l.receivablePartnerId ? partnerItemHref(l.receivablePartnerId, l.invoiceId) : '/partners'} style={{ color: INK }} data-settlement-line-receivable="PARTNER_ITEM">{l.invoiceNumber}</Link></>
+                    ? <>Partner needs to pay us <Link to={l.receivablePartnerId ? partnerItemHref(l.receivablePartnerId, l.invoiceId) : '/partners'} style={{ color: INK }} data-settlement-line-receivable="PARTNER_ITEM">{l.invoiceNumber}</Link></>
                     : <Link to={`/invoices/${l.invoiceId}`} style={{ color: INK }}>{l.invoiceNumber}</Link>}</td>
                   <td style={{ ...td, fontSize: 12, color: GREY }}>{l.status === 'ACTIVE' ? 'Offset – no cash' : `removed${l.reverseReason ? ` (${l.reverseReason})` : ''}`}</td>
                   <td style={{ ...num, fontSize: 12, textDecoration: l.status === 'ACTIVE' ? 'none' : 'line-through', color: l.status === 'ACTIVE' ? INK : GREY }}><Bhd v={l.amount} /></td>
@@ -165,7 +166,7 @@ function PartnerBlock({ p, onLink, busy }: { p: PartnerAccountView; onLink?: () 
           </span>
         </div>
         <div className="flex items-center gap-3" style={{ fontSize: 12, color: GREY, flexWrap: 'wrap' }}>
-          <span>We owe the partner <b style={{ color: INK }}><Bhd v={p.owedToPartner} /></b> · partner owes us <b style={{ color: INK }}><Bhd v={p.owedByPartner} /></b></span>
+          <span>{weNeedToPay(p.name)} <b style={{ color: INK }}><Bhd v={p.owedToPartner} /></b> · {needsToPayUs(p.name)} <b style={{ color: INK }}><Bhd v={p.owedByPartner} /></b></span>
           {possible && onLink && (
             <button onClick={onLink} disabled={busy} className="cursor-pointer" data-partner-link-here={p.partnerId}
               style={{ background: '#fff', border: `1px solid ${INK}`, borderRadius: 8, padding: '5px 12px', fontSize: 12, color: INK }}>
@@ -194,7 +195,7 @@ function PartnerBlock({ p, onLink, busy }: { p: PartnerAccountView; onLink?: () 
                   ))}</td>
                   <td style={num}><Bhd v={it.profitShare} />{it.profitNotSettled > 0 && <div style={{ fontSize: 11, color: GREY }} title="computed from sales that are not settled yet — never counted">+<Bhd v={it.profitNotSettled} /> not settled</div>}</td>
                   <td style={num}><Bhd v={it.paidOut + it.offsets} /></td>
-                  <td style={{ ...num, fontWeight: 600 }}>{it.open > 0 ? 'we owe ' : it.open < 0 ? 'owes us ' : ''}<Bhd v={Math.abs(it.open)} />{it.onHold && <div style={{ fontSize: 11, color: GOLD }}>on hold</div>}</td>
+                  <td style={{ ...num, fontWeight: 600 }}>{it.open > 0 ? 'we need to pay ' : it.open < 0 ? 'needs to pay us ' : ''}<Bhd v={Math.abs(it.open)} />{it.onHold && <div style={{ fontSize: 11, color: GOLD }}>on hold</div>}</td>
                 </tr>
               ))}
             </tbody>

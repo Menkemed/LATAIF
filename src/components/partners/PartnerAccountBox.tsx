@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Bhd } from '@/components/ui/Bhd';
 import type { PartnerItemsOfPartner } from '@/core/partners/item-participation-house';
 import { partnerAccountOf } from '@/core/partners/partner-account';
+import { partnerBalanceText } from '../../core/partners/partner-balance-text';
 
 const EPS = 0.0005;
 const GREY = '#6B7280';
@@ -18,7 +19,7 @@ export function PartnerAccountBox({ capital, items, partnerName, children }: {
 }) {
   const [open, setOpen] = useState(false);
   const acc = partnerAccountOf(capital, items);
-  const say = (v: number) => Math.abs(v) < EPS ? 'Balanced' : v > 0 ? `LATAIF owes ${partnerName}` : `${partnerName} owes LATAIF`;
+  const say = (v: number) => partnerBalanceText(v, partnerName);
   const tile = (label: string, v: number, attr: string, big = false) => {
     const c = big ? (Math.abs(v) < EPS ? { bg: '#F2F4F6', fg: GREY } : { bg: '#E6F1FB', fg: '#0C447C' }) : look(v);
     return (

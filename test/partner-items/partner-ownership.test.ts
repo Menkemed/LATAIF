@@ -333,7 +333,7 @@ const PB = [{ partnerId: 'pa-b', sharePct: 50 }];
   ok(open(r.line) === -100 && view(r.line)?.moneyAction === 'REPAYS', `BEENDET mit Restschuld: B schuldet 100 → „Partner repays" (${open(r.line)}, ${view(r.line)?.moneyAction})`);
   ok(await code(() => move(r.line, 'CONTRIBUTION', 100.001)) === rules.PARTNER_ITEM_OVERFUNDED, 'BEENDET Rückzahlung höchstens die Restschuld');
   await move(r.line, 'CONTRIBUTION', 100, 'pa-b', 'cash');
-  ok(open(r.line) === 0 && view(r.line)?.moneyStatus === 'SETTLED', `BEENDET Restschuld bezahlt → „Settled — nothing open" (${view(r.line)?.moneyStatus})`);
+  ok(open(r.line) === 0 && view(r.line)?.moneyStatus === 'SETTLED', `BEENDET Restschuld bezahlt → „Settled — no outstanding balance" (${view(r.line)?.moneyStatus})`);
   ok(await code(() => move(r.line, 'CONTRIBUTION', 0.001)) === rules.PARTNER_ITEM_NOTHING_OWED, 'BEENDET danach kein weiterer Beitrag');
 }
 

@@ -16,6 +16,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Bhd } from '@/components/ui/Bhd';
 import { useSharedWrites, fehlertext } from '@/core/data/shared-write';
+import { needsToPayUs } from '../../core/partners/partner-balance-text';
 import {
   SETTLE_SOURCE_LABEL, SETTLE_SOURCE_ORDER, finalizingInvoices, planSettlementRows, settlePairKey, type SettleBalanceRead,
 } from '@/core/offsets/party-settlement-reads';
@@ -206,7 +207,7 @@ export function SettleBalanceModal({ customerName, data, focus, totals, notOffer
                     {/* v0.8.101 S5 — eine GEBUCHTE Forderung an den verknüpften Partner (z. B. Rückforderung nach Abrechnung), keine Rechnung. */}
                     {i.kind === 'PARTNER_ITEM' && (
                       <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, marginRight: 4, background: 'rgba(220,38,38,0.08)', color: '#B91C1C' }}>
-                        Partner owes{i.partnerName ? ` · ${i.partnerName}` : ''}
+                        {needsToPayUs(i.partnerName || 'Partner')}
                       </span>
                     )}
                     <span style={{ color: GREY }}>· {fmtDate(i.date)}</span>
@@ -216,7 +217,7 @@ export function SettleBalanceModal({ customerName, data, focus, totals, notOffer
                         : <>total <Bhd v={i.total} /> · paid <Bhd v={i.paid} /> · open <Bhd v={i.open} /></>}
                     </div>
                     <div style={{ fontSize: 11, color: on && used > 0 ? (after <= 5 ? GREEN : INK) : GREY }}>
-                      {!on ? 'excluded' : used === 0 ? 'nothing left to offset' : after <= 5 ? (i.kind === 'PARTNER_ITEM' ? '→ partner owes nothing more on this item' : '→ fully paid') : `→ ${fmt(after)} stays open`}
+                      {!on ? 'excluded' : used === 0 ? 'nothing left to offset' : after <= 5 ? (i.kind === 'PARTNER_ITEM' ? '→ no outstanding balance on this item' : '→ fully paid') : `→ ${fmt(after)} stays open`}
                     </div>
                   </span>
                   <span className="font-mono" style={{ whiteSpace: 'nowrap' }}><Bhd v={i.open} /></span>
