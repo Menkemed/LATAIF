@@ -158,3 +158,14 @@ Sichtbare Abweisungstexte im Partnerkern (item-participation-house, partner-offs
   `.sig` `28e50d46…`; `latest.json` `c7421115…` (ohne BOM, Signatur = .sig, URL → v0.8.139).
 - Updater-Signatur gültig (6C3EE2144C0C6F91), Gegenprobe abgelehnt; Setup- und Programmversion 0.8.139; `lataif.exe` `832c4196…`;
   keine E2E-Werkzeuge; Frontend 311/311 eingebettet. Programm nicht gestartet.
+
+## Veröffentlichung, Installation, Abschluss (18.12.) — KANONISCH ABGESCHLOSSEN
+- Veröffentlicht: origin/main Fast-Forward 57624488 → 7d73488b; annotierter Tag `v0.8.139` → `7c28ecff`; GitHub Release öffentlich,
+  Latest, 3 Assets; `releases/latest` → v0.8.139, latest.json/.sig byte-gleich Staging. Installer in `E:\LATAIF\Installer\v0.8.139` (SHA 5255506b… gleich).
+- Sicherung `2026-12-18_vor-v0.8.139` E:+F: ok (2782 Dateien, 2207 Medien, beide DB ok); Probelauf install-0139 -Probe grün.
+- Installation Primary (`/S /UPDATE`, UAC durch Owner): ExitCode 0, 0.8.138 → 0.8.139, Registrierung „LATAIF 0.8.139" `E:\LATAIF\App`,
+  `lataif.exe` 508ced60…; Daten nach Installation byte-gleich Sicherung (lataif.db b386415e…, Server 83fd5494…).
+- Erster Start durch Owner ok. Nachprüfung `nach-install-0139.cjs` (nur lesend, Kopie): 34/0 — keine fachliche Änderung, Hauptbuch
+  ausgeglichen, Partnerbewegungen/-anteile wie Sicherung, Ausgangskorb leer (Cursor 8893 = Server), C1 12 Foto-Aufträge bereinigt.
+- Sicherung `2026-12-18_nach-v0.8.139` E:+F: ok (2782 Dateien, 2207 Medien, beide DB ok).
+- Offen: PC2 muss auf 0.8.139 (vorher Ausgangskorb prüfen; PC2-Produktion nicht von hier verändert).
