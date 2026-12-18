@@ -17,3 +17,15 @@
   `.sig` `bbf1ea38…`; `latest.json` `ea012f82…` (ohne BOM, Signatur = .sig).
 - Updater-Signatur gültig (6C3EE2144C0C6F91), Gegenprobe abgelehnt; Setup- und Programmversion 0.8.140; `lataif.exe` `40492709…`;
   keine E2E-Werkzeuge; Frontend 311/311 eingebettet. Programm nicht gestartet.
+
+## Veröffentlichung, Installation, Abschluss (18.12.) — KANONISCH ABGESCHLOSSEN
+- Veröffentlicht: origin/main Fast-Forward bf87c0f9 → c912a3f6; annotierter Tag `v0.8.140` → `a241fffb`; GitHub Release öffentlich,
+  Latest, 3 Assets; `releases/latest` → v0.8.140; Downloads byte-gleich Staging. Installer in `E:\LATAIF\Installer\v0.8.140` (SHA 06d34a27… gleich).
+- Sicherung `2026-12-18_vor-v0.8.140` E:+F: ok (2782 Dateien, 2207 Medien, beide DB ok); Probe install-0140 -Probe grün.
+- Installation Primary (`/S /UPDATE`, UAC durch Owner): ExitCode 0, 0.8.139 → 0.8.140, Registrierung „LATAIF 0.8.140" `E:\LATAIF\App`,
+  `lataif.exe` eb026b43…; Daten nach Installation byte-gleich Sicherung (lataif.db f60391bb…, Server 83fd5494…).
+- Erststart durch Owner ok, App danach geschlossen. Nachprüfung `nach-install-0140.cjs` (nur lesend, Kopie): 33/1 — einziger Fehlpunkt
+  „laufende App hält LATAIF-AKTIV.lock" erwartungsgemäß, weil die App für die Sicherung geschlossen war (in v0.8.139 bei laufender App grün).
+  Keine fachliche Änderung (Start änderte nur categories.updated_at 1×), Hauptbuch ausgeglichen, Partnerdaten wie Sicherung, Ausgangskorb leer.
+- Sicherung `2026-12-18_nach-v0.8.140` E:+F: ok (2782 Dateien, 2207 Medien, beide DB ok).
+- Offen: PC2 auf 0.8.140 separat (vorher Ausgangskorb prüfen; PC2-Produktion nicht von hier verändert).
