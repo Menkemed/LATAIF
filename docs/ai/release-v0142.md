@@ -24,3 +24,14 @@
   `.sig` `df4b17a6…`; `latest.json` `cbbd5a59…` (ohne BOM, Signatur = .sig).
 - Updater-Signatur gültig (6C3EE2144C0C6F91), Gegenprobe abgelehnt; Setup- und Programmversion 0.8.142; `lataif.exe` `f5498860…`;
   keine E2E-Werkzeuge; Frontend 311/311 eingebettet. Programm nicht gestartet.
+
+## Veröffentlichung, Installation, Abschluss (18.12.) — KANONISCH ABGESCHLOSSEN
+- Veröffentlicht: origin/main Fast-Forward 926e8071 → be9778a3; annotierter Tag `v0.8.142` → `77f0895f`; GitHub Release öffentlich,
+  Latest, 3 Assets; Downloads byte-gleich Staging. Installer in `E:\LATAIF\Installer\v0.8.142` (SHA b19d02f6… gleich).
+- Sicherung `2026-12-18_vor-v0.8.142` E:+F: ok (2791 Dateien, 2216 Medien, beide DB ok); Probe install-0142 -Probe grün.
+- Installation Primary (`/S /UPDATE`, UAC durch Owner): ExitCode 0, 0.8.141 → 0.8.142, Registrierung „LATAIF 0.8.142" `E:\LATAIF\App`;
+  Daten nach Installation byte-gleich Sicherung (lataif.db 31beb9a8…, Server efb69a51…).
+- Erststart durch Owner ok; Nachprüfung `nach-install-0142.cjs` bei laufender App (nur lesend, Kopie): 34/0 — Start änderte nur
+  categories.updated_at 1× und products.days_in_stock 1×, keine fachliche Änderung.
+- Sicherung `2026-12-18_nach-v0.8.142` E:+F: ok (2791 Dateien, 2216 Medien, beide DB ok).
+- Offen: PC2 auf 0.8.142 separat (vorher Ausgangskorb prüfen; PC2-Produktion nicht von hier verändert).
