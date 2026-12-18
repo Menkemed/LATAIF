@@ -22,6 +22,7 @@ import { commissionModelLabel } from '@/core/consignment/economics';
 import { useSharedWrites, nichtAmClient, fehlertext } from '@/core/data/shared-write';
 import { assertConsignmentReturnable, consignmentReturnBody } from '@/core/consignment/consignment-return';
 import { productDisplayName } from '@/core/products/display-name';
+import { ProductTitleHover } from '@/components/products/ProductTitleHover';
 // CONSIGNMENT MULTI-SALE — mehrere Artikel dieses Einlieferers in EINEM Verkauf (derselbe Dialog wie überall).
 import { ConsignmentSaleDialog } from '@/components/consignments/ConsignmentSaleDialog';
 import { consignorOpenFor } from '@/core/consignment/consignor-side';
@@ -273,7 +274,7 @@ export function ConsignorDetail() {
                           </td>
                           <td style={{ padding: '12px 16px' }}>
                             <div>
-                              <span style={{ fontSize: 13, color: '#0F0F10' }}>{prodLabel}</span>
+                              <span style={{ fontSize: 13, color: '#0F0F10' }}><ProductTitleHover product={prod} categories={categories}>{prodLabel}</ProductTitleHover></span>
                               {prod?.sku && (
                                 <span className="font-mono" style={{ fontSize: 11, color: '#6B7280', display: 'block', marginTop: 2 }}>{prod.sku}</span>
                               )}
