@@ -1,6 +1,8 @@
 // Plan §Purchases + §Purchase Returns — Detail page
 import { ChangePaymentMethod } from '@/components/payments/ChangePaymentMethod';
 import { PurchaseLineDetail } from '@/components/purchases/PurchaseLineDetail';
+import { CollectionProductThumb } from '@/components/products/CollectionProductThumb';
+import { useMediaScope } from '@/hooks/useMediaScope';
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowLeftRight, CreditCard, XCircle, RotateCcw, Printer, Edit3 } from 'lucide-react';
@@ -54,6 +56,7 @@ const STATUS_COLORS: Record<PurchaseStatus, string> = {
 };
 
 export function PurchaseDetail() {
+  const { tenantId: mediaTenant, branchId: mediaBranch } = useMediaScope();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const goBack = useGoBack('/purchases');
@@ -429,7 +432,13 @@ export function PurchaseDetail() {
               return (
                 <div key={l.id} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 0.6fr 1fr 1fr', gap: 12, padding: '10px 0', borderBottom: '1px solid rgba(229,225,214,0.5)', alignItems: 'start' }}>
                   <div style={{ minWidth: 0 }}>
-                    <span style={{ fontSize: 13, color: '#0F0F10' }}>{getProductName(l.productId)}</span>
+                    {/* Artikelbild neben dem Namen (dieselbe Bildkomponente wie Collection/Rechnung), nur Anzeige. */}
+                    <div className="flex items-center" style={{ gap: 10, minWidth: 0 }}>
+                      <div data-purchase-line-thumb={l.id} style={{ width: 44, height: 44, flexShrink: 0, borderRadius: 6, background: '#F2F4F6', border: '1px solid #E5E9EE', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        {lineProduct && <CollectionProductThumb product={lineProduct} tenantId={mediaTenant} branchId={mediaBranch} iconSize={18} imgStyle={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+                      </div>
+                      <span style={{ fontSize: 13, color: '#0F0F10', minWidth: 0 }}>{getProductName(l.productId)}</span>
+                    </div>
                     {/* PURCHASE ADD VARIANT — die kompakte Merkmalzeile wie in New/Edit Purchase (Karat & Color, Größe, Gewicht …). */}
                     <PurchaseLineDetail product={lineProduct} categories={categories} dataKey={l.id} />
                     {/* Specs-Grid (Brand/Model/SKU/Color/Karat/Size/...) — dass der User

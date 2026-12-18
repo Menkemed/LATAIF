@@ -552,6 +552,12 @@ try {
     const b64 = dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM sync_changelog WHERE data LIKE '%data:image%'")[0]?.n;
     const b64srv = dbQ(SERVER_DB, "SELECT COUNT(*) AS n FROM sync_changelog WHERE data LIKE '%data:image%'")[0]?.n;
     ok(b64 === 0 && b64srv === 0, `6b keine Base64-Kopie im lokalen (${b64}) und im Server-Changelog (${b64srv})`);
+    // v0.8.142: Purchase Details zeigt das Artikelbild neben dem Namen (gleiche Bildkomponente wie Collection), echtes Foto aus dem Bildspeicher.
+    await gehFrisch(primary, `/purchases/${pid}`);
+    const bildDa = "[...document.querySelectorAll('[data-purchase-line-thumb] img')].some(i=>i.complete && i.naturalWidth>0)";
+    const thumbOk = await warteBis(primary, bildDa, 30000);
+    const thumbs = await primary.ev("return document.querySelectorAll('[data-purchase-line-thumb]').length;");
+    ok(thumbOk && thumbs === 2, `6b Purchase Details: Bildfeld je Zeile (${thumbs}), Einkaufsfoto geladen (${thumbOk})`);
 
     // 6c PC2: Edit Purchase → Add variant of existing
     await spuelen(primary).catch(() => null);
