@@ -137,7 +137,7 @@ export function PartnerOverviewHeader({ p, filter, setFilter, sort, setSort, tex
         </div>
       </div>
       <div className="flex" style={{ gap: 12, fontSize: 11, color: C.grey, marginBottom: 6, flexWrap: 'wrap' }}>
-        {legend(C.paidIn, 'To LATAIF')}{legend(C.direct, 'To supplier (direct)')}{legend(C.shareOpen, 'Remaining')}{legend(C.credit, 'Credit (overpaid)')}
+        {legend(C.paidIn, 'Paid to LATAIF')}{legend(C.direct, 'Paid to supplier')}{legend(C.shareOpen, 'Still open')}{legend(C.credit, 'Credit (overpaid)')}
         {legend(C.green, weNeedToPay(p.name))}{legend(C.red, needsToPayUs(p.name))}{legend('#B4B2A9', NO_OUTSTANDING)}
       </div>
     </div>
@@ -161,9 +161,9 @@ export function PartnerItemSummary({ it, partnerId, partnerName, expanded, onTog
         : it.moneyAction === 'PAY_OUT' ? ['Pay out to partner', 'PAY_OUT'] : null;
   // Balken = Partneranteil; darunter je Teil eine kurze Bezeichnung. Schmale Teile (< 18 %) tragen den Betrag in der Bezeichnung.
   const segs = ([
-    [Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, 'To LATAIF', `${partnerName} paid LATAIF`, '#3C3489'],
-    [Math.min(f.partnerDirect, f.share), C.direct, 'To supplier', `${partnerName} paid supplier directly`, '#534AB7'],
-    [f.shareOpen, C.shareOpen, 'Remaining', 'Partner share still open', C.red],
+    [Math.min(f.partnerPaidIn, Math.max(0, f.share - Math.min(f.partnerDirect, f.share))), C.paidIn, 'Paid to LATAIF', `${partnerName} paid LATAIF`, '#3C3489'],
+    [Math.min(f.partnerDirect, f.share), C.direct, 'Paid to supplier', `${partnerName} paid supplier directly`, '#534AB7'],
+    [f.shareOpen, C.shareOpen, 'Still open', 'Partner share still open', C.red],
     [f.overpaid, C.credit, 'Credit', 'Overpaid — partner credit', C.green],
   ] as [number, string, string, string, string][]).filter(([v]) => v > EPS);
   const segTotal = segs.reduce((a, [v]) => a + v, 0) || 1;
