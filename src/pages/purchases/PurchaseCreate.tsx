@@ -43,7 +43,6 @@ import { capitalizedLineCost } from '@/core/lots/lot-cost';
 import type { PartnerShareInput } from '@/core/partners/item-participation';
 import { productDisplayName, productDisplayLines } from '@/core/products/display-name';
 import type { VariantIntent } from '@/core/products/product-models';
-import { PurchaseLineDetail } from '@/components/purchases/PurchaseLineDetail';
 import { makeVariantDraft, variantInitial, variantIntentFor, VariantLineInfo, VariantPickerModal, type VariantDraft } from '@/components/purchases/VariantLine';
 // BULK METAL V1 — Bulk-Zeile: Gesamtgewicht + Gesamtkosten; Lot, Lot-Nummer und Wert rechnet das Haus.
 import { BulkPurchaseLineEditor, bulkDraftToInput, newBulkDraft, type BulkDraft } from '@/components/bulk/BulkPurchaseLineEditor';
@@ -595,6 +594,8 @@ export function PurchaseCreate() {
                   );
                 }
                 const lineProduct = l.mode === 'existing' && l.productId ? products.find(p => p.id === l.productId) : undefined;
+                // Details wie in der Rechnung für alle Zeilenarten: Existing = Artikel aus dem Bestand, New Item/Variant = der Entwurf aus der Maske (nur Anzeige).
+                const detailProduct = (lineProduct ?? (l.mode === 'existing' ? undefined : l.newProduct)) as Product | undefined;
                 const expanded = !!expandedLines[idx];
                 return (
                 <div key={idx} style={{ borderBottom: '1px solid #E5E9EE' }}>
@@ -603,8 +604,8 @@ export function PurchaseCreate() {
                     gridTemplateColumns: '28px 110px minmax(0,4fr) minmax(0,0.9fr) 60px minmax(0,1fr) minmax(0,1fr) 44px',
                     gap: 10, padding: '10px 12px', alignItems: 'center',
                   }}>
-                  {/* Chevron VOR Source — nur klickbar wenn Existing-Product mit Specs */}
-                  {lineProduct && lineHasDetails(lineProduct, categories) ? (
+                  {/* Chevron VOR Source — klickbar, sobald die Zeile etwas zum Aufklappen hat (alle Zeilenarten) */}
+                  {detailProduct && lineHasDetails(detailProduct, categories) ? (
                     <button data-line-toggle={idx} onClick={() => setExpandedLines(prev => ({ ...prev, [idx]: !prev[idx] }))}
                       title={expanded ? 'Details ausblenden' : 'Produkt-Details anzeigen'}
                       className="cursor-pointer"
@@ -650,7 +651,6 @@ export function PurchaseCreate() {
                           return p ? <ProductHoverCard product={p} categories={categories} /> : null;
                         }}
                       />
-                      <PurchaseLineDetail product={products.find(x => x.id === l.productId)} categories={categories} dataKey={idx} />
                     </div>
                   ) : (
                     <div style={{ minWidth: 0 }}>
@@ -684,7 +684,6 @@ export function PurchaseCreate() {
                         </button>
                       )}
                     </div>
-                    <PurchaseLineDetail product={l.newProduct} categories={categories} dataKey={idx} />
                     </div>
                   )}
 
@@ -730,7 +729,7 @@ export function PurchaseCreate() {
                     onPhoto={(on) => updateLine(idx, { variant: { ...l.variant!, photo: on ? 'yes' : 'no' } })} />
                 )}
                 {/* Expanded Product-Detail-Panel — Specs-Grid + Image */}
-                {expanded && lineProduct && <LineProductDetails product={lineProduct} categories={categories} index={idx} />}
+                {expanded && detailProduct && <LineProductDetails product={detailProduct} categories={categories} index={idx} />}
                 </div>
                 );
               })}

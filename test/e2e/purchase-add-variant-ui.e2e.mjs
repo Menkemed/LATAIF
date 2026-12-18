@@ -519,13 +519,16 @@ try {
     r.push(await waehle(primary, '[data-line-source="1"]', 'existing')); await sleep(300);
     r.push(await ssPick(primary, 'Pick product...', 'pv-c'));
     r.push(await setNth(primary, 'input[type="number"][min="0"][step="0.001"]', 1, '1500'));
-    const detail = await primary.ev("return JSON.stringify([...document.querySelectorAll('[data-purchase-line-detail]')].map(e=>e.textContent.trim()));");
+    // v0.8.142: keine graue Kurzzeile mehr — Details wie in der Rechnung über den Zeilenknopf (alle Zeilenarten), echte Maus.
+    const kurz = await primary.ev("return document.querySelectorAll('[data-purchase-line-detail]').length;");
+    r.push(await maus(primary, '[data-line-toggle="0"]')); r.push(await maus(primary, '[data-line-toggle="1"]')); await sleep(300);
+    const detail = await primary.ev("return JSON.stringify([0,1].map(i=>{const e=document.querySelector('[data-line-details=\"'+i+'\"]'); return e ? e.innerText.replace(/\\s+/g,' ').trim() : '';}));");
     r.push(await speichern(primary));
     const pid = dbQ(BIZ_DB, 'SELECT id FROM purchases ORDER BY created_at DESC, rowid DESC LIMIT 1')[0]?.id;
     const einkaufsArtikel = dbQ(BIZ_DB, "SELECT id, images FROM products WHERE json_extract(attributes, '$.size') = '14'")[0];
     ok(alleOk(r) === 'OK' && !!einkaufsArtikel && dbQ(BIZ_DB, "SELECT COUNT(*) AS n FROM purchase_lines WHERE purchase_id = ? AND product_id = 'pv-c'", [pid])[0]?.n === 1,
       `6b PRIMARY New Item mit Foto + Existing-Zeile wie bisher gespeichert (${alleOk(r)})`);
-    ok(/Bracelet · 14 · 18K Rose/.test(detail) && /Bracelet · 19 · 18K Rose/.test(detail), `6b Detailzeile unter dem Artikelnamen: New Item und Existing (${detail})`);
+    { const [d0, d1] = JSON.parse(detail); ok(kurz === 0 && /\b14\b/.test(d0) && /Rose/.test(d0) && /\b19\b/.test(d1) && /Rose/.test(d1), `6b Details aufklappbar wie Rechnung: New Item und Existing, keine Kurzzeile (${kurz}; ${detail})`); }
     // v0.8.111 MEDIA STORAGE — das Einkaufsfoto liegt SOFORT im Bildspeicher (kein Nachlauf): Spalte leer, Verknüpfung da.
     await spuelen(primary).catch(() => null);
     const sofort = dbQ(BIZ_DB, "SELECT p.images AS images, p.category_id AS cat, (SELECT COUNT(*) FROM media_links l WHERE l.entity_type = 'product' AND l.entity_id = p.id AND l.deleted_at IS NULL) AS links FROM products p WHERE p.id = ?", [einkaufsArtikel?.id])[0];

@@ -389,8 +389,11 @@ const codeOf = async (p: Promise<unknown>): Promise<string> => { try { await p; 
     'H2 Auswahl „Variant of existing": jedes Wort für sich (seit 02.12. in allen Artikel-Auswahlen, siehe unified-picker-search)');
   const ft = src('src/components/purchases/PurchaseLineDetail.tsx');
   ok(/cardAttributeText\(cat, attrs\)/.test(ft) && !/query\(|getDatabase|fetch|remoteRead/.test(ft), 'H3 Detailzeile: dieselbe Merkmalzeile wie die Collection-Karte, keine Abfrage');
-  ok(['src/pages/purchases/PurchaseCreate.tsx', 'src/pages/purchases/PurchaseEdit.tsx', 'src/pages/purchases/PurchaseDetail.tsx']
-    .every((f) => /<PurchaseLineDetail /.test(src(f))), 'H4 Detailzeile in New Purchase (New/Existing/Variant), Edit Purchase und Purchase Detail');
+  const pc = src('src/pages/purchases/PurchaseCreate.tsx');
+  ok(!/<PurchaseLineDetail /.test(pc) && /detailProduct && lineHasDetails\(detailProduct, categories\)/.test(pc) && /<LineProductDetails product=\{detailProduct\}/.test(pc)
+    && /l\.mode === 'existing' \? undefined : l\.newProduct/.test(pc), 'H4a New Purchase (seit v0.8.142): keine Kurzzeile, aufklappbare Details wie Rechnung für New Item, Variant und Existing');
+  ok(['src/pages/purchases/PurchaseEdit.tsx', 'src/pages/purchases/PurchaseDetail.tsx']
+    .every((f) => /<PurchaseLineDetail /.test(src(f))), 'H4 Detailzeile in Edit Purchase und Purchase Detail (unverändert)');
   const vl = src('src/components/purchases/VariantLine.tsx');
   ok(/if \(anchorHasOldFormatPhoto\(products\.find\(\(p\) => p\.id === draft\.anchorId\)\)\) return false;/.test(vl)
     && /if \(!g\.mediaIds\[0\]\) return 'The original has no photo that can be referenced/.test(vl)
