@@ -421,7 +421,7 @@ export function PurchaseDetail() {
         <div style={{ marginTop: 20 }}><Card>
           <span className="text-overline">LINE ITEMS</span>
           <div style={{ marginTop: 12 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 0.6fr 1fr 1fr', gap: 12, padding: '8px 0', borderBottom: '1px solid #E5E9EE' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '3fr 1fr 0.6fr 1fr 1fr', gap: 12, padding: '8px 0', borderBottom: '1px solid #E5E9EE' }}>
               {['PRODUCT', 'DESCRIPTION', 'QTY', 'UNIT PRICE', 'LINE TOTAL'].map(h => (
                 <span key={h} className="text-overline" style={{ fontSize: 10 }}>{h}</span>
               ))}
@@ -430,15 +430,14 @@ export function PurchaseDetail() {
               const lineProduct = products.find(p => p.id === l.productId);
               const lineSpecs = getProductSpecs(lineProduct, categories);
               return (
-                <div key={l.id} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 0.6fr 1fr 1fr', gap: 12, padding: '10px 0', borderBottom: '1px solid rgba(229,225,214,0.5)', alignItems: 'start' }}>
-                  <div style={{ minWidth: 0 }}>
-                    {/* Artikelbild neben dem Namen (dieselbe Bildkomponente wie Collection/Rechnung), nur Anzeige. */}
-                    <div className="flex items-center" style={{ gap: 10, minWidth: 0 }}>
-                      <div data-purchase-line-thumb={l.id} style={{ width: 44, height: 44, flexShrink: 0, borderRadius: 6, background: '#F2F4F6', border: '1px solid #E5E9EE', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        {lineProduct && <CollectionProductThumb product={lineProduct} tenantId={mediaTenant} branchId={mediaBranch} iconSize={18} imgStyle={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
-                      </div>
-                      <span style={{ fontSize: 13, color: '#0F0F10', minWidth: 0 }}>{getProductName(l.productId)}</span>
+                <div key={l.id} style={{ display: 'grid', gridTemplateColumns: '3fr 1fr 0.6fr 1fr 1fr', gap: 12, padding: '10px 0', borderBottom: '1px solid rgba(229,225,214,0.5)', alignItems: 'start' }}>
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', minWidth: 0 }}>
+                    {/* Artikelbild links vom Text, etwa so hoch wie vier Zeilen (dieselbe Bildkomponente wie Collection), nur Anzeige. */}
+                    <div data-purchase-line-thumb={l.id} style={{ width: 76, height: 76, flexShrink: 0, borderRadius: 8, background: '#F2F4F6', border: '1px solid #E5E9EE', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      {lineProduct && <CollectionProductThumb product={lineProduct} tenantId={mediaTenant} branchId={mediaBranch} iconSize={24} imgStyle={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
                     </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                    <span style={{ fontSize: 13, color: '#0F0F10' }}>{getProductName(l.productId)}</span>
                     {/* PURCHASE ADD VARIANT — die kompakte Merkmalzeile wie in New/Edit Purchase (Karat & Color, Größe, Gewicht …). */}
                     <PurchaseLineDetail product={lineProduct} categories={categories} dataKey={l.id} />
                     {/* Specs-Grid (Brand/Model/SKU/Color/Karat/Size/...) — dass der User
@@ -495,6 +494,7 @@ export function PurchaseDetail() {
                         </>
                       );
                     })()}
+                    </div>
                   </div>
                   <span style={{ fontSize: 12, color: '#6B7280' }}>{l.description || '—'}</span>
                   <span className="font-mono" style={{ fontSize: 12, color: '#4B5563' }}>{l.quantity}</span>
