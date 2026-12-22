@@ -34,6 +34,7 @@ import { AgentCollectionChoice, AgentDeductCheckboxes, deductFlagsBody, deductFl
 import { AgentSharePanel } from '@/components/agents/AgentSharePanel';
 import { WriteError } from '@/components/shared/WriteError';
 import { TransferEditModal } from '@/components/agents/TransferEditModal';
+import { CombinedSaleDateModal } from '@/components/agents/CombinedSaleDateModal';
 import {
   canUndoTransferConvert, convertTransferOnPrimary, correctTransferSaleDateOnPrimary, transferUndoBody, undoTransferConversionOnPrimary,
 } from '@/core/agents/transfer-house';
@@ -79,6 +80,8 @@ export function TransferDetail() {
   const agent = useMemo(() => transfer ? agents.find(a => a.id === transfer.agentId) : undefined, [agents, transfer]);
   const product = useMemo(() => transfer ? products.find(p => p.id === transfer.productId) : undefined, [products, transfer]);
   const linkedInvoice = useMemo(() => transfer?.invoiceId ? invoices.find(i => i.id === transfer.invoiceId) : undefined, [invoices, transfer]);
+  // Sammelrechnung: „Correct sale date" gilt allen ihren Transfers — unbezahlt oder teilbezahlt.
+  const sammel = useMemo(() => transfer?.invoiceId ? transfers.filter(t => t.invoiceId === transfer.invoiceId) : [], [transfers, transfer]);
   const linkedCustomer = useMemo(() => agent?.customerId ? customers.find(c => c.id === agent.customerId) : undefined, [customers, agent]);
 
   const customerOptions = useMemo(() => customers.map(c => ({
@@ -112,6 +115,7 @@ export function TransferDetail() {
   const [sdReason, setSdReason] = useState('');
   const [sdError, setSdError] = useState('');
   const [sdBusy, setSdBusy] = useState(false);
+  const [sammelOpen, setSammelOpen] = useState(false);
   // v0.8.122 — Verkaufstag im Record Sale und Rechnungsdatum im Create Invoice (vorbelegt: heute bzw. Verkaufstag).
   const [soldDay, setSoldDay] = useState('');
   const [invDay, setInvDay] = useState('');
@@ -346,8 +350,10 @@ export function TransferDetail() {
                 )}
               </>
             )}
-            {transfer.status === 'sold' && !w.remote && (!linkedInvoice || (linkedInvoice.paidAmount || 0) <= 0.005) && (
+            {transfer.status === 'sold' && !w.remote && (!linkedInvoice || (linkedInvoice.paidAmount || 0) <= 0.005
+              || (sammel.length > 1 && linkedInvoice.status !== 'FINAL' && !linkedInvoice.finalIssuedAt)) && (
               <Button variant="ghost" data-transfer-correct-sale-date onClick={() => {
+                if (sammel.length > 1) { setSammelOpen(true); return; }
                 setSdDay(formattedSold || heuteTag); setSdReason(''); setSdError(''); setSdOpen(true);
               }}>
                 Correct sale date
@@ -654,6 +660,11 @@ export function TransferDetail() {
           </div>
         </div>
       </Modal>
+
+      {sammelOpen && linkedInvoice && (
+        <CombinedSaleDateModal invoice={linkedInvoice} transfers={sammel} onClose={() => setSammelOpen(false)}
+          onDone={() => { setSammelOpen(false); loadTransfers(); loadInvoices(); }} />
+      )}
 
       {/* v0.8.122 — Correct sale date */}
       <Modal open={sdOpen} onClose={() => setSdOpen(false)} title="Correct sale date" width={420}>

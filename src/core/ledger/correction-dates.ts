@@ -41,7 +41,7 @@ export interface CorrectionDate {
 }
 
 /** Der Kalendertag in Ortszeit (JJJJ-MM-TT) — dieselbe Kalenderlogik wie `nbrQuarterOfDate`. */
-function localDay(iso: string): string | null {
+export function localDay(iso: string): string | null {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return null;
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
