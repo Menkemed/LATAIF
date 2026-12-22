@@ -6,8 +6,9 @@
 
 - **Choose the invoice date:** when you sell several approval items on one invoice, you can now choose the invoice date
   (today is suggested).
-- **Correct sale date:** an administrator can correct the invoice date and the sale dates of a combined invoice later, also
-  when it is partly paid. Payments keep their own dates and amounts. The reason is recorded in the history.
+- **Correct sale date:** on the Primary you can correct the invoice date and the sale dates of a combined invoice later, also
+  when it is partly paid (not once a final invoice has been issued). Payments keep their own dates and amounts. The reason is
+  recorded in the history.
 - Dates in these windows are shown as DD/MM/YYYY; the action buttons always stay visible.
 - **Clear message if saving fails:** if an entry could not be written to disk, LATAIF says so, asks you not to enter it again,
   and keeps the notice visible.
