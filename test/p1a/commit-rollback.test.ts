@@ -132,6 +132,38 @@ for (const [N, tat, soll] of [
   ok(e.includes(soll), `GESTELLT ${N}: gemeldet wird der ursprüngliche Fehler (${e})`); await gesperrt(`GESTELLT ${N}`, d0);
   await neuStarten(); await danachNormal(N);
 }
+// ── 10 · Ein VOR der Sperre vorgemerktes Speichern schreibt nichts mehr (v0.8.143: die Teilwirkung stand danach in der Datei) ──
+for (const [N, teil] of [['10 ECHT Teilwirkung im Speicher', true], ['10b GESTELLT Transaktion offen', false]] as Array<[string, boolean]>) for (const weg of ['vorgemerkt', 'Beenden']) {
+  await D.saveDatabaseDurably(); const vor = JSON.stringify(aufPlatte('SELECT id FROM cx')); const M = `${N}, ${weg}`;
+  let frei: (() => void) | null = null, n = 0; platte.vorSchreiben = () => (++n === 1 ? new Promise<void>((r) => { frei = r; }) : undefined);
+  const p = D.saveDatabase(); while (!frei) await new Promise((r) => setTimeout(r, 2));
+  if (weg === 'vorgemerkt') void D.saveDatabase();
+  if (teil) await wirft(() => klammer(() => { cx('teil-a'); try { cx('selbst-zurueck'); } catch { /* geschluckt */ } cx('teil-b'); }));
+  else { const aus = stelle((s) => { if (s === 'COMMIT' || s === 'ROLLBACK') throw new Error(s + ' failed'); return false; }); await wirft(() => klammer(() => { cx('teil-b'); })); aus(); }
+  ok(H.isTransactionUnhealthy() && /teil-b/.test(werte()), `${M}: gesperrt, die Teilwirkung steht im Speicher`);
+  (frei as () => void)(); await p; if (weg === 'Beenden') await D.flushDatabase().catch(() => {}); await new Promise((r) => setTimeout(r, 40)); platte.vorSchreiben = null;
+  ok(n === 1 && JSON.stringify(aufPlatte('SELECT id FROM cx')) === vor, `${M}: kein weiteres Speichern, keine Teilbuchung in der Datei (${n})`);
+  ok(/restart required/.test(await wirft(() => D.saveDatabaseDurably())), `${M}: nichts meldet sich als gespeichert`);
+  await neuStarten(); db.run("DELETE FROM cx WHERE id LIKE 'teil-%'"); await danachNormal(M);
+}
+// ── 11 · Vorbereitete Befehle: geprüft beim Ausführen, auch wenn sie vor der Sperre vorbereitet wurden ──
+{
+  type St = { run(p?: unknown[]): void; bind(p: unknown[]): boolean; step(): boolean; get(p?: unknown[]): unknown; getAsObject(p?: unknown[]): unknown; free(): void };
+  const prep = (sql: string): St => (D.getDatabase() as unknown as { prepare(s: string): St }).prepare(sql);
+  let st = prep('INSERT INTO cx VALUES(?)'); st.run(['prep-gut']);
+  ok(/prep-gut/.test(werte()), '11 ohne Sperre läuft ein vorbereiteter Befehl wie bisher');
+  klammer(() => { st.run(['prep-klammer']); }); ok(/prep-klammer/.test(werte()), '11 …auch in einer Klammer');
+  await wirft(() => klammer(() => { st.run(['prep-weg']); throw new Error('x'); })); ok(!/prep-weg/.test(werte()), '11 …und fällt mit ihr zurück');
+  await D.saveDatabaseDurably(); st = prep('INSERT INTO cx VALUES(?)');   // ein Export schließt alte Befehle — also danach neu, noch vor der Sperre
+  const aus = stelle((s) => { if (s === 'COMMIT' || s === 'ROLLBACK') throw new Error(s + ' failed'); return false; }); await wirft(() => klammer(() => { cx('weg'); })); aus();
+  const vor = werte();
+  for (const [wann, s] of [['vor', st], ['nach', prep('INSERT INTO cx VALUES(?)')]] as Array<[string, St]>) {
+    const wege: Array<[string, () => unknown]> = [['run', () => s.run(['p'])], ['step', () => { s.bind(['p']); return s.step(); }], ['get', () => s.get(['p'])], ['getAsObject', () => s.getAsObject(['p'])]];
+    for (const [w, f] of wege) ok(/restart required/.test(await wirft(f)) && werte() === vor, `11 ${wann} der Sperre vorbereitet, ${w}: abgewiesen, nichts geschrieben`);
+  }
+  const lies = prep('SELECT COUNT(*) FROM cx'); ok(lies.step(), '11 Lesen bleibt möglich'); lies.free(); st.free();
+  await neuStarten(); await danachNormal('11');
+}
 // ── 9 · Der gute Weg bleibt: ein COMMIT, kein ROLLBACK, genau ein Speichern ──
 {
   await D.saveDatabaseDurably(); const sqls: string[] = []; const aus = stelle((s) => { if (/^(BEGIN|COMMIT|ROLLBACK)/.test(s)) sqls.push(s); return false; }); const n = platte.schreiben;

@@ -81,7 +81,8 @@ const ok = (c: unknown, m: string): void => { if (c) PASS++; else { fails.push(m
 // ── 3) Die Regel sitzt an der EINEN Stelle, an der die Datenbank geschrieben wird ──
 {
   const db = readFileSync(resolvePath(repo, 'src/core/db/database.ts'), 'utf8');
-  ok(/isReady: \(\) => db !== null && !isTransactionActive\(\),/.test(db),
+  // Owner 22.12.2026 (v0.8.144): zusätzlich nie bei aktiver Transaktionssperre — Verhalten: test/p1a/commit-rollback.test.ts, 10.
+  ok(/isReady: \(\) => db !== null && !isTransactionActive\(\) && !isTransactionUnhealthy\(\),/.test(db),
     'STELLE der Speicherdurchlauf der Geschäftsdatenbank exportiert nie aus einer offenen Transaktion');
   ok(/if \(saver\.isDirty\(\)\) throw new Error\('the durable save was deferred by an open transaction'\);/.test(db),
     'STELLE …und ein durables Speichern, das dadurch nicht schrieb, meldet sich nicht als durabel');

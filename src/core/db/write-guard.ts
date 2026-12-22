@@ -48,11 +48,15 @@ export function isDataMutation(sql: string): boolean {
   return DATA_MUTATION.test(sql);
 }
 
+/** Jede Methode, mit der sql.js einen vorbereiteten Befehl wirklich ausführt. */
+const AUSFUEHREN = ['run', 'step', 'get', 'getAsObject'] as const;
+
 /** Merkmal an der Instanz: zweimal patchen würde die Prüfung verdoppeln. */
 const GUARDED = Symbol.for('lataif.write-guard');
 
 interface Runner {
   run(sql: string, params?: unknown[]): unknown;
+  prepare?(sql: string, params?: unknown[]): object;
   [GUARDED]?: boolean;
 }
 
@@ -76,6 +80,21 @@ export function installWriteGuard<T extends Runner>(db: T, check: () => void = a
     }
     return raw(sql, params);
   };
+  // Owner 22.12.2026 — vorbereitete Schreibbefehle: geprüft wird bei JEDEM Ausführen, auch wenn sie vor der Sperre vorbereitet
+  // wurden. Die Rollback-only-Klammer bleibt hier außen vor: was darin läuft, verwirft ohnehin ihr Ende.
+  if (db.prepare) {
+    const rawPrepare = db.prepare.bind(db);
+    db.prepare = (sql: string, params?: unknown[]): object => {
+      const stmt = rawPrepare(sql, params) as Record<string, unknown>;
+      if (isDataMutation(sql)) {
+        for (const name of AUSFUEHREN) {
+          const f = stmt[name];
+          if (typeof f === 'function') stmt[name] = (...a: unknown[]): unknown => { check(); return f.apply(stmt, a); };
+        }
+      }
+      return stmt;
+    };
+  }
   db[GUARDED] = true;
   return db;
 }

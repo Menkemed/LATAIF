@@ -69,5 +69,6 @@ Preview Desktop: Anlegen mit Steinliste über `createRepairOnPrimary`. Die Detai
 
 - Der Fix aus v0.8.144 (`posting.ts`, Regel in `docs/ai/commit-rollback.md`) **muss** in den Etappe-S-Stand übernommen werden. Er fehlt dort (`2cb9fca5`).
 - `posting.ts` ist in `2cb9fca5` identisch mit v0.8.143, die Übernahme sollte also ohne Konflikt gehen.
+- Ebenso die beiden Sperr-Korrekturen in `database.ts` (`isReady`) und `write-guard.ts` (vorbereitete Schreibbefehle). Etappe S hat `database.ts` geändert: dort von Hand prüfen, dass die Bedingung erhalten bleibt.
 - Nach dem Nachtlauf übernehmen, nicht vorher. Danach laufen `test/p1a/commit-rollback.test.ts` und `test/agent-share/combined-save-failure.test.ts` auf dem gemeinsamen Stand, mit sql.js 1.14.2.
 - Offen für v0.8.145: Sperre auch bei gescheitertem ROLLBACK außerhalb von `posting.ts`.

@@ -20,6 +20,7 @@ Owner-Freigabe 22.12.2026 · umgesetzt auf `release/v0.8.144` · gilt für `src/
 
 - Alle Rücknahmen in `posting.ts` gehen über `rollbackOwnSql()`. Aufrufen darf sie nur, wer das BEGIN gesetzt hat. Innere Ebenen und fremde Transaktionen bleiben unberührt.
 - Gesperrt sind Schreiben, Speichern, Warteschlange, Sync und PC2-Aufträge. Ein Neustart lädt den letzten gespeicherten Stand.
+- Die Sperre gilt auch für ein schon vorgemerktes Speichern (`database.ts`, `isReady`) und für vorbereitete Schreibbefehle, geprüft bei jedem Ausführen (`write-guard.ts`). Beides war bis v0.8.143 offen.
 - Es gibt keine automatische Wiederholung.
 
 ## Nachweis

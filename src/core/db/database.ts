@@ -4067,7 +4067,9 @@ const saver = createSaveCoalescer({
   // blieb ohne seine Kommission stehen. Also: in einer offenen Transaktion wird NIE exportiert.
   // Der Stand bleibt „schmutzig" und wird nach dem äußeren COMMIT geschrieben (dort ist ein
   // Speichern ohnehin vorgemerkt); nach einem ROLLBACK schreibt ihn der nächste Speicherpunkt.
-  isReady: () => db !== null && !isTransactionActive(),
+  // Owner 22.12.2026 — ebenso bei aktiver Transaktionssperre: ein schon vorgemerktes Speichern schriebe sonst eine
+  // Teilwirkung auf die Platte. Der Stand bleibt „schmutzig"; ein Neustart lädt die letzte gute Datei.
+  isReady: () => db !== null && !isTransactionActive() && !isTransactionUnhealthy(),
   onError: (err) => {
     markDurabilityDegraded(err instanceof Error ? err.message : String(err), new Date().toISOString());
     if (err instanceof StaleWriteError) {
