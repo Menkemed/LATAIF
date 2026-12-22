@@ -121,7 +121,7 @@ Klicks nahmen; verkauft hatte der Agent am 26.11.2026. Die Nummer soll bleiben.
   Ohne Feld (alter PC2) wie bisher heute.
 - **Create Invoice** (Einzelrechnung): Feld INVOICE DATE, vorbelegt mit dem Verkaufstag. Ein anderer Tag als heute geht als
   `invoiceDate` mit `transfers.convert_to_invoice`; nicht vor dem Verkaufstag, sonst dieselben Grenzen. Der Agentenanteil
-  („I collected") wird am Rechnungstag gebucht. Ohne Feld (alter PC2) wie bisher heute. Sammelrechnung: immer heute.
+  („I collected") wird am Rechnungstag gebucht. Ohne Feld (alter PC2) wie bisher heute. Sammelrechnung: §8a.
 - **Correct sale date** (Detailseite, nur am Primary, kein Fernbefehl): für einen verkauften Transfer ohne Zahlungen. Mit
   Rechnung nur, wenn sie EINEN Transfer trägt, unbezahlt ist und keine Retoure/Gutschrift hat. Grund Pflicht.
   Periodengerecht — Gegenbuchung jedes Originals an seinem Tag, Neubuchung am neuen Tag:
@@ -130,11 +130,34 @@ Klicks nahmen; verkauft hatte der Agent am 26.11.2026. Die Nummer soll bleiben.
     Agentenanteil (die alte SHARE-Bewegung wird als „storniert" markiert, dieselbe Summe steht neu am neuen Tag;
     `shareStateOf` zählt stornierte SHARE-Bewegungen nicht).
   Nummer, Beträge, VAT und Wareneinsatz bleiben; Protokoll an Transfer und Rechnung. Gesperrt: Anteil schon
-  ausgezahlt/verrechnet, aktive Verrechnung, Abrechnungszahlung, bezahlte Rechnung, Sammelrechnung, Zukunft, vor der
+  ausgezahlt/verrechnet, aktive Verrechnung, Abrechnungszahlung, bezahlte Rechnung, Zukunft (Sammelrechnung: §8a), vor der
   Übergabe, vor dem Stichtag, gemeldetes Quartal. Neue Hauptbuchzeilen gehen wie jede Buchung als neue Zeilen an PC2.
 - Warum keine direkte DB-Korrektur: Hauptbuchzeilen synchronisieren nur als Einfügung — ein geändertes Datum käme
   bei Sync-Server und PC2 nie an.
 - Tests: `test/agent-share/sale-date.test.ts`; E2E-Szene I in `test/e2e/agent-i-collected.e2e.mjs`.
+
+## 8a. Sammelrechnung: Rechnungsdatum und „Correct sale date" (22.12.2026, nicht veröffentlicht)
+
+Anlass: ein Verkauf vom 17.12. wurde erst am 22.12. erfasst; die Sammelrechnung trug immer den Tag des Klicks.
+
+- **Create Combined Invoice**: Feld INVOICE DATE. Gemeinsamer Verkaufstag wird vorgeschlagen, bei verschiedenen Tagen heute;
+  frühestens der LETZTE Verkaufstag, nie Zukunft, Stichtag und VAT-Quartal wie bei der Einzelrechnung. Verkaufstage bleiben.
+  PC2: optionales `invoiceDate` in `transfers.convert_many_to_invoice` (nur wenn abweichend; ohne Feld heute). Ein Primary
+  vor dieser Version weist ein mitgeschicktes Datum als unbekanntes Feld ab — es wird nichts gebucht.
+- **Correct sale date** (nur am Primary, `src/core/agents/combined-sale-date.ts`): Rechnungstag und ALLE Artikel mit ihrem
+  Verkaufstag, eine Transaktion. Unbezahlt oder teilbezahlt. Gleiche Tage: ein Feld; verschiedene: je Artikel, nichts wird
+  vereinheitlicht. Grund Pflicht; alte/neue Tage aller Artikel im Protokoll der Rechnung und je geändertem Transfer.
+  - Ändert: `invoices.issued_at`, `agent_transfers.sold_at`, Rechnungsbuchung (an ihren Tagen zurück, am neuen Tag neu;
+    Beträge je Konto/Zeile müssen gleich sein, sonst Abbruch).
+  - Ändert NICHT: Nummer, Fälligkeit, Zahlungen und `received_at`, `final_issued_at`, `created_at`, Kunde, Zeilen, Lager,
+    Einstand, Partneranteile. (Die Einzelrechnung verschiebt ihre Fälligkeit weiter mit, §8.)
+  - Verkaufspaar: „Sold" bucht am Verkaufstag, die Umwandlung nimmt am Rechnungstag zurück. Das Paar wandert mit neuen
+    Zeilen mit — sonst stünden Verkauf und Rechnung an den Tagen dazwischen doppelt.
+  - Gesperrt im Schreibpfad: voll bezahlt (auch früher einmal), storniert, Retoure/Gutschrift, Rechnungstag nach der ersten
+    Zahlung oder nach der Fälligkeit oder vor dem letzten Verkaufstag, vor der Übergabe, Zukunft, Stichtag, gemeldetes
+    Quartal, eigene Abrechnungszahlung/Anteil/Verrechnung am Transfer, alte Fassung, unvollständige Artikelliste.
+- Auswertungen: unverändert erst bei Vollzahlung, am Rechnungstag; NBR und Endrechnung am Tag der Vollzahlung.
+- Test: `test/agent-share/combined-sale-date.test.ts`. Vor dem Release offen: E2E der beiden Masken (Primary, PC2).
 
 ## 9. Übersicht und Auszüge (v0.8.124)
 
