@@ -10,6 +10,7 @@ import { useInvoiceStore } from '@/stores/invoiceStore';
 import { useProductStore } from '@/stores/productStore';
 import { correctCombinedSaleDatesOnPrimary } from '@/core/agents/combined-sale-date';
 import { localDay } from '@/core/ledger/correction-dates';
+import { displayDay, displayDaysIn } from '@/core/utils/display-date';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { productDisplayName } from '@/core/products/display-name';
 import type { AgentTransfer, Invoice } from '@/core/models/types';
@@ -60,11 +61,22 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
   }
 
   return (
-    <Modal open onClose={onClose} title="Correct sale date" width={560}>
+    <Modal open onClose={onClose} title="Correct sale date" width={560} footer={
+      <>
+        {error && <div style={{ fontSize: 12, color: '#DC2626', marginBottom: 10 }} data-combined-error>{displayDaysIn(error)}</div>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={busy || !geaendert || !vollstaendig || reason.trim().length < 3}
+            onClick={() => void speichern()} data-combined-confirm>
+            Correct date
+          </Button>
+        </div>
+      </>
+    }>
       <div className="flex flex-col gap-4" data-combined-date-modal>
         <p style={{ fontSize: 12, color: '#4B5563', margin: 0 }}>
           Combined invoice {formatInvoiceDisplayShort(start.invoice)} with {start.transfers.length} items. The invoice number, the payments
-          and the due date{start.invoice.dueAt ? ` (${tag(start.invoice.dueAt)})` : ''} stay; the invoice is booked again on the new day.
+          and the due date{start.invoice.dueAt ? ` (${displayDay(start.invoice.dueAt)})` : ''} stay; the invoice is booked again on the new day.
         </p>
 
         {gemeinsam && (
@@ -77,7 +89,7 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
             }} data-combined-sale-day />
         )}
 
-        <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid #E5E9EE', borderRadius: 6 }}>
+        <div style={{ border: '1px solid #E5E9EE', borderRadius: 6 }}>
           {start.transfers.map((t) => {
             const p = products.find((x) => x.id === t.productId);
             return (
@@ -88,12 +100,12 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
                   <div className="font-mono" style={{ color: '#6B7280', fontSize: 11 }}>{t.transferNumber}</div>
                 </div>
                 {gemeinsam ? (
-                  <span className="font-mono" style={{ color: '#4B5563' }}>{alt[t.id]} → <strong style={{ color: '#0F0F10' }}>{tage[t.id] || '—'}</strong></span>
+                  <span className="font-mono" style={{ color: '#4B5563' }}>{displayDay(alt[t.id]) || '—'} → <strong style={{ color: '#0F0F10' }}>{displayDay(tage[t.id]) || '—'}</strong></span>
                 ) : (
                   <div style={{ width: 160 }}>
                     <Input type="date" aria-label={`Sale date ${t.transferNumber}`} value={tage[t.id] ?? ''} min={tag(t.transferredAt) || undefined} max={heute}
                       onChange={(e) => { setTage({ ...tage, [t.id]: e.target.value }); setError(''); }} data-combined-item-day />
-                    <span style={{ fontSize: 11, color: '#6B7280' }}>was {alt[t.id] || '—'}</span>
+                    <span style={{ fontSize: 11, color: '#6B7280' }}>was {displayDay(alt[t.id]) || '—'}</span>
                   </div>
                 )}
               </div>
@@ -105,7 +117,7 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
           <Input label="INVOICE DATE" type="date" value={rechnungstag} min={neueste || undefined}
             max={ersteZahlung && ersteZahlung < heute ? ersteZahlung : heute}
             onChange={(e) => { setRechnungstag(e.target.value); setError(''); }} data-combined-invoice-day />
-          <span style={{ fontSize: 11, color: '#6B7280' }}>was {altRechnung} — not before the last sale date{ersteZahlung ? `, not after the first payment (${ersteZahlung})` : ''}</span>
+          <span style={{ fontSize: 11, color: '#6B7280' }}>was {displayDay(altRechnung)} — not before the last sale date{ersteZahlung ? `, not after the first payment (${displayDay(ersteZahlung)})` : ''}</span>
         </div>
 
         {start.payments.length > 0 && (
@@ -113,7 +125,7 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
             <div style={{ color: '#6B7280', marginBottom: 4 }}>Payments — stay unchanged</div>
             {start.payments.map((p) => (
               <div key={p.id} className="flex justify-between font-mono" style={{ color: '#0F0F10' }}>
-                <span>{tag(p.receivedAt)}</span><span><Bhd v={p.amount} /> BHD</span>
+                <span>{displayDay(p.receivedAt)}</span><span><Bhd v={p.amount} /> BHD</span>
               </div>
             ))}
           </div>
@@ -121,14 +133,6 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
 
         <Input label="REASON" required value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)}
           placeholder="e.g. sold on this day, entered later" data-combined-reason />
-        {error && <div style={{ fontSize: 12, color: '#DC2626' }} data-combined-error>{error}</div>}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={busy || !geaendert || !vollstaendig || reason.trim().length < 3}
-            onClick={() => void speichern()} data-combined-confirm>
-            Correct date
-          </Button>
-        </div>
       </div>
     </Modal>
   );

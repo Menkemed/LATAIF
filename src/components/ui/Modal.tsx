@@ -8,9 +8,11 @@ interface ModalProps {
   title?: string;
   children: ReactNode;
   width?: number;
+  /** Feste Fußzeile (Aktionsknöpfe): bleibt sichtbar, nur der Inhalt darüber scrollt. */
+  footer?: ReactNode;
 }
 
-export function Modal({ open, onClose, title, children, width = 520 }: ModalProps) {
+export function Modal({ open, onClose, title, children, width = 520, footer }: ModalProps) {
   useEffect(() => {
     if (open) {
       const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -63,6 +65,11 @@ export function Modal({ open, onClose, title, children, width = 520 }: ModalProp
         <div style={{ padding: 24, overflowY: 'auto', flex: 1 }}>
           {children}
         </div>
+        {footer && (
+          <div className="shrink-0" data-modal-footer style={{ padding: '14px 24px', borderTop: '1px solid #E5E9EE' }}>
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body

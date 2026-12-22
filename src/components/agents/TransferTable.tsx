@@ -3,7 +3,7 @@
 // (gefiltert auf einen Klienten) verwendet — damit beide Ansichten
 // garantiert dieselbe Render- + Action-Logik haben und immer synchron sind.
 import { markTransferReturnedOnPrimary, markTransferSoldOnPrimary } from '@/core/data/store-actions-on-primary';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileText } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/Input';
 import { SearchSelect } from '@/components/ui/SearchSelect';
 import { StatusDot } from '@/components/ui/StatusDot';
 import { HistoryDrawer } from '@/components/shared/HistoryPanel';
+import { displayDay, displayDaysIn } from '@/core/utils/display-date';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { useAgentStore } from '@/stores/agentStore';
 import { useProductStore } from '@/stores/productStore';
@@ -21,6 +22,7 @@ import { useInvoiceStore } from '@/stores/invoiceStore';
 import type { AgentTransfer, Invoice } from '@/core/models/types';
 import { Bhd } from '@/components/ui/Bhd';
 import { useSharedWrites, nichtAmClient, fehlertext } from '@/core/data/shared-write';
+import { COMMAND_ID_CONFLICT, PENDING_CONTEXT_MISMATCH } from '@/core/bridge/client-command-save';
 import { WriteError } from '@/components/shared/WriteError';
 import {
   canCombineTransfer, canConvertTransfer, transferBillTo, transferConvertBody, transferConvertManyBody, transferICollectedBlocker,
@@ -184,6 +186,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
   const [bulkError, setBulkError] = useState('');
   // Rechnungsdatum der Sammelrechnung: gemeinsamer Verkaufstag vorgeschlagen, sonst heute; frühestens der letzte Verkaufstag.
   const [bulkDay, setBulkDay] = useState('');
+  // Steht der Hinweis in der Liste (`w.fehler`) von einer abgewiesenen Sammelrechnung? Dann geht er mit dem Fenster.
+  const bulkAbgewiesen = useRef(false);
 
   // Edit / History
   const [editTransfer, setEditTransfer] = useState<AgentTransfer | null>(null);
@@ -273,6 +277,13 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     setBulkModal(true);
   }
 
+  /** Abbrechen, X, Escape, Hintergrund: Hinweise dieses Fensters gehen mit. Ein offener Ausgang oder fremder Hinweis bleibt. */
+  function closeBulkModal() {
+    setBulkModal(false);
+    setBulkError('');
+    if (bulkAbgewiesen.current) { bulkAbgewiesen.current = false; w.clear(); }
+  }
+
   async function handleBulkConfirm() {
     const ids = Array.from(validSelectedIds);
     if (ids.length === 0) return;
@@ -299,8 +310,12 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
       local: () => convertTransfersOnPrimary(ids, billTo, gewaehlt, tag),
       remote: () => transferConvertManyBody(auswahl, billTo, gewaehlt, tag),
     });
+    // Nur ein klares Nein ist mit dem Schließen erledigt; „unklar, ob gespeichert“ und ein Kennungskonflikt bleiben stehen.
+    bulkAbgewiesen.current = r.kind === 'business_error'
+      || (r.kind === 'not_executed' && r.code !== COMMAND_ID_CONFLICT && r.code !== PENDING_CONTEXT_MISMATCH);
     if (r.kind !== 'ok') { setBulkError(fehlertext(r)); return; }
     setBulkModal(false);
+    setBulkError('');
     setSelectedIds(new Set());
     loadTransfers();
     navigate(`/invoices/${r.value.invoiceId}`);
@@ -745,7 +760,22 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
       )}
 
       {/* Bulk Combined-Invoice Modal */}
-      <Modal open={bulkModal} onClose={() => setBulkModal(false)} title="Create Combined Invoice" width={520}>
+      <Modal open={bulkModal} onClose={closeBulkModal} title="Create Combined Invoice" width={520} footer={
+        <>
+          {bulkError && (
+            <div style={{ marginBottom: 10, padding: '8px 12px', background: 'rgba(220,38,38,0.06)', border: '1px solid rgba(220,38,38,0.3)', borderRadius: 6, fontSize: 12, color: '#DC2626' }} data-bulk-error>
+              {displayDaysIn(bulkError)}
+            </div>
+          )}
+          <div className="flex justify-end gap-3">
+            <Button variant="ghost" onClick={closeBulkModal}>Cancel</Button>
+            <Button variant="primary" onClick={() => void handleBulkConfirm()} data-transfer-bulk-confirm
+              disabled={!sameAgent || validSelectedIds.size === 0 || w.busy || !!transferTaxSchemesIssue(Array.from(validSelectedIds), bulkSchemes)}>
+              <FileText size={14} /> Create Invoice
+            </Button>
+          </div>
+        </>
+      }>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {(() => {
             if (selectedTransfers.length === 0) {
@@ -760,7 +790,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   onChange={e => { setBulkDay(e.target.value); setBulkError(''); }} data-bulk-invoice-day />
                 {letzter && verkaufstage[0] !== letzter && (
                   <p style={{ fontSize: 12, color: '#6B7280', margin: '-8px 0 0' }} data-bulk-invoice-day-hint>
-                    The items were sold on different days — the earliest possible invoice date is {letzter}.
+                    The items were sold on different days — the earliest possible invoice date is {displayDay(letzter)}.
                   </p>
                 )}
 
@@ -779,7 +809,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   </div>
                 </div>
 
-                <div style={{ maxHeight: 180, overflowY: 'auto', border: '1px solid #E5E9EE', borderRadius: 6 }}>
+                <div style={{ border: '1px solid #E5E9EE', borderRadius: 6 }}>
                   {selectedTransfers.map(t => {
                     const product = products.find(p => p.id === t.productId);
                     return (
@@ -804,8 +834,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                   onChange={(v) => { setBulkSchemes(v); setBulkError(''); }} />
 
                 <p style={{ fontSize: 12, color: '#6B7280' }}>
-                  Diese {selectedTransfers.length} Items werden zu EINER Multi-Line-Invoice zusammengefasst.
-                  Each transfer is linked to the new invoice — no double conversion possible.
+                  {selectedTransfers.length === 1 ? 'This item will be billed on one invoice.' : `These ${selectedTransfers.length} items will be combined into one invoice.`}{' '}
+                  Each transfer is linked to the new invoice and cannot be invoiced twice.
                 </p>
 
                 <div>
@@ -830,7 +860,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
                     />
                   ) : (
                     <div style={{ padding: '10px 14px', background: '#F2F7FA', border: '1px solid #E5E9EE', borderRadius: 6, fontSize: 12, color: '#4B5563' }}>
-                      Wird angelegt: <strong style={{ color: '#0F0F10' }}>{agent?.name}</strong>
+                      New customer: <strong style={{ color: '#0F0F10' }}>{agent?.name}</strong>
                       {agent?.company ? ` · ${agent.company}` : ''}
                       {agent?.phone ? ` · ${agent.phone}` : ''}
                     </div>
@@ -839,20 +869,6 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
               </>
             );
           })()}
-
-          {bulkError && (
-            <div style={{ padding: '8px 12px', background: 'rgba(220,38,38,0.06)', border: '1px solid rgba(220,38,38,0.3)', borderRadius: 6, fontSize: 12, color: '#DC2626' }}>
-              {bulkError}
-            </div>
-          )}
-
-          <div className="flex justify-end gap-3" style={{ paddingTop: 12, borderTop: '1px solid #E5E9EE' }}>
-            <Button variant="ghost" onClick={() => setBulkModal(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void handleBulkConfirm()} data-transfer-bulk-confirm
-              disabled={!sameAgent || validSelectedIds.size === 0 || w.busy || !!transferTaxSchemesIssue(Array.from(validSelectedIds), bulkSchemes)}>
-              <FileText size={14} /> Create Invoice
-            </Button>
-          </div>
         </div>
       </Modal>
 

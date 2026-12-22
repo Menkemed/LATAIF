@@ -4,6 +4,7 @@
 //   A  echter Fall 22. → 17.12., teilbezahlt, mit Partnerartikel: Eingabefehler, Abbrechen, Doppelklick, Druck, Neustart,
 //      Mehrfachkorrektur 17. → 19. → 17., PC2, Vollzahlung.   B  unbezahlt, verschiedene Verkaufstage.
 //   C  PC2 legt an, Primary korrigiert, alter Rumpf, Umgehungsversuche.
+//   U  Darstellung: DD/MM/YYYY, nur Englisch, Knöpfe immer sichtbar (kleine Schirme, 125/150 %), alte Fehlhinweise weg.
 //   M  nur auf Wunsch (E2E_SZENEN=M, LATAIF_E2E_MIXED_VERSION=1): ein älteres PC2-Programm neben dem neuen Primary.
 // Prozess-Isolation wie agent-i-collected.e2e.mjs (Gerüst übernommen): Ports 3011/9223/9224, Ordner com.lataif.app.e2e(.client);
 // die Produktions-App, E:\LATAIF\Data und die Ports 3001/3443 werden nie berührt. Nur künstliche Testdaten.
@@ -250,6 +251,12 @@ function seed() {
         planned_sale_price: 250, stock_status: 'in_stock', tax_scheme: steuer[i % 3], quantity: 1, images: '[]', attributes: '{}', source_type: 'OWN', created_at: now, updated_at: now });
       insert(db, 'stock_lots', { id: id + '-lot', branch_id, product_id: id, unit_cost: 130, qty_total: 1, qty_remaining: 1, status: 'ACTIVE', acquired_at: now, created_at: now });
     }
+    for (let i = 1; i <= 14; i++) {
+      const id = 'csd-u' + i;
+      insert(db, 'products', { id, branch_id, category_id: 'cat-watch', brand: 'Omega', name: namen[i % 6] + ' U' + i, sku: 'CSDU-' + i, condition: 'Pre-Owned', scope_of_delivery: '[]', purchase_price: 130, purchase_currency: 'BHD',
+        planned_sale_price: 250, stock_status: 'in_stock', tax_scheme: steuer[i % 3], quantity: 1, images: '[]', attributes: '{}', source_type: 'OWN', created_at: now, updated_at: now });
+      insert(db, 'stock_lots', { id: id + '-lot', branch_id, product_id: id, unit_cost: 130, qty_total: 1, qty_remaining: 1, status: 'ACTIVE', acquired_at: now, created_at: now });
+    }
     insert(db, 'products', { id: 'csd-joint', branch_id, category_id: 'cat-watch', brand: 'Rolex', name: 'Partner Piece', sku: 'CSD-PARTNER', condition: 'Pre-Owned', scope_of_delivery: '[]', purchase_price: 0, purchase_currency: 'BHD',
       planned_sale_price: 300, stock_status: 'sold', tax_scheme: 'MARGIN', quantity: 0, images: '[]', attributes: '{}', source_type: 'OWN', created_at: now, updated_at: now });
   } finally { db.close(); }
@@ -324,6 +331,7 @@ async function doppelklick(c, sel) {
   return 'OK';
 }
 const MODAL = '[data-combined-date-modal]';
+const anzeige = (d) => d.split('-').reverse().join('/');
 async function oeffneKorrektur(tid) {
   await gehFrisch(primary, '/transfers/' + tid);
   if (!(await warteBis(primary, "document.querySelector('[data-transfer-correct-sale-date]')", 30000))) return 'KEIN-KNOPF';
@@ -476,7 +484,7 @@ try {
     for (const [tag, muster, was] of [['', /choose the invoice date/i, 'leeres Datum'], ['2099-01-01', /future/i, 'Zukunft'], [D21, /before the (last )?sale|sale date/i, 'vor dem Verkaufstag']]) {
       await setVal(primary, '[data-bulk-invoice-day]', tag); await sleep(250);
       const k = await maus(primary, DIALOG); await sleep(1800);
-      const m = await primary.ev(`return (document.querySelector('${DIALOG}')?.closest('div[style*="gap: 16"]')?.innerText || document.body.innerText).replace(/\\s+/g,' ');`);
+      const m = await text(primary, '[data-bulk-error]');
       await spuelen(primary);
       ok(k === 'OK' && muster.test(m) && rechnungen() === n0 && await exists(primary, DIALOG), `A ungültig: ${was} abgewiesen, keine Rechnung`);
     }
@@ -508,7 +516,7 @@ try {
     ok(await oeffneKorrektur(t[0]) === 'OK', 'A „Correct sale date" öffnet das Fenster der Sammelrechnung');
     ok(await wert(primary, '[data-combined-sale-day]') === D22 && await wert(primary, '[data-combined-invoice-day]') === D22 && await primary.ev(`return document.querySelectorAll('[data-combined-item]').length;`) === 3
       && !(await exists(primary, '[data-combined-item-day]')), 'A ein gemeinsamer Verkaufstag, drei Artikel, Rechnungstag');
-    ok(/2026-12-22.*100\.000.*2026-12-22.*50\.000/.test(await text(primary, '[data-combined-payments]')) && !/created/i.test(await text(primary, MODAL)), `A Zahlungen sichtbar, kein Erstellungsdatum (${await text(primary, '[data-combined-payments]')})`);
+    ok(/22\/12\/2026.*100\.000.*22\/12\/2026.*50\.000/.test(await text(primary, '[data-combined-payments]')) && !/created/i.test(await text(primary, MODAL)), `A Zahlungen sichtbar, kein Erstellungsdatum (${await text(primary, '[data-combined-payments]')})`);
     await abgewiesen(t[0], [['[data-combined-sale-day]', D17]], '', null, 'A ohne Grund');
     await abgewiesen(t[0], [['[data-combined-sale-day]', D17]], 'x', null, 'A zu kurzer Grund');
     await abgewiesen(t[0], [['[data-combined-sale-day]', D22]], 'same day', null, 'A unverändert');
@@ -587,7 +595,7 @@ try {
     await syncRuhe();
     await gehFrisch(primary, '/agents');
     ok(await oeffneSammel(primary, t) === 'OK', 'B Maske offen');
-    ok(await wert(primary, '[data-bulk-invoice-day]') === HEUTE && new RegExp(D21).test(await text(primary, '[data-bulk-invoice-day-hint]')), `B verschiedene Tage: heute vorgeschlagen, Hinweis nennt den 21. (${await text(primary, '[data-bulk-invoice-day-hint]')})`);
+    ok(await wert(primary, '[data-bulk-invoice-day]') === HEUTE && (await text(primary, '[data-bulk-invoice-day-hint]')).includes(anzeige(D21)), `B verschiedene Tage: heute vorgeschlagen, Hinweis nennt den 21. (${await text(primary, '[data-bulk-invoice-day-hint]')})`);
     await steuerWaehlen(primary, BIZ_DB);
     await setVal(primary, '[data-bulk-invoice-day]', D21); await sleep(250);
     await foto(primary, '1b-create-verschiedene-tage');
@@ -654,6 +662,82 @@ try {
     const alt = await roh(client, 'transfers.convert_many_to_invoice', rumpf()); await dateiBis(() => !!rechnungVon(u[0]));
     ok(/^200 /.test(alt) && inv(rechnungVon(u[0])).am === HEUTE && rechnungen() === n1 + 1, `C alter PC2-Rumpf ohne Datum: funktioniert, Rechnung heute (${inv(rechnungVon(u[0]))?.am})`);
     ok((await treffer(client)).length === 0, 'C PC2 greift nie auf eine lokale Datenbank');
+  }
+
+  // ── U Darstellung beider Masken ──
+  if (szene('U')) {
+    client = await lade(client, '/agents'); await warteBis(client, 'window.__cmdUrl && window.__auth', 30000);
+    const t = await verkaufe(Array.from({ length: 12 }, (_, i) => 'csd-u' + (i + 1)), Array.from({ length: 12 }, (_, i) => (i % 2 ? D20 : D21)));
+    const v = await verkaufe(['csd-u13', 'csd-u14'], D21);
+    await syncRuhe();
+    const PANEL = (c) => c.ev("return document.querySelector('[data-modal-footer]')?.parentElement?.innerText.replace(/\\s+/g,' ') || '';");
+    const sprache = async (c, was) => {
+      const s = await PANEL(c);
+      ok(s.length > 80 && !/\b\d{4}-\d{2}-\d{2}\b/.test(s) && !/YYYY-MM/.test(s), `U ${was}: jedes Datum DD/MM/YYYY`);
+      ok(!/\b(Diese|werden|wird|zu EINER|zusammengefasst|angelegt|vereinbart|Datum|Rechnung|Grund)\b/i.test(s), `U ${was}: nur Englisch`);
+    };
+    // Fensterinnenmaße in CSS-Pixeln: 1366×768 und 1920×1080 bei 100/125/150/200 %, 1280×720 bei 150 %.
+    const MASSE = [[1366, 768, 1], [1093, 614, 1.25], [911, 512, 1.5], [1280, 720, 1.5], [960, 540, 2], [853, 480, 1.5]];
+    const knoepfe = async (c, sel, was) => {
+      for (const [w, h, z] of MASSE) {
+        await c.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: z, mobile: false }); await sleep(300);
+        const r = await c.ev(`const f=document.querySelector('[data-modal-footer]'); const p=f.parentElement; const b=f.previousElementSibling; const out=[];
+          for (const pos of [0, b.scrollHeight]) { b.scrollTop = pos; for (const k of f.querySelectorAll('button')) { const q=k.getBoundingClientRect(), g=p.getBoundingClientRect(); const e=document.elementFromPoint(q.left+q.width/2,q.top+q.height/2);
+            out.push(q.width>0 && q.top>=g.top && q.bottom<=g.bottom && q.bottom<=innerHeight && q.right<=innerWidth && (k===e||k.contains(e))); } }
+          const innen=[...b.querySelectorAll('*')].filter(x=>/auto|scroll/.test(getComputedStyle(x).overflowY)&&x.scrollHeight>x.clientHeight+1).length;
+          b.scrollTop=0; return {n:out.length, ok:out.every(Boolean), scrollt:b.scrollHeight>b.clientHeight, quer:b.scrollWidth>b.clientWidth+1, innen, inhalt:b.clientHeight};`);
+        ok(r.n === 4 && r.ok && r.scrollt && !r.quer && r.innen === 0 && r.inhalt >= 120, `U ${was} ${w}×${h} (${z * 100} %): beide Knöpfe ganz sichtbar, nur der Inhalt scrollt (${S(r)})`);
+        if (h === 512) await foto(c, 'u-' + sel + '-klein');
+      }
+      await c.send('Emulation.clearDeviceMetricsOverride'); await sleep(300);
+    };
+    const HINWEIS = '[data-save-error]';
+    await gehFrisch(primary, '/agents');
+    ok(await oeffneSammel(primary, t) === 'OK', 'U Maske mit 12 Artikeln offen');
+    await sprache(primary, 'Create (12 Artikel, verschiedene Tage)');
+    await knoepfe(primary, 'create', 'Create');
+    await mausText(primary, 'Auto-create from agent'); await sleep(200);
+    await sprache(primary, 'Create, Auto-create'); await mausText(primary, 'Pick existing customer');
+    for (const [wie, schliessen] of [['Cancel', () => mausText(primary, 'Cancel')], ['X', () => primary.ev("document.querySelector('[data-modal-footer]').parentElement.querySelector('button').click(); return 1;")],
+      ['Escape', async () => { await primary.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await primary.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); }]]) {
+      if (!(await exists(primary, DIALOG))) await knopfSammel(primary);
+      await steuerWaehlen(primary, BIZ_DB);
+      await setVal(primary, '[data-bulk-invoice-day]', D19); await sleep(200); await maus(primary, DIALOG);
+      const da = await warteBis(primary, `document.querySelector('[data-bulk-error]') && document.querySelector('${HINWEIS}')`, 10000);
+      const f = await text(primary, '[data-bulk-error]');
+      if (wie === 'Cancel') await foto(primary, 'u-create-fehler');
+      await schliessen(); await zu(DIALOG, 8000); await sleep(300);
+      ok(da && f.length > 10 && !/\d{4}-\d{2}-\d{2}/.test(f) && !(await exists(primary, HINWEIS)), `U abgewiesen (${f}) → ${wie}: roter Hinweis weg`);
+    }
+    ok(await knopfSammel(primary) === 'OK' && !(await exists(primary, '[data-bulk-error]')), 'U neu geöffnet: kein alter Fehler');
+    await steuerWaehlen(primary, BIZ_DB); await setVal(primary, '[data-bulk-invoice-day]', D21); await sleep(200);
+    await foto(primary, 'u-create-gross');
+    await maus(primary, DIALOG); await dateiBis(() => t.every((x) => rechnungVon(x)), 45000);
+    ok(t.every((x) => rechnungVon(x) === rechnungVon(t[0])) && inv(rechnungVon(t[0])).am === D21, 'U danach gespeichert: eine Rechnung am 21.');
+    await gehFrisch(primary, '/agents'); await mausText(primary, 'Transfers'); await sleep(600);
+    ok(!(await exists(primary, HINWEIS)), 'U nach dem Speichern kein Hinweis');
+
+    await roh(client, 'invoices.record_payment', { invoiceId: rechnungVon(t[0]), amount: 100, method: 'cash' }); await syncRuhe();
+    ok(await oeffneKorrektur(t[0]) === 'OK', 'U Correct sale date mit 12 Artikeln offen');
+    await sprache(primary, 'Correct (12 Artikel, Zahlung)');
+    await knoepfe(primary, 'correct', 'Correct');
+    await setVal(primary, '[data-combined-invoice-day]', D19); await tippe(primary, '[data-combined-reason]', 'wrong order'); await sleep(200);
+    await maus(primary, '[data-combined-confirm]'); await warteBis(primary, "document.querySelector('[data-combined-error]')", 8000);
+    const fe = await text(primary, '[data-combined-error]');
+    ok(/2[01]\/12\/2026/.test(fe) && !/\d{4}-\d{2}-\d{2}/.test(fe), `U Fehlertext mit DD/MM/YYYY (${fe})`);
+    await foto(primary, 'u-correct-fehler');
+    await mausText(primary, 'Cancel'); await zu(MODAL, 8000);
+    ok(await oeffneKorrektur(t[0]) === 'OK' && !(await exists(primary, '[data-combined-error]')), 'U Correct neu geöffnet: kein alter Fehler');
+    await mausText(primary, 'Cancel');
+
+    // PC2: die Antwort geht verloren — „unklar, ob gespeichert" ist KEIN alter Hinweis und bleibt nach dem Schließen stehen.
+    client = await lade(client, '/agents');
+    ok(await oeffneSammel(client, v) === 'OK', 'U PC2 Maske offen'); await sprache(client, 'PC2 Create'); await steuerWaehlen(client, BIZ_DB);
+    await client.ev("const of = window.fetch; window.fetch = async (...a) => { const b = String((a[1] && a[1].body) || ''); const r = await of(...a); if (b.includes('transfers.convert_many_to_invoice')) throw new TypeError('simulated lost answer'); return r; }; return 1;");
+    await maus(client, DIALOG);
+    const unklar = await warteBis(client, "document.querySelector('[data-bulk-error]') && document.querySelector('[data-save-error]')", 60000);
+    await mausText(client, 'Cancel'); await sleep(800);
+    ok(unklar && /not clear whether/.test(await text(client, HINWEIS)), `U PC2 offener Ausgang bleibt sichtbar (${(await text(client, HINWEIS)).slice(0, 90)})`);
   }
 
   // ── M Echtes ÄLTERES PC2-Programm gegen den neuen Primary (LATAIF_E2E_MIXED_VERSION=1, eigener Lauf) ──
