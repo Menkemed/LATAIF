@@ -2,11 +2,11 @@
 // Echte database.ts, echte Datei, echter Speicherweg (Temp → prüfen → umbenennen), echte Warteschlange, echter PC2-Auftrag,
 // echter Abgleich gegen einen Testserver. Gestellt ist nur die Dateischicht, die auf Wunsch scheitert. „Neustart" ist ein
 // eigener Prozess, der die Datei öffnet, wie sie auf der Platte liegt.
-//   Eltern-Lauf: A Anlegen · B/C Korrektur offen/teilbezahlt · D Abbruch an JEDER Schreibanweisung · E PC2 · F Abgleich · G Herkunft
+//   Eltern-Lauf: A Anlegen · B/C Korrektur offen/teilbezahlt · D Abbruch an JEDER Schreibanweisung · E PC2 · F Abgleich · H COMMIT scheitert · G Herkunft
 import { copyFileSync, existsSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { datei, ende, lade, ok, ordner, platte, server, serverStarten, SQL, wirft, type Db } from './_echte-db.ts';
+import { commitWirdAbgelehnt, datei, ende, lade, ok, ordner, platte, server, serverStarten, SQL, wirft, type Db } from './_echte-db.ts';
 
 interface Auftrag { was: 'stand' | 'anlegen' | 'korrigieren' | 'pc2'; tids?: string[]; inv?: string; kennung?: string }
 interface Antwort { stand: string; ergebnis: string; art: string }
@@ -288,20 +288,47 @@ async function abbruch(name: string, tat: () => Promise<unknown>): Promise<void>
   sync.setSyncConfig('', '');
 }
 
-// ── H · Die COMMIT-Anweisung selbst scheitert (praktisch nur bei kaputter Datenbank): Herkunft und Folgen ──
-for (const [name, tat] of [['Sammelrechnung', (t: string[]) => anlegen(t)], ['Einzelrechnung (v0.8.143)', (t: string[]) => house.convertTransferOnPrimary(t[0], { customerId: 'cust-2' } as never, 'MARGIN', undefined, ALT)]] as Array<[string, (t: string[]) => Promise<unknown>]>) {
-  const tids = await verkauft(); const vorher = stand(); const roh = db.run.bind(db); let einmal = true;
-  db.run = (sql: string, p?: unknown[]) => { if (einmal && /^\s*COMMIT/i.test(sql)) { einmal = false; throw new Error('commit failed'); } return roh(sql, p); };
-  const a = await maske(() => tat(tids)); const speicher = stand() === vorher;
-  const platteAlt = plattenStand() === vorher;
-  const crash = neustart({ was: 'stand' }).stand === vorher;
-  const b = await maske(() => tat(tids)); const c = await maske(() => tat(tids)); await D.saveDatabaseDurably().catch(() => {});
-  db.run = roh as never;
-  console.log(`  COMMIT scheitert, ${name}: 1. ${a.kind} „${a.message}" · Speicher sofort zurück: ${speicher} · Platte alt: ${platteAlt} · Neustart alt: ${crash} · 2. ${b.kind} „${b.message}" · 3. ${c.kind} „${c.message}" · Rechnungen Speicher ${rechnungen([tids[0]])} · Platte=Speicher ${plattenStand() === stand()} · ausgeglichen ${summe0()}`);
-  ok(a.kind !== 'ok' && platteAlt && crash, `H ${name}: kein Erfolg, Datei und Neustart mit altem Stand`);
-  ok(rechnungen([tids[0]]) <= 1 && plattenStand() === stand() && summe0(), `H ${name}: am Ende höchstens eine Rechnung, Speicher = Platte`);
-  lesen();
+// ── H · Das COMMIT selbst scheitert (Owner 22.12.2026): alles zurück, Folgendes wird gespeichert, genau eine Buchung ──
+//    ECHT = SQLite lehnt ab (aufgeschobene Fremdschlüssel-Prüfung) · GESTELLT = die Anweisung wirft
+const ARTEN: Array<[string, () => () => void]> = [
+  ['ECHT', () => commitWirdAbgelehnt(db)],
+  ['GESTELLT', () => { const roh = db.run; db.run = (sql: string, p?: unknown[]) => { if (/^\s*COMMIT/i.test(sql)) throw new Error('commit failed'); return roh.call(db, sql, p); }; return () => { db.run = roh; }; }],
+];
+serverStarten(); sync.setSyncConfig('http://test.invalid', 't');
+for (const [art, an] of ARTEN) {
+  let w = { tids: [] as string[], inv: '' }; let revs: number[] = [];
+  const wege: Array<[string, () => Promise<unknown>, () => boolean]> = [
+    ['Sammelrechnung', () => anlegen(w.tids), () => rechnungen(w.tids) === 1],
+    ['Korrektur', () => korrigieren(w), () => String(eins('SELECT issued_at FROM invoices WHERE id=?', [w.inv])).startsWith(NEU)],
+    ['Zahlung', () => action.runOnPrimary(() => { useInvoiceStore.getState().recordPayment(w.inv, 100, 'cash'); }, lesen), () => zahl('SELECT COUNT(*) FROM payments WHERE invoice_id=?', [w.inv]) === 1],
+    ['Einzelrechnung', () => house.convertTransferOnPrimary(w.tids[0], { customerId: 'cust-2' } as never, 'MARGIN', undefined, ALT), () => rechnungen([w.tids[0]]) === 1],
+    ['PC2-Auftrag', async () => { const r = await vonPc2(w.tids, uuid(art === 'ECHT' ? 91 : 92), revs); if (r.kind !== 'ok') throw new Error(JSON.stringify(r)); }, () => rechnungen(w.tids) === 1],
+  ];
+  for (const [name, tat, fertig] of wege) {
+    const N = `H ${art} ${name}`;
+    if (name === 'Korrektur' || name === 'Zahlung') w.inv = String(eins('SELECT invoice_id FROM agent_transfers WHERE id=?', [w.tids[0]]));
+    else { w = { tids: await verkauft(), inv: '' }; revs = w.tids.map((t) => zahl('SELECT revision FROM agent_transfers WHERE id=?', [t])); }
+    await sync.syncNow(); await sync.syncNow(); await D.saveDatabaseDurably(); lesen();
+    const vorher = stand(), n0 = server.log.length;
+    const aus = an(); const a = await maske(tat); aus();
+    ok(a.kind !== 'ok' && (name === 'PC2-Auftrag' || (art === 'ECHT' ? /FOREIGN KEY constraint failed/ : /commit failed/).test(a.message)), `${N}: kein Erfolg, ursprünglicher Fehler (${a.message})`);
+    ok(stand() === vorher && plattenStand() === vorher, `${N}: im Speicher sofort alles zurück, Datei alt`);
+    // Eine einfache Änderung ohne Klammer — genau sie ging vorher still verloren.
+    db.run('UPDATE customers SET notes=? WHERE id=?', [N, 'cust-2']); await D.saveDatabase();
+    ok(eins('SELECT notes FROM customers WHERE id=?', ['cust-2']) === N && plattenStand() === stand(), `${N}: einfache Änderung danach steht im Speicher und auf der Platte`);
+    await sync.syncNow(); ok(server.log.length === n0, `${N}: nichts vom gescheiterten Vorgang geht zum Server`);
+    lesen(); const b = await maske(tat); await D.saveDatabaseDurably();
+    ok(b.kind === 'ok' && fertig() && summe0(), `${N}: derselbe Vorgang danach gelingt genau einmal (${b.message})`);
+    const nr = db.exec('SELECT invoice_number FROM invoices')[0].values.map((x) => x[0]), eno = db.exec('SELECT entry_no FROM ledger_entries ORDER BY entry_no')[0].values.map((x) => Number(x[0]));
+    ok(new Set(nr).size === nr.length && eno.every((x, i) => i === 0 || x === eno[i - 1] + 1), `${N}: Belegnummern eindeutig, Hauptbuch-Nummern lückenlos`);
+    ok(zahl('SELECT COUNT(*) FROM sync_changelog WHERE group_id IS NOT NULL AND group_size IS NULL') === 0, `${N}: keine offene Sync-Gruppe`);
+    await sync.syncNow(); await sync.syncNow(); const ids = server.log.map((x) => x.change_id);
+    ok(server.log.length > n0 && new Set(ids).size === ids.length, `${N}: danach geht alles genau einmal hinaus`);
+    await D.saveDatabaseDurably(); if (name !== 'Zahlung') ok(neustart({ was: 'stand' }).stand === stand(), `${N}: Neustart zeigt denselben Stand`);
+    lesen();
+  }
 }
+sync.setSyncConfig('', '');
 
 // ── G · Herkunft: derselbe Ausfall an den schon in v0.8.143 vorhandenen Einzelvorgängen ──
 {

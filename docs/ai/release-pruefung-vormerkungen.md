@@ -64,3 +64,10 @@ Gezielte Tests ohne Build, alle grün:
 | `hotfix-f3` | 3/0 |
 
 Preview Desktop: Anlegen mit Steinliste über `createRepairOnPrimary`. Die Detailseite zeigt beim erneuten Öffnen „Diamond · Qty 2 · 0.50 ct“ und Diamond Weight 0,5 ct.
+
+## v0.8.145 — COMMIT-Sicherheitsfix übernehmen (vorgemerkt 22.12.2026)
+
+- Der Fix aus v0.8.144 (`posting.ts`, Regel in `docs/ai/commit-rollback.md`) **muss** in den Etappe-S-Stand übernommen werden. Er fehlt dort (`2cb9fca5`).
+- `posting.ts` ist in `2cb9fca5` identisch mit v0.8.143, die Übernahme sollte also ohne Konflikt gehen.
+- Nach dem Nachtlauf übernehmen, nicht vorher. Danach laufen `test/p1a/commit-rollback.test.ts` und `test/agent-share/combined-save-failure.test.ts` auf dem gemeinsamen Stand, mit sql.js 1.14.2.
+- Offen für v0.8.145: Sperre auch bei gescheitertem ROLLBACK außerhalb von `posting.ts`.

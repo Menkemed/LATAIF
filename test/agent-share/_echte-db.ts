@@ -68,6 +68,24 @@ export function zeile(db: Db, tabelle: string, werte: Record<string, unknown>): 
   db.run(`INSERT INTO ${tabelle} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`, k.map((x) => w[x]));
 }
 
+/**
+ * ECHTE Ablehnung: SQLite selbst verweigert das nächste COMMIT (aufgeschobene Fremdschlüssel-Prüfung) — kein nachgestellter Fehler.
+ * Eingeschleust wird nur eine verwaiste Zeile direkt nach dem BEGIN. Rückgabe: wieder abschalten.
+ */
+export function commitWirdAbgelehnt(db: Db): () => void {
+  db.run('CREATE TABLE IF NOT EXISTS test_par(id TEXT PRIMARY KEY)');
+  db.run('CREATE TABLE IF NOT EXISTS test_kind(id TEXT, p TEXT REFERENCES test_par(id) DEFERRABLE INITIALLY DEFERRED)');
+  const roh = db.run;
+  db.run = (sql: string, p?: unknown[]) => {
+    if (!/^\s*BEGIN/i.test(sql)) return roh.call(db, sql, p);
+    roh.call(db, 'PRAGMA foreign_keys=ON');
+    const r = roh.call(db, sql, p);
+    roh.call(db, 'PRAGMA defer_foreign_keys=ON'); roh.call(db, "INSERT INTO test_kind VALUES('k','fehlt')");
+    return r;
+  };
+  return () => { db.run = roh; db.run('PRAGMA foreign_keys=OFF'); };
+}
+
 // ── Abgleich-Server: nimmt einzeln bestätigt an (nach seinem COMMIT), liefert alles ab `since` ──
 export interface Eintrag { id: number; change_id?: string; table_name: string; record_id: string; action: string; data: string; group_id?: string; group_seq?: number; group_size?: number; group_checksum?: string }
 export const server = { log: [] as Eintrag[], online: true, pushes: 0, beiPush: null as ((neu: Eintrag[]) => void) | null };

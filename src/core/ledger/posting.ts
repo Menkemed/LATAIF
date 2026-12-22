@@ -39,6 +39,7 @@ import {
   transactionDepth,
   TransactionRollbackOnly,
 } from '@/core/db/transaction-context';
+import { markTransactionUnhealthy } from '@/core/db/transaction-health';
 import type { Invoice, Payment, CreditNote, PaymentMethod, Purchase, PurchasePayment, Expense, ExpensePayment, BankTransfer, Debt, DebtPayment, CanonicalLoanDirection, CashSource, ScrapPaymentMethod } from '@/core/models/types';
 import { canonicalLoanDirection, capitalizedExpenseAccount } from '@/core/models/types';
 import { capitalizedLineCost } from '@/core/lots/lot-cost';
@@ -349,13 +350,31 @@ export function beginLedgerTransaction(): void {
   }
 }
 
+/**
+ * Nimmt die EIGENE SQL-Transaktion zurück (nur ihre Besitzerin ruft das auf) und wirft nie: der ursprüngliche Fehler bleibt der
+ * gemeldete. „no transaction is active" heißt, SQLite hat schon selbst zurückgenommen. Jeder andere Fehlschlag lässt offen, ob noch
+ * eine Transaktion läuft — dann sperrt transaction-health Schreiben, Speichern, Sync und PC2-Aufträge bis zum Neustart.
+ * Ebenso, wenn schon das COMMIT keine Transaktion mehr fand: sie endete mittendrin, Späteres steht ohne Klammer im Speicher.
+ */
+function rollbackOwnSql(cause?: unknown): void {
+  if (/cannot commit - no transaction is active/i.test(String(cause))) {
+    markTransactionUnhealthy(String(cause), new Date().toISOString());
+    return;
+  }
+  try { getDatabase().run('ROLLBACK'); }
+  catch (rbErr) {
+    if (/no transaction is active/i.test(String(rbErr))) return;
+    console.error('[ledger] rollback failed, database locked until restart:', rbErr);
+    markTransactionUnhealthy(String(rbErr), new Date().toISOString());
+  }
+}
+
 /** P1a — eine gescheiterte Transaktion: die Ebene, der die SQL-Transaktion gehört, rollt selbst zurück. */
 function failClosed(): never {
   const err = new TransactionRollbackOnly('an inner step failed');
   if (topLedgerLevelOwnsSql()) {
     resetTransactionContext();
-    try { getDatabase().run('ROLLBACK'); }
-    catch (rbErr) { console.error('[ledger] rollback of a failed transaction failed:', rbErr); }
+    rollbackOwnSql();
   }
   throw err;
 }
@@ -386,9 +405,15 @@ export function commitLedgerTransaction(): void {
     return;
   }
 
-  // Äußerstes COMMIT. Schlägt es fehl, ist die Transaktion ungültig → der Fehler
-  // propagiert in den catch des Callers (→ rollbackLedgerTransaction); nichts wird persistiert.
-  getDatabase().run('COMMIT');
+  // Äußerstes COMMIT. Schlägt es fehl, lässt SQLite die Transaktion offen — und der Zähler steht schon auf 0, das
+  // rollbackLedgerTransaction des Aufrufers nähme also nichts mehr zurück. Der nächste einfache Schreibvorgang hinge sich
+  // an, meldete Erfolg und verschwände beim Export. Deshalb hier selbst zurücknehmen; der COMMIT-Fehler geht unverändert weiter.
+  try { getDatabase().run('COMMIT'); }
+  catch (err) {
+    resetTransactionContext();
+    rollbackOwnSql(err);
+    throw err;
+  }
 
   // Ab hier ist der COMMIT ENDGÜLTIG. Ein anschließender Save-Fehler ist NICHT mehr
   // rückrollbar — daher hier bewusst NICHT mehr werfen (sonst falscher "Rollback"-Status).
@@ -418,8 +443,7 @@ export function rollbackLedgerTransaction(): void {
   }
   // txDepth → 0 und pendingSave verwerfen (kein Phantom-Save/-Sync für zurückgerollte Daten).
   resetTransactionContext();
-  try { getDatabase().run('ROLLBACK'); }
-  catch (err) { console.error('[ledger] rollbackLedgerTransaction failed:', err); }
+  rollbackOwnSql();
 }
 
 // CENTRAL-UI-PARITY R5F — gezählte Fehlschläge. Viele Wege fangen einen gescheiterten Post ab und
@@ -571,7 +595,7 @@ function postEntriesOnce(
     return { transactionId, entryIds };
   } catch (err) {
     // In einer Ambient-Transaktion macht der aeussere rollbackLedgerTransaction() den ROLLBACK.
-    if (!ambient) db.run('ROLLBACK');
+    if (!ambient) rollbackOwnSql(err);
     throw err;
   }
 }
@@ -1465,7 +1489,7 @@ function reverseSourceOnce(
     }
     return { transactionId, entryIds };
   } catch (err) {
-    if (!ambient) db.run('ROLLBACK');
+    if (!ambient) rollbackOwnSql(err);
     throw err;
   }
 }
@@ -1612,7 +1636,7 @@ function reverseTransactionOnce(transactionId: string, occurredAt: string): Post
     }
     return { transactionId: newTxId, entryIds };
   } catch (err) {
-    if (!ambient) db.run('ROLLBACK');
+    if (!ambient) rollbackOwnSql(err);
     throw err;
   }
 }
