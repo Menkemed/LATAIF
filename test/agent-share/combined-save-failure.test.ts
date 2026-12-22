@@ -19,6 +19,7 @@ const db = D.getDatabase() as unknown as Db;
 const house = await lade<typeof import('../../src/core/agents/transfer-house.ts')>('src/core/agents/transfer-house.ts');
 const combined = await lade<typeof import('../../src/core/agents/combined-sale-date.ts')>('src/core/agents/combined-sale-date.ts');
 const action = await lade<typeof import('../../src/core/data/primary-action.ts')>('src/core/data/primary-action.ts');
+const notice = await lade<typeof import('../../src/core/data/unsaved-notice.ts')>('src/core/data/unsaved-notice.ts');
 const shared = await lade<typeof import('../../src/core/data/shared-write.ts')>('src/core/data/shared-write.ts');
 const registry = await lade<typeof import('../../src/core/bridge/command-registry.ts')>('src/core/bridge/command-registry.ts');
 await lade('src/core/bridge/lifecycle-commands.ts');
@@ -56,7 +57,7 @@ const vonPc2 = (tids: readonly string[], kennung: string, revs: readonly number[
   { input: { transfers: tids.map((id, i) => ({ id, expectedRevision: revs[i] })), customerId: 'cust-2', taxSchemes: steuern(tids), invoiceDate: ALT } },
   { commandId: kennung, tenantId: 'tenant-1', branchId: 'branch-main', userId: 'user-test', role: 'ADMIN', payloadHash: 'h-' + kennung });
 /** So sieht es das Formular: dieselbe Weiche wie in TransferTable. */
-const maske = async <T,>(f: () => Promise<T>) => { const r = await shared.runSharedWrite(false, { local: f, remote: () => ({}) }, null); return r.kind === 'ok' ? { kind: 'ok', code: '', message: '' } : r; };
+const maske = async <T,>(f: () => Promise<T>) => { const r = await shared.runSharedWrite(false, { local: () => notice.withUnsavedNotice(f), remote: () => ({}) }, null); return r.kind === 'ok' ? { kind: 'ok', code: '', message: '' } : r; };
 
 if (auftrag) {
   lesen();
@@ -143,9 +144,11 @@ async function pruefe(name: string, panne: (typeof PANNEN)[number], tids: string
   ok(rechnungen(tids) === erwarteteRechnungen, `${N}: genau ${erwarteteRechnungen} Rechnung (${rechnungen(tids)})`);
   ok(plattenStand() === vorher, `${N}: die Datei trägt vollständig den alten Stand, nichts Halbes`);
   ok(durability.isDurabilityDegraded(), `${N}: der Rechner weiß, dass etwas ungespeichert ist`);
+  ok(/not saved to disk yet — do not enter it again/.test(r.message) && r.kind === 'business_error' && r.code === 'NOT_SAVED_YET', `${N}: verständliche Meldung`);
   // Wiederholen, solange die Platte nicht schreibt: nichts wird ein zweites Mal gebucht.
   const w1 = await maske(tat);
   ok(w1.kind !== 'ok' && stand() === nachher, `${N}: Wiederholung bei defekter Platte abgewiesen, nichts verändert (${w1.message.slice(0, 70)})`);
+  ok(w1.kind === 'business_error' && w1.code === 'DURABILITY_DEGRADED' && /nothing was done now/.test(w1.message), `${N}: Wiederholung sagt, dass jetzt nichts geschah`);
   // Absturz jetzt: der Neustart findet den alten Stand und bucht dieselbe Eingabe genau einmal.
   const alt = neustart({ was: 'stand' });
   ok(alt.stand === vorher, `${N}: Neustart nach dem Ausfall = Stand vor dem Vorgang`);
@@ -156,6 +159,7 @@ async function pruefe(name: string, panne: (typeof PANNEN)[number], tids: string
   await panne.aus();
   const w2 = await maske(tat);
   await D.saveDatabaseDurably();
+  ok(!/do not enter it again/.test(w2.message), `${N}: ein echtes Nein bleibt ein echtes Nein`);
   ok(w2.kind !== 'ok' && stand() === nachher, `${N}: Wiederholung danach — als schon erledigt abgewiesen, nichts doppelt (${w2.message.slice(0, 70)})`);
   ok(plattenStand() === nachher && !durability.isDurabilityDegraded(), `${N}: der Vorgang steht jetzt vollständig auf der Platte`);
   ok(neustart({ was: 'stand' }).stand === nachher, `${N}: Neustart danach = derselbe Stand`);

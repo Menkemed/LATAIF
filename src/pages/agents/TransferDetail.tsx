@@ -33,6 +33,7 @@ import { computeAgentShare } from '@/core/agents/agent-share';
 import { AgentCollectionChoice, AgentDeductCheckboxes, deductFlagsBody, deductFlagsOf, type DeductFlags } from '@/components/agents/AgentCollectionFields';
 import { AgentSharePanel } from '@/components/agents/AgentSharePanel';
 import { WriteError } from '@/components/shared/WriteError';
+import { isDurabilityDegraded } from '@/core/bridge/durability-state';
 import { TransferEditModal } from '@/components/agents/TransferEditModal';
 import { CombinedSaleDateModal } from '@/components/agents/CombinedSaleDateModal';
 import {
@@ -116,6 +117,7 @@ export function TransferDetail() {
   const [sdError, setSdError] = useState('');
   const [sdBusy, setSdBusy] = useState(false);
   const [sammelOpen, setSammelOpen] = useState(false);
+  const [sammelHinweis, setSammelHinweis] = useState('');
   // v0.8.122 — Verkaufstag im Record Sale und Rechnungsdatum im Create Invoice (vorbelegt: heute bzw. Verkaufstag).
   const [soldDay, setSoldDay] = useState('');
   const [invDay, setInvDay] = useState('');
@@ -281,7 +283,7 @@ export function TransferDetail() {
       }
     >
       <div style={{ maxWidth: 1100, display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <WriteError text={w.fehler} />
+        <WriteError text={w.fehler || (isDurabilityDegraded() ? sammelHinweis : '')} />
         {/* Hero / KPI strip */}
         <Card style={{ padding: 18 }}>
           <div className="flex items-center justify-between" style={{ marginBottom: 14 }}>
@@ -662,8 +664,8 @@ export function TransferDetail() {
       </Modal>
 
       {sammelOpen && linkedInvoice && (
-        <CombinedSaleDateModal invoice={linkedInvoice} transfers={sammel} onClose={() => setSammelOpen(false)}
-          onDone={() => { setSammelOpen(false); loadTransfers(); loadInvoices(); }} />
+        <CombinedSaleDateModal invoice={linkedInvoice} transfers={sammel} onClose={(ungespeichert) => { setSammelOpen(false); setSammelHinweis(ungespeichert ?? ''); }}
+          onDone={() => { setSammelOpen(false); setSammelHinweis(''); loadTransfers(); loadInvoices(); }} />
       )}
 
       {/* v0.8.122 — Correct sale date */}

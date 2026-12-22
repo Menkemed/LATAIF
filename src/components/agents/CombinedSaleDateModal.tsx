@@ -10,6 +10,8 @@ import { useInvoiceStore } from '@/stores/invoiceStore';
 import { useProductStore } from '@/stores/productStore';
 import { correctCombinedSaleDatesOnPrimary } from '@/core/agents/combined-sale-date';
 import { localDay } from '@/core/ledger/correction-dates';
+import { isDurabilityDegraded } from '@/core/bridge/durability-state';
+import { withUnsavedNotice } from '@/core/data/unsaved-notice';
 import { displayDay, displayDaysIn } from '@/core/utils/display-date';
 import { formatInvoiceDisplayShort } from '@/core/utils/invoiceNumber';
 import { productDisplayName } from '@/core/products/display-name';
@@ -19,7 +21,8 @@ interface Props {
   invoice: Invoice;
   /** ALLE Transfers dieser Rechnung. */
   transfers: readonly AgentTransfer[];
-  onClose: () => void;
+  /** `ungespeichert`: gebucht, aber noch nicht auf der Platte — der Hinweis muss das Fenster überleben. */
+  onClose: (ungespeichert?: string) => void;
   onDone: () => void;
 }
 
@@ -50,22 +53,24 @@ export function CombinedSaleDateModal({ invoice, transfers, onClose, onDone }: P
   async function speichern() {
     setBusy(true); setError('');
     try {
-      await correctCombinedSaleDatesOnPrimary({
+      await withUnsavedNotice(() => correctCombinedSaleDatesOnPrimary({
         invoiceId: start.invoice.id, invoiceDate: rechnungstag, saleDates: tage, reason,
         expected: { invoice: start.invoice.revision, transfers: Object.fromEntries(start.transfers.map((t) => [t.id, t.revision])) },
-      });
+      }));
       onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
   }
 
+  const schliessen = () => onClose(error && isDurabilityDegraded() ? error : undefined);
+
   return (
-    <Modal open onClose={onClose} title="Correct sale date" width={560} footer={
+    <Modal open onClose={schliessen} title="Correct sale date" width={560} footer={
       <>
         {error && <div style={{ fontSize: 12, color: '#DC2626', marginBottom: 10 }} data-combined-error>{displayDaysIn(error)}</div>}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={schliessen}>Cancel</Button>
           <Button variant="primary" disabled={busy || !geaendert || !vollstaendig || reason.trim().length < 3}
             onClick={() => void speichern()} data-combined-confirm>
             Correct date

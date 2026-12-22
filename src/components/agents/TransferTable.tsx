@@ -24,6 +24,8 @@ import { Bhd } from '@/components/ui/Bhd';
 import { useSharedWrites, nichtAmClient, fehlertext } from '@/core/data/shared-write';
 import { COMMAND_ID_CONFLICT, PENDING_CONTEXT_MISMATCH } from '@/core/bridge/client-command-save';
 import { WriteError } from '@/components/shared/WriteError';
+import { isDurabilityDegraded } from '@/core/bridge/durability-state';
+import { withUnsavedNotice } from '@/core/data/unsaved-notice';
 import {
   canCombineTransfer, canConvertTransfer, transferBillTo, transferConvertBody, transferConvertManyBody, transferICollectedBlocker,
   transferTaxSchemesIssue, type TransferTaxScheme,
@@ -277,11 +279,13 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     setBulkModal(true);
   }
 
-  /** Abbrechen, X, Escape, Hintergrund: Hinweise dieses Fensters gehen mit. Ein offener Ausgang oder fremder Hinweis bleibt. */
+  /** Abbrechen, X, Escape, Hintergrund: Hinweise dieses Fensters gehen mit. Ein offener Ausgang oder fremder Hinweis bleibt —
+   *  und alles, solange Gebuchtes noch nicht auf der Platte steht. */
   function closeBulkModal() {
     setBulkModal(false);
     setBulkError('');
-    if (bulkAbgewiesen.current) { bulkAbgewiesen.current = false; w.clear(); }
+    if (bulkAbgewiesen.current && !isDurabilityDegraded()) w.clear();
+    bulkAbgewiesen.current = false;
   }
 
   async function handleBulkConfirm() {
@@ -307,7 +311,7 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     if (!bulkDay) { setBulkError('Please choose the invoice date.'); return; }
     const tag = bulkDay && bulkDay !== heuteJetzt() ? bulkDay : undefined;
     const r = await w.save('transfers.convert_many_to_invoice', {
-      local: () => convertTransfersOnPrimary(ids, billTo, gewaehlt, tag),
+      local: () => withUnsavedNotice(() => convertTransfersOnPrimary(ids, billTo, gewaehlt, tag)),
       remote: () => transferConvertManyBody(auswahl, billTo, gewaehlt, tag),
     });
     // Nur ein klares Nein ist mit dem Schließen erledigt; „unklar, ob gespeichert“ und ein Kennungskonflikt bleiben stehen.

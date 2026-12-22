@@ -5,6 +5,7 @@
 //      Mehrfachkorrektur 17. → 19. → 17., PC2, Vollzahlung.   B  unbezahlt, verschiedene Verkaufstage.
 //   C  PC2 legt an, Primary korrigiert, alter Rumpf, Umgehungsversuche.
 //   U  Darstellung: DD/MM/YYYY, nur Englisch, Knöpfe immer sichtbar (kleine Schirme, 125/150 %), alte Fehlhinweise weg.
+//   S  Speichern scheitert wirklich (Datei von einem fremden Programm festgehalten): Meldung, Hinweis überlebt Cancel, Neustart.
 //   M  nur auf Wunsch (E2E_SZENEN=M, LATAIF_E2E_MIXED_VERSION=1): ein älteres PC2-Programm neben dem neuen Primary.
 // Prozess-Isolation wie agent-i-collected.e2e.mjs (Gerüst übernommen): Ports 3011/9223/9224, Ordner com.lataif.app.e2e(.client);
 // die Produktions-App, E:\LATAIF\Data und die Ports 3001/3443 werden nie berührt. Nur künstliche Testdaten.
@@ -14,7 +15,7 @@ import { steuerWaehlen } from './_e2e-tax-scheme.mjs';
 import { assertE2eClientBinary, e2ePreflight } from './_e2e-preflight.mjs';
 import { maus, mausText, tippe } from './_e2e-mouse.mjs';
 import { killStarted, killTestImage, spawnTracked, waitTestImageGone, closeTestWindow, startedPids, clearTestClientPendingSaves } from './_e2e-process.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -738,6 +739,43 @@ try {
     const unklar = await warteBis(client, "document.querySelector('[data-bulk-error]') && document.querySelector('[data-save-error]')", 60000);
     await mausText(client, 'Cancel'); await sleep(800);
     ok(unklar && /not clear whether/.test(await text(client, HINWEIS)), `U PC2 offener Ausgang bleibt sichtbar (${(await text(client, HINWEIS)).slice(0, 90)})`);
+  }
+
+  // ── S Speichern scheitert: gebucht, aber nicht auf der Platte ──
+  if (szene('S')) {
+    // Ein fremder Prozess hält die Datei offen, ohne Umbenennen zu erlauben — Lesen bleibt möglich.
+    const sperren = async () => {
+      const p = spawn('powershell', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${BIZ_DB}','Open','Read','Read');[Console]::Out.WriteLine('zu');[void][Console]::In.ReadLine();$f.Close()`], { stdio: ['pipe', 'pipe', 'ignore'] });
+      await new Promise((r) => p.stdout.once('data', r));
+      return () => new Promise((r) => { p.once('exit', r); p.stdin.write('\n'); p.stdin.end(); });
+    };
+    const HINWEIS = '[data-save-error]', MELDUNG = /not saved to disk yet — do not enter it again/;
+    const t = await verkaufe(['csd-u13', 'csd-u14'], D21); await syncRuhe();
+    await gehFrisch(primary, '/agents'); ok(await oeffneSammel(primary, t) === 'OK', 'S Maske offen');
+    await steuerWaehlen(primary, BIZ_DB); await setVal(primary, '[data-bulk-invoice-day]', D21); await sleep(200);
+    let frei = await sperren();
+    try {
+      await maus(primary, DIALOG); await warteBis(primary, "document.querySelector('[data-bulk-error]')", 20000);
+      ok(MELDUNG.test(await text(primary, '[data-bulk-error]')) && !rechnungVon(t[0]), `S Anlegen: Meldung, Datei noch alt (${(await text(primary, '[data-bulk-error]')).slice(-70)})`);
+      await foto(primary, 's-create');
+      await mausText(primary, 'Cancel'); await zu(DIALOG, 8000); await sleep(400);
+      ok(MELDUNG.test(await text(primary, HINWEIS)), 'S Anlegen: der Hinweis bleibt nach Cancel stehen'); await foto(primary, 's-create-danach');
+    } finally { await frei(); }
+    // Der nächste Vorgang speichert das Offene mit — ein PC2-Auftrag genügt.
+    await roh(client, 'invoices.record_payment', { invoiceId: 'gibt-es-nicht', amount: 1, method: 'cash' });
+    ok(await dateiBis(() => t.every((x) => rechnungVon(x)), 30000) !== false && rechnungVon(t[0]) === rechnungVon(t[1]) && inv(rechnungVon(t[0])).am === D21, 'S danach steht genau die eine Rechnung in der Datei');
+    ok(await oeffneKorrektur(t[0]) === 'OK', 'S Korrektur offen');
+    // Rechnungstag 21. → 22. (Verkaufstage bleiben)
+    await setVal(primary, '[data-combined-invoice-day]', D22); await tippe(primary, '[data-combined-reason]', 'invoiced one day later'); await sleep(200);
+    frei = await sperren();
+    try {
+      await maus(primary, '[data-combined-confirm]'); await warteBis(primary, "document.querySelector('[data-combined-error]')", 20000);
+      ok(MELDUNG.test(await text(primary, '[data-combined-error]')) && inv(rechnungVon(t[0])).am === D21, 'S Korrektur: Meldung, Datei noch alt'); await foto(primary, 's-correct');
+      await mausText(primary, 'Cancel'); await zu(MODAL, 8000); await sleep(400);
+      ok(MELDUNG.test(await text(primary, HINWEIS)), 'S Korrektur: der Hinweis bleibt nach Cancel auf der Seite'); await foto(primary, 's-correct-danach');
+    } finally { await frei(); }
+    await roh(client, 'invoices.record_payment', { invoiceId: 'gibt-es-nicht', amount: 1, method: 'cash' });
+    ok(await dateiBis(() => inv(rechnungVon(t[0])).am === D22, 30000) !== false && inv(rechnungVon(t[0])).am === D22, 'S danach steht die Korrektur in der Datei');
   }
 
   // ── M Echtes ÄLTERES PC2-Programm gegen den neuen Primary (LATAIF_E2E_MIXED_VERSION=1, eigener Lauf) ──
