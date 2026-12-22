@@ -1382,11 +1382,13 @@ export interface ConvertTransfersRequest extends BillToFields {
   agentChosen?: true;
   /** Owner 10.12.2026 — die gewählte Steuerart je Transfer (vollständig; prüft die Hausfolge). */
   taxSchemes: TransferTaxSchemes;
+  /** Gewähltes Rechnungsdatum (JJJJ-MM-TT); fehlt es (auch bei einem älteren PC2), gilt heute. */
+  invoiceDate?: string;
 }
 
 export function parseConvertTransfers(raw: unknown): ConvertTransfersRequest {
   if (!isPlain(raw)) throw new FinancialPayloadError('payload must be an object');
-  onlyKnownFields(raw, ['transfers', 'customerId', 'autoCustomer', 'collection', 'taxSchemes']);
+  onlyKnownFields(raw, ['transfers', 'customerId', 'autoCustomer', 'collection', 'taxSchemes', 'invoiceDate']);
   if (raw.taxSchemes !== undefined && (!isPlain(raw.taxSchemes)
     || Object.values(raw.taxSchemes).some((v) => !(TRANSFER_TAX_SCHEMES as readonly unknown[]).includes(v)))) {
     throw new FinancialPayloadError('taxSchemes must map each transfer to ZERO, MARGIN or VAT_10');
@@ -1399,6 +1401,7 @@ export function parseConvertTransfers(raw: unknown): ConvertTransfersRequest {
     ...parseBillTo(raw),
     ...(raw.collection === 'AGENT' ? { agentChosen: true as const } : {}),
     taxSchemes: (isPlain(raw.taxSchemes) ? raw.taxSchemes : {}) as TransferTaxSchemes,
+    ...(raw.invoiceDate !== undefined ? { invoiceDate: invoiceDateOf(raw.invoiceDate) } : {}),
   };
 }
 
@@ -1417,7 +1420,7 @@ export function runConvertTransfers(deps: EngineDeps, identity: CommandIdentity,
     }
     let out: TransferConversion;
     try {
-      out = convertTransfersInHouse(req.transfers.map((t) => t.id), billToOf(req), identity.branchId, req.taxSchemes);
+      out = convertTransfersInHouse(req.transfers.map((t) => t.id), billToOf(req), identity.branchId, req.taxSchemes, req.invoiceDate);
     } catch (err) {
       throw alsUrteil(err);
     }

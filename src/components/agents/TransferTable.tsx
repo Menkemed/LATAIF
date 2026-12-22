@@ -182,6 +182,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
   const [bulkCustomerId, setBulkCustomerId] = useState<string>('');
   const [bulkMode, setBulkMode] = useState<'existing' | 'auto'>('existing');
   const [bulkError, setBulkError] = useState('');
+  // Rechnungsdatum der Sammelrechnung: gemeinsamer Verkaufstag vorgeschlagen, sonst heute; frühestens der letzte Verkaufstag.
+  const [bulkDay, setBulkDay] = useState('');
 
   // Edit / History
   const [editTransfer, setEditTransfer] = useState<AgentTransfer | null>(null);
@@ -266,6 +268,8 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
     setBulkMode('existing');
     setBulkError('');
     setBulkSchemes({});
+    const tage = new Set(selectedTransfers.map((t) => (t.soldAt || '').slice(0, 10)));
+    setBulkDay(tage.size === 1 && [...tage][0] ? [...tage][0] : heuteJetzt());
     setBulkModal(true);
   }
 
@@ -289,9 +293,11 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
       setBulkError(fehlertext(nichtAmClient('creating this invoice (no revision loaded)')));
       return;
     }
+    if (!bulkDay) { setBulkError('Please choose the invoice date.'); return; }
+    const tag = bulkDay && bulkDay !== heuteJetzt() ? bulkDay : undefined;
     const r = await w.save('transfers.convert_many_to_invoice', {
-      local: () => convertTransfersOnPrimary(ids, billTo, gewaehlt),
-      remote: () => transferConvertManyBody(auswahl, billTo, gewaehlt),
+      local: () => convertTransfersOnPrimary(ids, billTo, gewaehlt, tag),
+      remote: () => transferConvertManyBody(auswahl, billTo, gewaehlt, tag),
     });
     if (r.kind !== 'ok') { setBulkError(fehlertext(r)); return; }
     setBulkModal(false);
@@ -746,8 +752,18 @@ export function TransferTable({ transfers, showAgentColumn = true, emptyMessage 
               return <p style={{ fontSize: 12, color: '#6B7280' }}>No transfers selected.</p>;
             }
             const agent = agents.find(a => a.id === selectedTransfers[0].agentId);
+            const verkaufstage = selectedTransfers.map((t) => (t.soldAt || '').slice(0, 10)).filter(Boolean).sort();
+            const letzter = verkaufstage[verkaufstage.length - 1];
             return (
               <>
+                <Input label="INVOICE DATE" type="date" value={bulkDay} min={letzter || undefined} max={heuteJetzt()}
+                  onChange={e => { setBulkDay(e.target.value); setBulkError(''); }} data-bulk-invoice-day />
+                {letzter && verkaufstage[0] !== letzter && (
+                  <p style={{ fontSize: 12, color: '#6B7280', margin: '-8px 0 0' }} data-bulk-invoice-day-hint>
+                    The items were sold on different days — the earliest possible invoice date is {letzter}.
+                  </p>
+                )}
+
                 <div style={{ padding: '10px 14px', background: '#F7F5EE', borderRadius: 8, fontSize: 12 }}>
                   <div className="flex justify-between" style={{ marginBottom: 4 }}>
                     <span style={{ color: '#6B7280' }}>Approval</span>

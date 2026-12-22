@@ -435,8 +435,6 @@ const liveDays = (mod: string, id: string): string[] => DB.exec(
   ok(s('SELECT sold_at FROM agent_transfers WHERE id = ?', [t2]).slice(0, 10) === new Date().toISOString().slice(0, 10), 'OLD alter Rumpf: Verkauf heute');
   const conv2 = must(await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'), { transferId: t2, customerId: 'cust-2', expectedRevision: trev(t2) }), 'conv2');
   ok(s('SELECT issued_at FROM invoices WHERE id = ?', [String(conv2.invoiceId)]).slice(0, 10) === new Date().toISOString().slice(0, 10), 'OLD alter Rumpf: Rechnung heute');
-  const many = wirft(() => life.runConvertTransfers(deps(), identity('transfers.convert_many_to_invoice'), { transfers: [], customerId: 'cust-2', invoiceDate: DAY }));
-  ok(many !== '', `OLD Sammelrechnung kennt kein Rechnungsdatum (${many})`);
   setOpeningCutoffForTest('2026-11-30');
   seedProduct('p3', 130, 'MARGIN');
   const c3 = must(await cmdS.runTransferCreate(deps(), identity('transfers.create'), { customerId: 'cust-2', productId: 'p3', agentPrice: 130, transferredAt: '2026-11-20' }), 't3');

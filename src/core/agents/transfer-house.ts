@@ -156,12 +156,12 @@ function umwandeln(
   collection?: TransferCollectionChoice, invoiceDate?: string,
 ): TransferConversion {
   const iCollected = collection?.mode === 'CUSTOMER';
-  // v0.8.122 — gewähltes Rechnungsdatum (nur Einzelrechnung): nicht vor dem Verkaufstag, nicht in der Zukunft, offen.
+  // v0.8.122 — gewähltes Rechnungsdatum: nicht vor dem Verkaufstag (Sammelrechnung: dem LETZTEN), nicht in der Zukunft, offen.
   // Heute oder ohne Wahl: wie bisher (die Rechnung trägt den Zeitpunkt des Anlegens).
   let invoiceDay: string | undefined;
   if (invoiceDate !== undefined && invoiceDate !== '') {
-    if (combined) throw new TransferActionRejected('INVOICE_DATE_NOT_COMBINED', 'a combined invoice is dated today — choose the date on single invoices');
-    const sold = String(query('SELECT sold_at FROM agent_transfers WHERE id = ? AND branch_id = ?', [ids[0], branchId])[0]?.sold_at ?? '');
+    const sold = ids.map((id) => String(query('SELECT sold_at FROM agent_transfers WHERE id = ? AND branch_id = ?', [id, branchId])[0]?.sold_at ?? ''))
+      .reduce((a, b) => (b > a ? b : a), '');
     const iso = saleDayIso(invoiceDate, sold, 'invoice');
     invoiceDay = iso.endsWith('T00:00:00.000Z') ? invoiceDate : undefined;
   }
@@ -234,7 +234,7 @@ function umwandeln(
   // Kunde am Agenten gemerkt, die alte Forderung aus dem Verkauf storniert, gezahlte
   // Abrechnungsbeträge in die Rechnung umgezogen.
   const invoice = combined
-    ? as.convertTransfersToInvoice([...ids], customerId, taxSchemes)
+    ? as.convertTransfersToInvoice([...ids], customerId, taxSchemes, invoiceDay)
     : as.convertTransferToInvoice(ids[0], customerId, {
       taxScheme: taxSchemes[ids[0]],
       ...(iCollected ? { collection: 'CUSTOMER' as const, deductVat: collection?.deductVat === true, deductCardFees: collection?.deductCardFees === true } : {}),
@@ -255,9 +255,9 @@ export function convertTransferInHouse(
 
 /** „Create Combined Invoice": mehrere verkaufte Transfers EINES Agenten in EINE Rechnung. */
 export function convertTransfersInHouse(
-  ids: readonly string[], billTo: TransferBillTo, branchId: string, taxSchemes: TransferTaxSchemes,
+  ids: readonly string[], billTo: TransferBillTo, branchId: string, taxSchemes: TransferTaxSchemes, invoiceDate?: string,
 ): TransferConversion {
-  return umwandeln(ids, billTo, branchId, true, taxSchemes);
+  return umwandeln(ids, billTo, branchId, true, taxSchemes, undefined, invoiceDate);
 }
 
 /** Eine Handlung am Primary: exklusiv, in EINER Transaktion, erst danach durabel. */
@@ -297,8 +297,10 @@ export function convertTransferOnPrimary(
 }
 
 /** „Create Combined Invoice" am Primary. */
-export function convertTransfersOnPrimary(ids: readonly string[], billTo: TransferBillTo, taxSchemes: TransferTaxSchemes): Promise<TransferConversion> {
-  return amPrimary(() => convertTransfersInHouse(ids, billTo, currentBranchId(), taxSchemes));
+export function convertTransfersOnPrimary(
+  ids: readonly string[], billTo: TransferBillTo, taxSchemes: TransferTaxSchemes, invoiceDate?: string,
+): Promise<TransferConversion> {
+  return amPrimary(() => convertTransfersInHouse(ids, billTo, currentBranchId(), taxSchemes, invoiceDate));
 }
 
 // ── R6E — „Undo convert": die Umwandlung zurücknehmen, ohne die Rechnung zu löschen ──────────

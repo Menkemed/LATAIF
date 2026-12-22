@@ -605,11 +605,13 @@ export function assertTransferTaxSchemes(ids: readonly string[], schemes: Readon
 /** Der Rumpf von `transfers.convert_many_to_invoice` — jeder Transfer mit SEINER Fassung, in der Reihenfolge der Auswahl. */
 export function transferConvertManyBody(
   ts: ReadonlyArray<{ id: string; revision?: number; deductVat?: boolean; deductCardFees?: boolean; collectionPlan?: 'AGENT' | 'CUSTOMER' }>,
-  billTo: TransferBillTo, taxSchemes?: TransferTaxSchemes,
+  billTo: TransferBillTo, taxSchemes?: TransferTaxSchemes, invoiceDate?: string,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { transfers: ts.map((t) => ({ id: t.id, expectedRevision: t.revision })), ...billToBody(billTo) };
   if (taxSchemes) body.taxSchemes = { ...taxSchemes };
   // Eine Sammelrechnung ist immer „Agent collected" — bewusst gewählt, wenn einer der Transfers Abzüge trägt.
   if (ts.some((t) => plannedForCustomer(t))) body.collection = 'AGENT';
+  // Nur ein abweichendes Datum reist mit — ohne Wahl bleibt der Rumpf wie bisher (ein älterer Primary versteht ihn).
+  if (invoiceDate) body.invoiceDate = invoiceDate;
   return body;
 }

@@ -299,7 +299,8 @@ interface AgentStore {
   // Plan §Agent §Convert §Bulk (User-Spec): mehrere sold-Transfers EINES Agents in EINE
   // gemeinsame Multi-Line-Invoice umwandeln. Validiert atomisch: alle sold, kein invoiceId,
   // alle gleicher Agent. Migriert pro Transfer bestehende Settle-Payments in die neue Invoice.
-  convertTransfersToInvoice: (transferIds: string[], customerId: string, taxSchemes?: Readonly<Record<string, TaxScheme>>) => Invoice;
+  // `invoiceDate` (JJJJ-MM-TT): das gewählte Rechnungsdatum der Sammelrechnung; ohne Angabe heute.
+  convertTransfersToInvoice: (transferIds: string[], customerId: string, taxSchemes?: Readonly<Record<string, TaxScheme>>, invoiceDate?: string) => Invoice;
   // Plan §Agent §Convert §Undo: Convert rückgängig machen. Erlaubt nur solange
   // die Invoice noch nicht (teilweise) bezahlt wurde — sonst Doppelbuchung.
   // R6E — die Hausfunktion hinter `undoTransferConversionInHouse` (Primary und PC2). Sie läuft in
@@ -999,7 +1000,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     return invoice;
   },
 
-  convertTransfersToInvoice: (transferIds, customerId, taxSchemes) => {
+  convertTransfersToInvoice: (transferIds, customerId, taxSchemes, invoiceDate) => {
     if (!customerId) throw new Error('Customer is required.');
     if (!transferIds || transferIds.length === 0) {
       throw new Error('No transfers selected.');
@@ -1066,7 +1067,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       lines,
       `Combined agent settlement · transfers ${noteRefs}`,
       // B5 — Bulk-Agent-Settlement: legitimer Verkauf der with_agent-Stuecke → Guard umgehen.
-      undefined, undefined, undefined, undefined,
+      invoiceDate, undefined, undefined, undefined,
       { allowWithAgent: true },
     );
 
@@ -1081,7 +1082,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       safePost(`postAgentTransferSoldReversed(${t.id}) [bulk-convert]`, () => {
         if (!hasLedgerEntries('AGENT_TRANSFER_SOLD', t.id)) return;
         if (hasReversalFor('AGENT_TRANSFER_SOLD', t.id)) return;
-        postAgentTransferSoldReversed(t.id);
+        // Mit gewähltem Datum AM RECHNUNGSTAG zurück (wie beim Einzel-Umwandeln), sonst stünde der Erlös bis heute doppelt.
+        postAgentTransferSoldReversed(t.id, invoiceDate ? saleReversalAt(String(invoice.issuedAt ?? ''), t.id) : undefined);
       });
 
       const sps = get().getSettlementPayments(t.id);
