@@ -23,3 +23,17 @@
   `.sig` `b591364f…`; `latest.json` `cf877e56…` (ohne BOM, Signatur = .sig).
 - Updater-Signatur gültig (6C3EE2144C0C6F91), Gegenprobe abgelehnt; Setup- und Programmversion 0.8.144; `lataif.exe` `740df742…`;
   keine E2E-Werkzeuge; Frontend 311/311 eingebettet. Programm nicht gestartet.
+
+## Veröffentlichung, Installation, Abschluss (22.12.) — KANONISCH ABGESCHLOSSEN
+- Veröffentlicht: origin/main Fast-Forward da72a6ec → 70b41988; annotierter Tag `v0.8.144` → `36f4ea94`; GitHub Release öffentlich,
+  Latest, 3 Assets; öffentliche Downloads byte-gleich Staging. Installer in `E:\LATAIF\Installer\v0.8.144` (SHA fa16e52a… gleich).
+- Sicherung `2026-12-22_vor-v0.8.144` E:+F: ok (2860 Dateien, 2285 Medien, beide DB ok); Probe install-0144 -Probe grün.
+- Installation Primary (`/S /UPDATE`, UAC durch Owner): ExitCode 0, 0.8.143 → 0.8.144, Registrierung „LATAIF 0.8.144" `E:\LATAIF\App`;
+  Daten nach Installation byte-gleich Sicherung (lataif.db cc56eb22…, Server ea571945…). Installierte `lataif.exe` `8479109e…` weicht vom
+  Build-Ordner nur in 3 Bytes ab (Tauri-Bundle-Typ `UNK` → `NSS`, beim Verpacken gesetzt).
+- Erststart durch Owner ok; Nachprüfung `nach-install-0144.cjs` bei laufender App (nur lesend, Kopie): 33/1. Rot nur „keine fachliche Zeile
+  geändert": automatischer Foto-Index EINES Artikels (nur `image_hash`, `image_description`, `image_embedding`), Code unverändert seit v0.8.143,
+  erwartet. Im ersten Lauf 24 s nach dem Start stand derselbe Eintrag noch im Ausgangskorb, danach übertragen (Timing).
+- Sicherung `2026-12-22_nach-v0.8.144` E:+F: ok (2860 Dateien, 2285 Medien, beide DB ok).
+- Offen: PC2 auf 0.8.144 separat (vorher Ausgangskorb und offene Aufträge prüfen; PC2-Produktion nicht von hier verändert).
+- Offen: COMMIT- und Sperr-Korrekturen in v0.8.145 übernehmen (`docs/ai/release-pruefung-vormerkungen.md`), erst nach dem Nachtlauf.
