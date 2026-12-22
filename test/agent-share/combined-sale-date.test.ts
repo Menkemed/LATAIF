@@ -62,9 +62,9 @@ await import('../../src/core/bridge/return-commands.ts');
 const life = (await import('../_transfer-tax-scheme.ts')).fernMitArtikelSteuer(await import('../../src/core/bridge/lifecycle-commands.ts'));
 const cmdS = await import('../../src/core/bridge/service-commands.ts');
 const fin = await import('../../src/core/bridge/financial-commands.ts');
-const shareCmd = await import('../../src/core/bridge/agent-share-commands.ts');
-const registry = await import('../../src/core/bridge/command-registry.ts');
-const perms = await import('../../src/core/bridge/command-permissions.ts');
+await import('../../src/core/bridge/agent-share-commands.ts');
+await import('../../src/core/bridge/command-registry.ts');
+await import('../../src/core/bridge/command-permissions.ts');
 const posting = await import('../../src/core/ledger/posting.ts');
 const { A1_UPGRADE_SQL } = await import('../../src/core/db/a1-upgrade.ts');
 const { applyMediaSchema } = await import('../../src/core/db/media-schema.ts');
@@ -72,12 +72,12 @@ const { useInvoiceStore } = await import('../../src/stores/invoiceStore.ts');
 const { useProductStore } = await import('../../src/stores/productStore.ts');
 const { useCustomerStore } = await import('../../src/stores/customerStore.ts');
 const { useAgentStore } = await import('../../src/stores/agentStore.ts');
-const { useCreditNoteStore } = await import('../../src/stores/creditNoteStore.ts');
-const share = await import('../../src/core/agents/agent-share.ts');
-const shareHouse = await import('../../src/core/agents/agent-share-house.ts');
+await import('../../src/stores/creditNoteStore.ts');
+await import('../../src/core/agents/agent-share.ts');
+await import('../../src/core/agents/agent-share-house.ts');
 const house = (await import('../_transfer-tax-scheme.ts')).hausMitArtikelSteuer(await import('../../src/core/agents/transfer-house.ts'));
 const rules = await import('../../src/core/agents/transfer-rules.ts');
-const statement = await import('../../src/core/pdf/agent-settlement-statement.ts');
+await import('../../src/core/pdf/agent-settlement-statement.ts');
 
 let PASS = 0; const fails: string[] = [];
 const ok = (c: unknown, m: string): void => { if (c) PASS++; else { fails.push(m); console.log('  x ' + m); } };
@@ -85,7 +85,6 @@ const src = (p: string): string => readFileSync(resolvePath(repo, p), 'utf8');
 const NOW = '2026-11-20T10:00:00.000Z';
 const TODAY = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
 const near = (a: number, b: number, eps = 0.0015): boolean => Math.abs(a - b) < eps;
-const r3 = (x: number): number => Math.round(x * 1000) / 1000;
 
 interface Db {
   run(sql: string, p?: unknown[]): unknown;
@@ -101,7 +100,6 @@ const bal = (account: string, cp?: string): number => n(
   `SELECT COALESCE(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),0) FROM ledger_entries WHERE account = ?${cp ? ' AND counterparty_id = ?' : ''}`,
   cp ? [account, cp] : [account]);
 const balanced = (): boolean => near(n(`SELECT COALESCE(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),0) FROM ledger_entries`), 0, 0.005);
-const payable = (): number => -bal('COMMISSION_PAYABLE_AGENT');
 
 function realMigrations(): string[] {
   const dbSrc = src('src/core/db/database.ts');
@@ -173,7 +171,6 @@ const deps = () => ({
   durableSave: async () => {},
   now: () => NOW,
 });
-const code = (o: unknown): string => (o as { code?: string }).code ?? '';
 const val = (o: unknown): Record<string, unknown> => (o as { value: Record<string, unknown> }).value;
 const trev = (id: string): number => n('SELECT revision FROM agent_transfers WHERE id = ?', [id]);
 function must(out: unknown, what: string): Record<string, unknown> {
@@ -189,42 +186,10 @@ function wirft(fn: () => unknown): string {
   try { fn(); return ''; } catch (e) { return (e as { code?: string }).code ?? (e instanceof Error ? e.message : String(e)); }
 }
 
-interface Welt { tid: string; invId: string; productId: string }
-interface WeltOpts {
-  model?: 'split' | 'full'; scheme?: 'MARGIN' | 'VAT_10' | 'ZERO'; our?: number; cost?: number; sale?: number;
-  deductVat?: boolean; deductCardFees?: boolean; shopPct?: number; convert?: boolean; productId?: string; fresh?: boolean;
-}
-/** Transfer an den Agenten (cust-2), verkauft, dann „I collected" an den Endkunden (cust-1) — über die PC2-Befehle. */
-async function welt(o: WeltOpts = {}): Promise<Welt> {
-  if (o.fresh !== false) { resetDurabilityStateForTest(); resetTransactionHealthForTest(); freshDb(); }
-  const productId = o.productId ?? 'p1';
-  seedProduct(productId, o.cost ?? 130, o.scheme ?? 'MARGIN');
-  const model = o.model ?? 'split';
-  const created = must(await cmdS.runTransferCreate(deps(), identity('transfers.create'), {
-    customerId: 'cust-2', productId, agentPrice: o.our ?? 130, settlementModel: model, transferredAt: '2026-11-20',
-    ...(model === 'split' ? { excessSplitPct: o.shopPct ?? 50 } : {}),
-  }), 'transfer');
-  const tid = String(created.transferId);
-  must(await fin.runMarkSold(deps(), identity('transfers.mark_sold'), { transferId: tid, salePrice: o.sale ?? 250, expectedRevision: trev(tid) }), 'sold');
-  if (o.convert === false) return { tid, invId: '', productId };
-  const conv = must(await life.runConvertTransfer(deps(), identity('transfers.convert_to_invoice'), {
-    transferId: tid, customerId: 'cust-1', expectedRevision: trev(tid), collection: 'CUSTOMER',
-    deductVat: o.deductVat === true, deductCardFees: o.deductCardFees === true,
-  }), 'convert');
-  reload();
-  return { tid, invId: String(conv.invoiceId), productId };
-}
-const st = (tid: string) => share.shareStateOfTransfer(tid);
 const pay = (inv: string, amount: number, method: string, brand?: 'normal' | 'amex') =>
   imHaus(() => { useInvoiceStore.getState().loadInvoices(); return useInvoiceStore.getState().recordPayment(inv, amount, method, undefined, false, brand); });
-const fees = (inv: string): number => n(
-  "SELECT COALESCE(SUM(amount),0) FROM expenses WHERE category = 'CardFees' AND related_module = 'invoice' AND related_entity_id = ? AND COALESCE(status,'PAID') != 'CANCELLED'", [inv]);
-const invVat = (inv: string): number => n('SELECT COALESCE(SUM(vat_amount),0) FROM invoice_lines WHERE invoice_id = ?', [inv]);
 
 const { setOpeningCutoffForTest } = await import('../../src/core/ledger/correction-dates.ts');
-const DAY = '2026-11-26';
-const correct = (tid: string, day: string, reason = 'agent sold on the 26th', rev?: number) =>
-  imHaus(() => house.correctTransferSaleDateInHouse(tid, day, reason, 'branch-main', { expectedRevision: rev }));
 /** Saldo eines Kontos bis einschließlich Tag (Buchungstag = occurred_at). */
 const balBis = (account: string, day: string, cp?: string): number => n(
   `SELECT COALESCE(SUM(CASE WHEN direction='DEBIT' THEN amount ELSE -amount END),0) FROM ledger_entries
